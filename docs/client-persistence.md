@@ -3,8 +3,7 @@
 File: client-persistence.md
 Author: Chris Ruvolo K2CR
 License: LGPLv3 only (intended for lib/ integration)
-Status: M5 QSO record portions implemented (IP1-IP4, IP6); QSL store and linking
-(IP5, IP7, IP8) are M6 work.
+Status: IP1-IP8 implemented (M5 QSO records and M6 QSL store, ingestion and linking).
 
 ## 1. Scope and invariants
 
@@ -197,9 +196,11 @@ One JSON object per file:
     {
       "qslRecordId": "<64 hex QSL record ID>",
       "recordedAt": 1796920005,                // client clock when the link was written
-      "ambiguous": false                       // true when several QSOs matched the QSL
+      "ambiguous": false,                      // true when several QSOs matched the QSL
+      "superseded": false                      // true when a higher-revision linked QSL exists
     }
-  ]
+  ],
+  "revisionNeeded": 1                          // optional; minimum revision requested by advisory
 }
 ```
 
@@ -229,9 +230,14 @@ Field notes:
 - `acks[].nodeId` and `errors[].nodeId` are node IDs (wire `src`), not client IDs or
   callsign signing key fingerprints.
 - `qslRefs` is the only QSO-to-QSL link (section 5.1). It is a list of QSL record IDs with
-  the time the link was recorded and an ambiguity flag; it contains no QSL content, no node
-  public key fingerprint, and no reverse reference exists in the QSL record. Duplicate
-  `qslRecordId` entries are not kept.
+  the time the link was recorded, an ambiguity flag and a per-link supersession flag; it
+  contains no QSL content, no node public key fingerprint, and no reverse reference exists
+  in the QSL record. Duplicate `qslRecordId` entries are not kept. An absent `superseded`
+  field in an older record means false.
+- `revisionNeeded` is present only when an active (non-superseded) linked QSL carries a
+  known advisory whose `resubmit`/`revision` arrays name this QSO's `myCall`; its value is
+  the minimum revision to submit (`advisory revision + 1`). It is cleared when a
+  higher-revision QSL supersedes the advisory-bearing link.
 - Holding/derived dispositions are not stored: held, revision-needed, pending, error are
   recomputed from `acks`/`errors`; unknown `state`/`status` is never treated as acceptance.
 - A record is created with its revision/frame entries and payloads before the first frame is
@@ -288,6 +294,7 @@ One file per distinct QSL content:
       "msgId": "<qsl_v1 msgId>",
       "sourceNodeId": "N_abc123",              // wire header src
       "issuedAt": 1796920000,
+      "updatedAt": 1796918050,                 // payload updatedAt; required on client delivery
       "receivedAt": 1796920001
     }
   ]
@@ -299,9 +306,24 @@ round-trip cannot guarantee byte-for-byte equality, keep the received serializat
 parsed form.  Per-call `band`, `mode` and `revision` are required; optional `sat`, `crossBand` and
 `crossMode` fields are carried as-is.  The wire `signedBy[].id` maps
 to `nodeId`, and wire `signedBy[].publicKeyFingerprint` maps to `nodePublicKeyFingerprint`
-(a node public key fingerprint, never a callsign signing key fingerprint). The file contains
+(a node public key fingerprint, never a callsign signing key fingerprint).  `notices[].updatedAt`
+is the payload's top-level `updatedAt` data timestamp when the frame carried one (required on
+client local-envelope frames; optional for node-to-node frames and absent in older records); it
+is the cursor source, distinct from the record's own local `updatedAt` update time.  The file contains
 no QSO record ID, no callsign signing key fingerprint, no `matchHash`, no local QSO
 timestamp, and no reference back to a submission record.
+
+### 5.2 Per-node catch-up cursors
+
+The client keeps its QSL catch-up cursors in `<client.qslsDir>/qsl-cursors`, a JSON object
+`{"format":"dqvn-qsl-cursors","version":1,"nodes":{"N_...":<positive unix seconds>}}`.
+The file has no `.json` suffix so the QSL record scan ignores it; it is written atomically and
+owner-only.  Each node's cursor is the greatest payload `updatedAt` among frames the client has
+processed and stored from that node, never header `issuedAt` and never moving backward.  The
+`subscribe` command sends `after = max(0, cursor - client.qslCursorSkewSec)` for a known node;
+an unseen node starts with `after = 0`, and `--since` supplies an explicit lower bound instead.
+An interrupted catch-up therefore resumes from its last processed frame, with inclusive overlap
+covering the boundary and duplicate frames deduplicated by the QSL store.
 
 ### 5.1 QSO-to-QSL references
 
@@ -312,20 +334,38 @@ submission record (section 4):
   submission path, a callsign signing key fingerprint, or a `matchHash`. A QSL file can be
   copied, inspected or exported without revealing which local submission or signing key it
   matched.
+- **Matching.** A QSL matches a local QSO record when the normalized unordered callsign
+  pair, `qsoDateUtc`, each station's transmit `band` and `mode`, and the top-level `sat`
+  agree, and the QSL side's `awards` object exactly equals the awards of any stored revision
+  of that QSO record. The QSL side awards are `call1.awards` when the QSO's `myCall` is
+  `call1.callsign`, otherwise `call2.awards`.
 - **Recording a reference.** When a QSL notice is ingested, the client matches its exposed
-  fields (unordered callsign pair, `qsoDateUtc`, `band`, `mode`, and any future exposed
-  fields) against local submission records. If exactly one QSO record matches, the client
-  adds `{qslRecordId, recordedAt, ambiguous: false}` to that record's `qslRefs`. If several
-  QSO records match, it adds `{qslRecordId, recordedAt, ambiguous: true}` to each candidate
-  record, recording the ambiguity rather than guessing. If no QSO record matches, no link is
-  written at that time.
+  fields and awards against local submission records. If exactly one QSO record matches, the
+  client adds `{qslRecordId, recordedAt, ambiguous: false, superseded: false}` to that
+  record's `qslRefs`. If several QSO records match, it adds the reference with
+  `ambiguous: true` to each candidate record, recording the ambiguity rather than guessing.
+  If no QSO record matches, no link is written at that time.
 - **Late QSOs.** When a new submission record is created (or reloaded by a linking pass),
-  the client scans the QSL store read-only for QSLs whose exposed fields match the QSO and
-  adds the same `qslRefs` entries. Thus a QSL received before its QSO was submitted is still
-  linked when the QSO appears.
+  the client scans the QSL store read-only for QSLs whose exposed fields and awards match
+  the QSO and adds the same `qslRefs` entries. Thus a QSL received before its QSO was
+  submitted is still linked when the QSO appears.
+- **Supersession.** Supersession is tracked on each QSO-to-QSL reference, not globally on
+  the QSL record. A linked QSL is marked `superseded: true` when another linked QSL for the
+  same contact has both per-side revisions at least as high and at least one strictly
+  higher. Equal revisions never supersede; two conflict-selection QSLs at equal revisions
+  remain provisional. If a new QSL matches two QSOs both links are superseded as applicable;
+  if it matches only one, the other QSO keeps its old, non-superseded link. Older QSL
+  records remain stored.
+- **Resubmit state.** If an active linked QSL has a known advisory whose parallel
+  `resubmit`/`revision` arrays name the QSO's `myCall`, the QSO record's `revisionNeeded` is
+  set to that advisory revision plus one (the highest such value across active links).
+  Unknown advisory reasons do nothing. When a higher-revision QSL supersedes the
+  advisory-bearing link, `revisionNeeded` is recomputed and cleared. Choosing and submitting
+  the corrected revision is M10 work.
 - **Idempotence.** References are deduplicated by `qslRecordId`. Re-running the linking pass
-  updates an existing entry's `ambiguous` flag to its current value (one candidate means
-  false; multiple means true) and never creates a second entry or a reverse reference.
+  updates an existing entry's `ambiguous` and `superseded` flags to their current values and
+  never creates a second entry or a reverse reference; it makes no write when nothing
+  changed.
 - **Writes.** Linking reads the QSL store but writes only submission records. The QSL store
   is never modified by linking, so its files stay free of submission data.
 - **Future ADIF export.** Export reads a QSO record, follows its `qslRefs` by `qslRecordId`
@@ -537,11 +577,14 @@ data and operations they build on.
 | IP8 | One-way QSO-to-QSL refs and linking | #80 | `QslRecordStore.h`, client | IP4, IP5, IP6, IP7 |
 | IP9 | Documentation and verification | #81 | `docs/`, tests | IP1-IP8 |
 
-Status 2026-12-19: IP1-IP4 and IP6 are implemented (gh issues #73-#76, #78).
-The model and store are `QsoRecord` / `QsoRecordStore` in
-`lib/include/QsoRecordStore.h`; the client also supports `--force-send` and
-`--debug` record diagnostics.  IP5 (`QslRecordStore`), IP7 (client QSL
-ingestion), IP8 (`qslRefs` linking) and their tests remain M6 work.
+Status 2026-12-25: IP1-IP8 and client catch-up (T60, gh issue #100) are
+implemented.  The QSO and QSL models and stores are `QsoRecord` /
+`QsoRecordStore` in `lib/include/QsoRecordStore.h` and `QslRecord` /
+`QslRecordStore` in `lib/include/QslRecordStore.h`; linking is `QslLinker` in
+`lib/include/QslLinker.h`; per-node cursors are `QslCursorStore` in
+`lib/include/QslCursorStore.h`.  The client links after storing a QSL and
+after creating a new submission record, provides the `subscribe` command with
+`--since`, and supports `--force-send` and `--debug` record diagnostics.
 
 ### IP1: Configuration
 
@@ -715,25 +758,34 @@ separate file and can add another reference.
 
 ### IP8: One-way QSO-to-QSL references and linking
 
-Implement section 5.1 as operations built on the two stores (a client-level linking helper or
-a small class in libdqvn, with the client driving it):
+Implemented by `QslLinker` in `lib/include/QslLinker.h`, built on the two stores and driven
+by the client:
 
-- `link_qsl(qslRecordId, exposed fields, SubmissionRecordStore&)`: scan submission records
-  (read-only use of their QSO identifier fields), compute candidate QSO records with the pure
-  `match_qsos_in_memory` helper, then update only the matching submission records:
-  `ambiguous=false` for a unique candidate, `ambiguous=true` on every candidate for multiple,
-  no write for zero candidates.
-- `link_qso(qsoRecord, QslRecordStore&)`: called after a new submission record is created (and
-  available to a full relink pass); scans the QSL store read-only for exposed-field matches
-  and upserts the corresponding `qslRefs` into the submission record.
-- `relink_all(...)`: maintenance/repair pass that recomputes both directions of lookup from
-  the stored fields and refreshes `ambiguous` flags; idempotent and safe to rerun. It still
-  writes only submission records.
+- `link_qsl(qslRecordId, now)`: scans submission records (read-only use of their QSO
+  identifier fields and revisions), matches with `qsl_matches_qso`, then updates only the
+  matching submission records: `ambiguous=false` for a unique candidate, `ambiguous=true` on
+  every candidate for multiple, no write for zero candidates.  It also sets per-link
+  `superseded` flags and recomputes `revisionNeeded` from active advisory arrays.
+- `link_qso(qsoRecordId, now)`: called after a new submission record is created; scans the
+  QSL store read-only for matches and links all matching QSO records.
+- `relink_all(now)`: maintenance/repair pass that adds missing links and refreshes
+  `ambiguous`, `superseded` and `revisionNeeded`; idempotent and safe to rerun.  It writes
+  only submission records.
 - `qsls_for_qso(qsoRecord, QslRecordStore&)`: reads the submission record's `qslRefs`, loads
   each referenced QSL record by `qslRecordId`, and returns the QSL records plus flags for
-  missing IDs and ambiguous links; the basis for future ADIF export.
+  missing IDs, corrupt files and ambiguous links; the basis for future ADIF export.
 - The QSL store API and files never receive a QSO record ID or reverse reference. A linking
   failure is logged and can be repaired by `relink_all`; the QSL itself is already stored.
+- `QslCursorStore` in `lib/include/QslCursorStore.h` persists per-node cursors as described in
+  section 5.2. `ClientKeyRuntime` advances the cursor for every accepted qsl_v1 frame after the
+  frame's payload `updatedAt` is validated positive; `dqvn-client subscribe` (and
+  `test-connection` when a subscription is configured) reads the cursor at connect time and uses
+  `client.qslCursorSkewSec` (default 86400 seconds) for skew overlap.  The `subscribe` command
+  consumes the response and every queued `qsl_v1` frame, closes after
+  `client.catchupIdleTimeoutSec` of quiet (or peer disconnect), reports "no new QSLs" distinctly
+  from connection/subscription failure, and reports any linked QSO records whose advisory state
+  requests a higher revision.  `client.catchupTimeoutSec` bounds the wait for
+  `subscribeResp_v1`.
 
 ### IP9: Documentation and verification
 

@@ -209,6 +209,17 @@
     "qsosDir": "%%CONFIGDIR%%/client/qsos",
     "qslsDir": "%%CONFIGDIR%%/client/qsls",
 
+    // QSL catch-up cursor overlap: when requesting updates after a node's
+    // saved cursor, request from max(0, cursor - qslCursorSkewSec) so clock
+    // skew and inclusive boundaries cannot skip a record.  One day by default.
+    "qslCursorSkewSec": 86400,
+
+    // One-shot subscription command bounds: seconds to wait for
+    // subscribeResp_v1, and the quiet period after the response or the last
+    // delivered qsl_v1 frame before closing the connection.
+    "catchupTimeoutSec": 30,
+    "catchupIdleTimeoutSec": 2,
+
     // Seconds the client listens for acknowledgements after sending a
     // submission.  Every node that accepts a submission sends its own ACK or
     // NACK (one per bucket per node), so the wait always runs the full

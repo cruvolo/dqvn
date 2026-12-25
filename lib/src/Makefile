@@ -40,15 +40,52 @@ libdqvn_CXXFILES_macos = PosixPlatform.cpp MacOSPlatform.cpp
 libdqvn_CXXFILES_windows = WindowsPlatform.cpp WindowsNamedEvent.cpp
 
 libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
-	libdqvn.cpp Base64.cpp Bytes.cpp CallsignKeyStore.cpp CallsignPubKeyStore.cpp ClientCache.cpp \
-	ClientRecordFile.cpp ComponentState.cpp \
-	EstablishedMessageHandler.cpp IrcStream.cpp \
-	HashProfile.cpp HashTree.cpp Identity.cpp IrcClient.cpp KeepaliveController.cpp KeyCache.cpp \
-	KeyQueryHandler.cpp KeyQueryManager.cpp PendingMessageQueue.cpp Log.cpp \
-	MatchCoordinator.cpp QslDelivery.cpp QslPublisher.cpp QslReceiver.cpp \
-	Message.cpp MessageHistory.cpp NetworkParams.cpp OutboundConnectionManager.cpp PeerCache.cpp \
-	Platform.cpp ProtocolErrors.cpp PublicIpAddress.cpp Qsl.cpp QslBuilder.cpp QslLedger.cpp QslLinker.cpp QslRecordStore.cpp QslValidator.cpp Qso.cpp QsoRecordStore.cpp StoreSpaceGuard.cpp Subscription.cpp \
-	Timestamp.cpp Util.cpp WriteQueue.cpp
+	libdqvn.cpp \
+	Base64.cpp \
+	Bytes.cpp \
+	CallsignKeyStore.cpp \
+	CallsignPubKeyStore.cpp \
+	ClientCache.cpp \
+	ClientRecordFile.cpp \
+	ComponentState.cpp \
+	EstablishedMessageHandler.cpp \
+	HashProfile.cpp \
+	HashTree.cpp \
+	Identity.cpp \
+	IrcClient.cpp \
+	IrcStream.cpp \
+	KeepaliveController.cpp \
+	KeyCache.cpp \
+	KeyQueryHandler.cpp \
+	KeyQueryManager.cpp \
+	Log.cpp \
+	MatchCoordinator.cpp \
+	Message.cpp \
+	MessageHistory.cpp \
+	NetworkParams.cpp \
+	OutboundConnectionManager.cpp \
+	PeerCache.cpp \
+	PendingMessageQueue.cpp \
+	Platform.cpp \
+	ProtocolErrors.cpp \
+	PublicIpAddress.cpp \
+	QslBuilder.cpp \
+	Qsl.cpp \
+	QslCursorStore.cpp \
+	QslDelivery.cpp \
+	QslLedger.cpp \
+	QslLinker.cpp \
+	QslPublisher.cpp \
+	QslReceiver.cpp \
+	QslRecordStore.cpp \
+	QslValidator.cpp \
+	Qso.cpp \
+	QsoRecordStore.cpp \
+	StoreSpaceGuard.cpp \
+	Subscription.cpp \
+	Timestamp.cpp \
+	Util.cpp \
+	WriteQueue.cpp
 
 libdqvn_OBJS = $(libdqvn_CFILES:.c=$O) $(libdqvn_CXXFILES:.cpp=$O)
 # The .so folds the two archives in with --whole-archive, so it must relink when

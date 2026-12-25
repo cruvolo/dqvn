@@ -1837,6 +1837,48 @@ Config::set_client_qsls_dir(const std::string& dir)
 }
 
 int
+Config::client_qsl_cursor_skew_sec() const
+{
+    return document_["client"].value(
+        "qslCursorSkewSec",
+        default_document()["client"].value("qslCursorSkewSec", 86400));
+}
+
+void
+Config::set_client_qsl_cursor_skew_sec(int seconds)
+{
+    document_["client"]["qslCursorSkewSec"] = seconds;
+}
+
+int
+Config::client_catchup_timeout_sec() const
+{
+    return document_["client"].value(
+        "catchupTimeoutSec",
+        default_document()["client"].value("catchupTimeoutSec", 30));
+}
+
+void
+Config::set_client_catchup_timeout_sec(int seconds)
+{
+    document_["client"]["catchupTimeoutSec"] = seconds;
+}
+
+int
+Config::client_catchup_idle_timeout_sec() const
+{
+    return document_["client"].value(
+        "catchupIdleTimeoutSec",
+        default_document()["client"].value("catchupIdleTimeoutSec", 2));
+}
+
+void
+Config::set_client_catchup_idle_timeout_sec(int seconds)
+{
+    document_["client"]["catchupIdleTimeoutSec"] = seconds;
+}
+
+int
 Config::client_submit_ack_timeout() const
 {
     return document_["client"].value(
@@ -2569,6 +2611,15 @@ Config::validate() const
                              "must be at least 1");
     require_integer_at_least(client, "pendingMessageTimeoutSec", 1,
                              "client.pendingMessageTimeoutSec",
+                             "must be a positive number of seconds");
+    require_integer_at_least(client, "qslCursorSkewSec", 0,
+                             "client.qslCursorSkewSec",
+                             "must be non-negative");
+    require_integer_at_least(client, "catchupTimeoutSec", 1,
+                             "client.catchupTimeoutSec",
+                             "must be a positive number of seconds");
+    require_integer_at_least(client, "catchupIdleTimeoutSec", 1,
+                             "client.catchupIdleTimeoutSec",
                              "must be a positive number of seconds");
 
     // Identity ids are namespaced by component kind: a node id begins with

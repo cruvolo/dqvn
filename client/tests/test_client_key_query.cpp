@@ -224,6 +224,7 @@ make_qsl_message(const dqvn::ComponentState& sender,
     payload->id = dqvn::qsl_record_id(body).wire;
     payload->qsl = body;
     payload->raw_qsl_json = raw;
+    payload->updatedAt = 2000;
     for (const QslSigner& signer : signers) {
         dqvn::SignedByEntry entry;
         entry.id = signer.id;

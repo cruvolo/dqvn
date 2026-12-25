@@ -74,6 +74,9 @@ assert_store_defaults(const dqvn::config::Config& cfg)
     CPPUNIT_ASSERT_EQUAL(256, cfg.client_pending_message_max());
     CPPUNIT_ASSERT_EQUAL(30, cfg.client_pending_message_timeout_sec());
     CPPUNIT_ASSERT_EQUAL(25, cfg.client_submit_ack_timeout());
+    CPPUNIT_ASSERT_EQUAL(86400, cfg.client_qsl_cursor_skew_sec());
+    CPPUNIT_ASSERT_EQUAL(30, cfg.client_catchup_timeout_sec());
+    CPPUNIT_ASSERT_EQUAL(2, cfg.client_catchup_idle_timeout_sec());
 }
 
 // The same settings with every one overridden, as written by the setters and
@@ -110,6 +113,9 @@ assert_store_overrides(const dqvn::config::Config& cfg)
     CPPUNIT_ASSERT_EQUAL(std::string("/home/op/qsos"), cfg.client_qsos_dir());
     CPPUNIT_ASSERT_EQUAL(std::string("/home/op/qsls"), cfg.client_qsls_dir());
     CPPUNIT_ASSERT_EQUAL(90, cfg.client_submit_ack_timeout());
+    CPPUNIT_ASSERT_EQUAL(300, cfg.client_qsl_cursor_skew_sec());
+    CPPUNIT_ASSERT_EQUAL(15, cfg.client_catchup_timeout_sec());
+    CPPUNIT_ASSERT_EQUAL(4, cfg.client_catchup_idle_timeout_sec());
 }
 
 } // namespace
@@ -2055,6 +2061,9 @@ ConfigSuite::testStoreSettingsRoundTrip()
     cfg.set_client_qsos_dir("/home/op/qsos");
     cfg.set_client_qsls_dir("/home/op/qsls");
     cfg.set_client_submit_ack_timeout(90);
+    cfg.set_client_qsl_cursor_skew_sec(300);
+    cfg.set_client_catchup_timeout_sec(15);
+    cfg.set_client_catchup_idle_timeout_sec(4);
 
     CPPUNIT_ASSERT_EQUAL(16, cfg.node_tree_cache_mib());
     CPPUNIT_ASSERT_EQUAL(2048, cfg.node_store_max_mib());
@@ -2081,7 +2090,10 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
         "  \"client\": { \"submitAckTimeout\": 5,"
         "                \"callsignKeyDir\": \"%%CONFIGDIR%%/keys\","
         "                \"qsosDir\": \"%%CONFIGDIR%%/records/qsos\","
-        "                \"qslsDir\": \"/var/lib/dqvn/qsls\" } }");
+        "                \"qslsDir\": \"/var/lib/dqvn/qsls\","
+        "                \"qslCursorSkewSec\": 600,"
+        "                \"catchupTimeoutSec\": 12,"
+        "                \"catchupIdleTimeoutSec\": 3 } }");
     dqvn::config::Config cfg(path.string());
     CPPUNIT_ASSERT_EQUAL(2, cfg.node_tree_cache_mib());
     CPPUNIT_ASSERT_EQUAL(512, cfg.node_store_max_mib());
@@ -2099,6 +2111,9 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
         (fs::path(dqvn::config::Config::config_dir()) / "records" / "qsos").string(),
         cfg.client_qsos_dir());
     CPPUNIT_ASSERT_EQUAL(std::string("/var/lib/dqvn/qsls"), cfg.client_qsls_dir());
+    CPPUNIT_ASSERT_EQUAL(600, cfg.client_qsl_cursor_skew_sec());
+    CPPUNIT_ASSERT_EQUAL(12, cfg.client_catchup_timeout_sec());
+    CPPUNIT_ASSERT_EQUAL(3, cfg.client_catchup_idle_timeout_sec());
 
     write_text(path,
         "{ \"network\": \"test\","
@@ -2109,7 +2124,10 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
         "              \"pendingMessageTimeoutSec\": null },"
         "  \"client\": { \"submitAckTimeout\": null,"
         "                \"pendingMessageMax\": null,"
-        "                \"pendingMessageTimeoutSec\": null } }");
+        "                \"pendingMessageTimeoutSec\": null,"
+        "                \"qslCursorSkewSec\": null,"
+        "                \"catchupTimeoutSec\": null,"
+        "                \"catchupIdleTimeoutSec\": null } }");
     dqvn::config::Config cleared(path.string());
     CPPUNIT_ASSERT_EQUAL(8, cleared.node_tree_cache_mib());
     CPPUNIT_ASSERT_EQUAL(512, cleared.node_sync_max_buckets());
@@ -2121,6 +2139,9 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
     CPPUNIT_ASSERT_EQUAL(25, cleared.client_submit_ack_timeout());
     CPPUNIT_ASSERT_EQUAL(256, cleared.client_pending_message_max());
     CPPUNIT_ASSERT_EQUAL(30, cleared.client_pending_message_timeout_sec());
+    CPPUNIT_ASSERT_EQUAL(86400, cleared.client_qsl_cursor_skew_sec());
+    CPPUNIT_ASSERT_EQUAL(30, cleared.client_catchup_timeout_sec());
+    CPPUNIT_ASSERT_EQUAL(2, cleared.client_catchup_idle_timeout_sec());
 }
 
 // A non-positive bound, a non-integer, or a wrong-typed directory is refused at
@@ -2192,6 +2213,14 @@ ConfigSuite::testStoreSettingsInvalid()
           "{ \"network\": \"test\", \"client\": { \"pendingMessageTimeoutSec\": \"60\" } }" },
         { "bad-submit-ack-timeout.jsonc",
           "{ \"network\": \"test\", \"client\": { \"submitAckTimeout\": 0 } }" },
+        { "bad-qsl-cursor-skew-negative.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"qslCursorSkewSec\": -1 } }" },
+        { "bad-catchup-timeout-zero.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"catchupTimeoutSec\": 0 } }" },
+        { "bad-catchup-idle-timeout-zero.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"catchupIdleTimeoutSec\": 0 } }" },
+        { "bad-catchup-idle-timeout-string.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"catchupIdleTimeoutSec\": \"2\" } }" },
         { "bad-submissions-dir-type.jsonc",
           "{ \"network\": \"test\", \"node\": { \"submissionsDir\": 5 } }" },
         { "bad-qsl-state-dir-type.jsonc",
@@ -2256,7 +2285,10 @@ ConfigSuite::testStoreSettingsInvalid()
         "              \"pendingMessageTimeoutSec\": 1 },"
         "  \"client\": { \"submitAckTimeout\": 1,"
         "                \"pendingMessageMax\": 1,"
-        "                \"pendingMessageTimeoutSec\": 1 } }");
+        "                \"pendingMessageTimeoutSec\": 1,"
+        "                \"qslCursorSkewSec\": 0,"
+        "                \"catchupTimeoutSec\": 1,"
+        "                \"catchupIdleTimeoutSec\": 1 } }");
     const dqvn::config::Config minimal(path.string());
     CPPUNIT_ASSERT_EQUAL(1, minimal.node_tree_cache_mib());
     CPPUNIT_ASSERT_EQUAL(1, minimal.node_compaction_threshold());
@@ -2271,4 +2303,7 @@ ConfigSuite::testStoreSettingsInvalid()
     CPPUNIT_ASSERT_EQUAL(1, minimal.client_submit_ack_timeout());
     CPPUNIT_ASSERT_EQUAL(1, minimal.client_pending_message_max());
     CPPUNIT_ASSERT_EQUAL(1, minimal.client_pending_message_timeout_sec());
+    CPPUNIT_ASSERT_EQUAL(0, minimal.client_qsl_cursor_skew_sec());
+    CPPUNIT_ASSERT_EQUAL(1, minimal.client_catchup_timeout_sec());
+    CPPUNIT_ASSERT_EQUAL(1, minimal.client_catchup_idle_timeout_sec());
 }

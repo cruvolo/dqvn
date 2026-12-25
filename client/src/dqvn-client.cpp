@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -34,6 +35,8 @@
 #include <PeerCache.h>
 #include <Platform.h>
 #include <PublicIpAddress.h>
+#include <Qsl.h>
+#include <QslCursorStore.h>
 #include <QslLinker.h>
 #include <QslRecordStore.h>
 #include <Qso.h>
@@ -118,6 +121,9 @@ global_options()
         ("subscribe-strict", po::value<std::string>(),
          "subscribe to one or more exact callsigns (comma-separated) without "
          "glob expansion")
+        ("since", po::value<std::string>(),
+         "QSL subscription catch-up lower bound: Unix seconds or an ISO 8601 "
+         "UTC timestamp; 0 forces a full resync")
         ("config", po::value<std::string>(),
          "path to the configuration file (default: config.jsonc in the platform config directory)");
     return desc;
@@ -154,6 +160,7 @@ print_usage(std::ostream& os)
           "Commands:\n"
           "  version          print version information\n"
           "  test-connection  connect to a peer from the cache\n"
+          "  subscribe        fetch new QSLs from a node by subscription\n"
           "  submission       build a QSO submission and send it to a node\n"
           "  callsign-key     list, show, generate or broadcast a callsign signing key\n"
           "  show-peers       report the known peers and where each was learned\n";
@@ -1347,6 +1354,20 @@ test_connection_option_names()
     return names;
 }
 
+void
+print_subscribe_usage(std::ostream& os)
+{
+    os << "Usage: dqvn-client subscribe [global options]\n"
+          "\n"
+          "Fetch new QSLs for the configured client.subscribe patterns from one\n"
+          "node.  Reuses the per-node payload-updatedAt cursor (minus\n"
+          "client.qslCursorSkewSec) as subscribeReq_v1.after, consumes the\n"
+          "response and all queued qsl_v1 frames, and stores them through the\n"
+          "client QSL store.  --since sets an explicit after lower bound.\n"
+          "\n"
+       << global_options();
+}
+
 // ---------------------------------------------------------------------------
 // Inbound application messages
 // ---------------------------------------------------------------------------
@@ -2257,6 +2278,408 @@ send_callsign_key(const po::variables_map& vm,
     return true;
 }
 
+// One-shot QSL subscription/catch-up state (T60).  After subscribeReq_v1 is
+// sent, waits for subscribeResp_v1 within the response timeout and then keeps
+// the connection open until no qsl_v1 frame has arrived for the idle timeout,
+// or the peer closes the connection.  Accepted frames advance the cursor in
+// ClientKeyRuntime before on_qsl_accepted() runs.
+class SubscriptionRun
+{
+public:
+    SubscriptionRun(boost::asio::io_context& io,
+                    dqvn::OutboundConnectionManager& manager,
+                    std::chrono::milliseconds response_timeout,
+                    std::chrono::milliseconds idle_timeout)
+        : manager_(manager)
+        , response_timer_(io)
+        , idle_timer_(io)
+        , response_timeout_(response_timeout)
+        , idle_timeout_(idle_timeout)
+    {
+    }
+
+    ~SubscriptionRun()
+    {
+        cancel_timers();
+    }
+
+    SubscriptionRun(const SubscriptionRun&) = delete;
+    SubscriptionRun& operator=(const SubscriptionRun&) = delete;
+
+    void set_finish_callback(std::function<void(const std::string&)> callback)
+    {
+        finish_callback_ = std::move(callback);
+    }
+
+    void start(const std::string& node_id)
+    {
+        node_id_ = node_id;
+        started_ = true;
+        Log::debug() << "subscribe: waiting up to " << response_timeout_.count()
+                     << "ms for subscribeResp_v1 from " << node_id
+                     << ", idle timeout " << idle_timeout_.count() << "ms";
+        arm_response_timer();
+    }
+
+    void on_response(bool confirmed)
+    {
+        if (finished_ || response_received_)
+            return;
+        response_received_ = true;
+        response_confirmed_ = confirmed;
+        response_timer_.cancel();
+        Log::debug() << "subscribe: response received from " << node_id_
+                     << " confirmed=" << (confirmed ? "true" : "false");
+        arm_idle_timer();
+    }
+
+    void on_error(const std::string& detail)
+    {
+        if (finished_)
+            return;
+        fail("subscription failed: " + detail);
+    }
+
+    void on_qsl_accepted(const dqvn::Message& msg, bool stored)
+    {
+        if (finished_)
+            return;
+        qsl_frames_++;
+        if (stored)
+            qsl_new_++;
+        const auto* payload =
+            dynamic_cast<const dqvn::QslPayload*>(&msg.payload());
+        if (payload && payload->updatedAt) {
+            if (!max_updated_at_ || *payload->updatedAt > *max_updated_at_)
+                max_updated_at_ = *payload->updatedAt;
+        }
+        Log::debug() << "subscribe: processed qsl_v1 " << msg.header().msgId
+                     << " from " << msg.header().src
+                     << " stored=" << (stored ? "true" : "false")
+                     << " frames=" << qsl_frames_ << " new=" << qsl_new_
+                     << " maxUpdatedAt="
+                     << (max_updated_at_
+                             ? std::to_string(*max_updated_at_)
+                             : std::string("none"));
+        if (response_received_)
+            arm_idle_timer();
+    }
+
+    void on_disconnect(const std::string& reason)
+    {
+        if (finished_)
+            return;
+        cancel_timers();
+        finished_ = true;
+        if (!response_received_ && failure_.empty()) {
+            failure_ = "connection ended before subscribeResp_v1 (" + reason + ")";
+            Log::warn() << "subscribe: " << failure_;
+        } else {
+            Log::debug() << "subscribe: connection ended after response ("
+                         << reason << "); frames=" << qsl_frames_
+                         << " new=" << qsl_new_;
+        }
+    }
+
+    void fail(const std::string& detail)
+    {
+        if (finished_)
+            return;
+        failure_ = detail;
+        finish("subscription failed");
+    }
+
+    bool started() const { return started_; }
+    bool finished() const { return finished_; }
+    bool response_received() const { return response_received_; }
+    bool response_confirmed() const { return response_confirmed_; }
+    const std::string& failure() const { return failure_; }
+    const std::string& node_id() const { return node_id_; }
+    std::size_t qsl_frames() const { return qsl_frames_; }
+    std::size_t qsl_new() const { return qsl_new_; }
+    std::optional<int64_t> max_updated_at() const { return max_updated_at_; }
+
+private:
+    void arm_response_timer()
+    {
+        response_timer_.expires_after(response_timeout_);
+        response_timer_.async_wait(
+            std::bind(&SubscriptionRun::on_response_timeout, this,
+                      std::placeholders::_1));
+    }
+
+    void on_response_timeout(const boost::system::error_code& ec)
+    {
+        if (ec || finished_ || response_received_)
+            return;
+        failure_ = "timed out waiting for subscribeResp_v1";
+        finish("subscribe response timed out");
+    }
+
+    void arm_idle_timer()
+    {
+        idle_timer_.cancel();
+        idle_timer_.expires_after(idle_timeout_);
+        idle_timer_.async_wait(
+            std::bind(&SubscriptionRun::on_idle_timeout, this,
+                      std::placeholders::_1));
+    }
+
+    void on_idle_timeout(const boost::system::error_code& ec)
+    {
+        if (ec || finished_)
+            return;
+        Log::debug() << "subscribe: catch-up idle timeout after "
+                     << idle_timeout_.count() << "ms; frames=" << qsl_frames_
+                     << " new=" << qsl_new_;
+        finish("subscription catch-up complete");
+    }
+
+    void cancel_timers()
+    {
+        response_timer_.cancel();
+        idle_timer_.cancel();
+    }
+
+    void finish(const std::string& reason)
+    {
+        if (finished_)
+            return;
+        finished_ = true;
+        cancel_timers();
+        if (finish_callback_)
+            finish_callback_(reason);
+        else
+            manager_.close_with_goodbye(reason, false);
+    }
+
+    dqvn::OutboundConnectionManager& manager_;
+    boost::asio::steady_timer response_timer_;
+    boost::asio::steady_timer idle_timer_;
+    std::chrono::milliseconds response_timeout_;
+    std::chrono::milliseconds idle_timeout_;
+    std::function<void(const std::string&)> finish_callback_;
+    std::string node_id_;
+    bool started_ = false;
+    bool finished_ = false;
+    bool response_received_ = false;
+    bool response_confirmed_ = false;
+    std::size_t qsl_frames_ = 0;
+    std::size_t qsl_new_ = 0;
+    std::optional<int64_t> max_updated_at_;
+    std::string failure_;
+};
+
+void
+finish_subscription_run(dqvn_client::ClientKeyRuntime& key_runtime,
+                        dqvn::OutboundConnectionManager& manager,
+                        const std::string& reason)
+{
+    key_runtime.on_disconnect(reason);
+    manager.close_with_goodbye(reason, false);
+}
+
+void
+on_subscription_disconnect(dqvn_client::ClientKeyRuntime& key_runtime,
+                           SubscriptionRun& run,
+                           const std::string& reason)
+{
+    key_runtime.on_disconnect(reason);
+    run.on_disconnect(reason);
+}
+
+bool
+parse_since_option(const po::variables_map& vm,
+                   std::optional<int64_t>& since)
+{
+    since.reset();
+    if (!vm.count("since"))
+        return true;
+    const std::string raw = vm["since"].as<std::string>();
+    if (raw.empty()) {
+        Log::fatal() << "error: --since requires a timestamp";
+        return false;
+    }
+    bool digits = true;
+    for (const char c : raw) {
+        if (c < '0' || c > '9') {
+            digits = false;
+            break;
+        }
+    }
+    if (digits) {
+        int64_t value = 0;
+        for (const char c : raw) {
+            const int digit = c - '0';
+            if (value > (std::numeric_limits<int64_t>::max() - digit) / 10) {
+                Log::fatal() << "error: --since: timestamp is out of range";
+                return false;
+            }
+            value = value * 10 + digit;
+        }
+        since = value;
+        return true;
+    }
+    try {
+        const int64_t value = dqvn::Timestamp::parse_iso(raw);
+        if (value < 0) {
+            Log::fatal() << "error: --since: timestamp must not be before 1970: "
+                         << raw;
+            return false;
+        }
+        since = value;
+        return true;
+    } catch (const std::exception& e) {
+        Log::fatal() << "error: --since: invalid timestamp \"" << raw << "\": "
+                     << e.what();
+        return false;
+    }
+}
+
+struct SubscribeAfter
+{
+    int64_t after = 0;
+    std::optional<int64_t> saved_cursor;
+};
+
+bool
+compute_subscribe_after(dqvn::QslCursorStore& cursor_store,
+                        const std::string& node_id,
+                        const std::optional<int64_t>& since,
+                        int skew_seconds,
+                        SubscribeAfter& result,
+                        std::string& error)
+{
+    result = SubscribeAfter();
+    if (since) {
+        result.after = *since;
+        return true;
+    }
+    try {
+        result.saved_cursor = cursor_store.cursor_for_node(node_id);
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
+    }
+    if (!result.saved_cursor)
+        return true;
+    const int64_t skew = skew_seconds > 0 ? skew_seconds : 0;
+    result.after = *result.saved_cursor > skew
+        ? *result.saved_cursor - skew
+        : 0;
+    return true;
+}
+
+void
+handle_subscription_message(SubscriptionRun& run,
+                            const dqvn::Message& msg)
+{
+    const std::string& type = msg.header().msgType;
+    if (type == "subscribeResp_v1") {
+        const auto& resp =
+            static_cast<const dqvn::SubscribeRespPayload&>(msg.payload());
+        const dqvn::SubscriptionComparison comparison =
+            dqvn::compare_subscriptions(requested_subscribe_patterns,
+                                        resp.callsigns);
+        const bool confirmed = !resp.callsigns.empty()
+            && comparison.missing.empty() && comparison.extra.empty();
+        Log::debug() << "subscribe: subscribeResp_v1 " << msg.header().msgId
+                     << " from " << msg.header().src << ": confirmed="
+                     << (confirmed ? "true" : "false")
+                     << " responsePatterns=" << resp.callsigns.size()
+                     << " requestedPatterns="
+                     << requested_subscribe_patterns.size();
+        run.on_response(confirmed);
+    } else if (type == "error_v1") {
+        const auto& err =
+            static_cast<const dqvn::ErrorPayload&>(msg.payload());
+        run.on_error("error_v1 " + std::to_string(err.errorNum) + ": "
+                     + dqvn::sanitize_utf8(err.errorMsg));
+    }
+    handle_inbound_message(msg);
+}
+
+struct SubscribeConnectContext
+{
+    const dqvn::ComponentState* client_state = nullptr;
+    dqvn::OutboundConnectionManager* manager = nullptr;
+    SubscriptionRun* run = nullptr;
+    dqvn::QslCursorStore* cursors = nullptr;
+    const std::vector<std::string>* patterns = nullptr;
+    const std::optional<int64_t>* since = nullptr;
+    int skew_seconds = 0;
+    bool* connected = nullptr;
+    std::string* connect_failure = nullptr;
+    std::string command;
+};
+
+struct SubscribeConnectHandler
+{
+    SubscribeConnectContext* context = nullptr;
+
+    void operator()(std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
+                    std::string remote_id,
+                    std::string error_msg) const
+    {
+        SubscribeConnectContext& ctx = *context;
+        if (!error_msg.empty()) {
+            Log::info() << ctx.command << ": failed: " << error_msg;
+            if (ctx.connect_failure)
+                *ctx.connect_failure = error_msg;
+            return;
+        }
+        Log::info() << ctx.command << ": connected to " << remote_id;
+        if (ctx.connected)
+            *ctx.connected = true;
+        if (!ctx.patterns || ctx.patterns->empty())
+            return;
+
+        SubscribeAfter selected;
+        std::string cursor_error;
+        if (!compute_subscribe_after(*ctx.cursors, remote_id, *ctx.since,
+                                     ctx.skew_seconds, selected, cursor_error)) {
+            Log::error() << ctx.command << ": cannot read QSL cursor for "
+                         << remote_id << ": " << cursor_error;
+            ctx.run->fail("cannot read QSL cursor for " + remote_id + ": "
+                          + cursor_error);
+            return;
+        }
+        Log::debug() << ctx.command << ": QSL catch-up for " << remote_id
+                     << ": savedCursor="
+                     << (selected.saved_cursor
+                             ? std::to_string(*selected.saved_cursor)
+                             : std::string("none"))
+                     << " skew=" << ctx.skew_seconds
+                     << " sinceOverride="
+                     << (ctx.since && ctx.since->has_value()
+                             ? std::to_string(ctx.since->value())
+                             : std::string("none"))
+                     << " after=" << selected.after;
+
+        auto payload = std::make_unique<dqvn::SubscribeReqPayload>();
+        payload->callsigns = *ctx.patterns;
+        payload->after = selected.after;
+        const auto now = dqvn::now();
+        try {
+            // subscribeReq_v1 is one-hop: addressed to the connected node and
+            // never relayed onward.
+            dqvn::Message msg(std::move(payload), *ctx.client_state,
+                              remote_id, now + 30);
+            requested_subscribe_patterns = *ctx.patterns;
+            ctx.manager->send_message(msg);
+            ctx.run->start(remote_id);
+            Log::info() << ctx.command << ": subscribeReq_v1 sent to "
+                        << remote_id << " (" << ctx.patterns->size()
+                        << " pattern(s), after=" << selected.after << ")";
+        } catch (const std::exception& e) {
+            Log::warn() << ctx.command
+                        << ": failed to send subscribeReq_v1: " << e.what();
+            ctx.run->fail(std::string("failed to send subscribeReq_v1: ")
+                          + e.what());
+        }
+    }
+};
+
 // The "test-connection" command: check the peer cache for a successful
 // connection; if none exists (or --discovery is given), run all three peer
 // discovery sources (DNS, fallback seeds, IRC) to prime the cache, then use
@@ -2268,6 +2691,10 @@ test_connection_command(const po::variables_map& vm,
                          const dqvn::config::Config& cfg,
                          const std::optional<dqvn::config::Network>& active)
 {
+    std::optional<int64_t> since;
+    if (!parse_since_option(vm, since))
+        return EXIT_FAILURE;
+
     // -----------------------------------------------------------------------
     // 1. Peer discovery (if needed)
     // -----------------------------------------------------------------------
@@ -2337,6 +2764,18 @@ test_connection_command(const po::variables_map& vm,
         static_cast<std::size_t>(cfg.client_write_queue_max_frames()));
     mgr->set_client_retry_policy();
 
+    const std::vector<std::string> subscribe_patterns = cfg.client_subscribe();
+    dqvn::QslCursorStore cursor_store(cfg.client_qsls_dir());
+    const auto response_timeout = test_timed_wait_override(
+        "DQVN_TEST_SUBSCRIBE_RESPONSE_TIMEOUT_MS",
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::seconds(cfg.client_catchup_timeout_sec())));
+    const auto idle_timeout = test_timed_wait_override(
+        "DQVN_TEST_SUBSCRIBE_IDLE_TIMEOUT_MS",
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::seconds(cfg.client_catchup_idle_timeout_sec())));
+    SubscriptionRun subscription_run(io, *mgr, response_timeout, idle_timeout);
+
     // Inbound application messages (acks, errors, subscription responses) are
     // the client's to act on; the key query runtime handles key control and
     // pending messages first, then dispatches the rest.
@@ -2354,15 +2793,22 @@ test_connection_command(const po::variables_map& vm,
         client_cache,
         command_key_store.get(),
         *mgr,
-        std::bind(handle_inbound_message, std::placeholders::_1));
+        std::bind(handle_subscription_message, std::ref(subscription_run),
+                  std::placeholders::_1));
+    key_runtime.set_qsl_accepted_handler(
+        std::bind(&SubscriptionRun::on_qsl_accepted, &subscription_run,
+                  std::placeholders::_1, std::placeholders::_2));
+    subscription_run.set_finish_callback(
+        std::bind(finish_subscription_run, std::ref(key_runtime),
+                  std::ref(*mgr), std::placeholders::_1));
     mgr->set_message_handler(
         std::bind(&dqvn_client::ClientKeyRuntime::handle_message,
                   &key_runtime,
                   std::placeholders::_1,
                   std::placeholders::_2));
     mgr->set_disconnect_handler(
-        std::bind(&dqvn_client::ClientKeyRuntime::on_disconnect,
-                  &key_runtime, std::placeholders::_1));
+        std::bind(on_subscription_disconnect, std::ref(key_runtime),
+                  std::ref(subscription_run), std::placeholders::_1));
 
     const int tcp_timeout = cfg.client_tcp_timeout();
     const int max_clock_skew = cfg.client_max_clock_skew();
@@ -2371,6 +2817,20 @@ test_connection_command(const po::variables_map& vm,
     const std::string user_agent = "dqvn-client-test-connection";
 
     bool connected = false;
+    std::string connect_failure;
+    SubscribeConnectContext connect_ctx;
+    connect_ctx.client_state = &client_state;
+    connect_ctx.manager = mgr.get();
+    connect_ctx.run = &subscription_run;
+    connect_ctx.cursors = &cursor_store;
+    connect_ctx.patterns = &subscribe_patterns;
+    connect_ctx.since = &since;
+    connect_ctx.skew_seconds = cfg.client_qsl_cursor_skew_sec();
+    connect_ctx.connected = &connected;
+    connect_ctx.connect_failure = &connect_failure;
+    connect_ctx.command = "test-connection";
+    SubscribeConnectHandler connect_handler;
+    connect_handler.context = &connect_ctx;
     mgr->start(client_state,
                dqvn::ConnectionType::client,
                user_agent,
@@ -2382,57 +2842,227 @@ test_connection_command(const po::variables_map& vm,
                discovery_interval,
                cfg.client_idle_ping_timeout(),
                cfg.client_pong_timeout(),
-               [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
-                   std::string remote_id,
-                   std::string error_msg) {
-                   if (!error_msg.empty()) {
-                       Log::info() << "test-connection: failed: " << error_msg;
-                   } else {
-                       Log::info() << "test-connection: connected to " << remote_id;
-                       connected = true;
-
-                       const std::vector<std::string> subscribe_patterns = cfg.client_subscribe();
-                       if (!subscribe_patterns.empty()) {
-                           auto payload = std::make_unique<dqvn::SubscribeReqPayload>();
-                           payload->callsigns = subscribe_patterns;
-                           payload->after = 0;
-
-                           const auto now = dqvn::now();
-
-                           try {
-                               // subscribeReq_v1 is one-hop: it is addressed
-                               // to the node this client is connected to, not
-                               // to the broadcast wildcard, and is never
-                               // relayed onward.
-                               dqvn::Message msg(
-                                   std::move(payload),
-                                   client_state,
-                                   remote_id,
-                                   now + 30);
-
-                               // Remember what was asked for, so the response
-                               // this elicits can be checked against it (see
-                               // handle_subscribe_resp).  Recorded before the
-                               // send: the response can arrive as soon as the
-                               // frame is on the wire.
-                               requested_subscribe_patterns = subscribe_patterns;
-
-                               mgr->send_message(msg);
-                               Log::info() << "test-connection: subscribeReq_v1 sent to "
-                                           << remote_id << " ("
-                                           << subscribe_patterns.size() << " pattern(s))";
-                           } catch (const std::exception& e) {
-                               Log::warn() << "test-connection: failed to send subscribeReq_v1: "
-                                           << e.what();
-                           }
-                       }
-                   }
-               });
+               connect_handler);
 
     // Run until the manager completes (success or exhaustion).
     io.run();
 
-    return connected ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (!connected)
+        return EXIT_FAILURE;
+    if (subscription_run.started() && !subscription_run.failure().empty()) {
+        Log::debug() << "test-connection: subscription session ended: "
+                     << subscription_run.failure();
+    }
+    return EXIT_SUCCESS;
+}
+
+// ---------------------------------------------------------------------------
+// "subscribe" command (T60)
+// ---------------------------------------------------------------------------
+
+// Fetch new QSLs for the configured subscription patterns from one node,
+// using and updating the per-node payload-updatedAt cursor.  Exit status is 0
+// only when a subscription response was received and confirmed; "no new QSLs"
+// is a successful outcome distinct from connection or subscription failure.
+int
+subscribe_command(const po::variables_map& vm,
+                  dqvn::PeerCache& peer_cache,
+                  dqvn::ClientCache& client_cache,
+                  const dqvn::config::Config& cfg,
+                  const std::optional<dqvn::config::Network>& active)
+{
+    std::optional<int64_t> since;
+    if (!parse_since_option(vm, since))
+        return EXIT_FAILURE;
+
+    const std::vector<std::string> subscribe_patterns = cfg.client_subscribe();
+    if (subscribe_patterns.empty()) {
+        Log::fatal() << "error: subscribe: no subscription patterns configured; "
+                        "use --subscribe or --subscribe-strict";
+        return EXIT_FAILURE;
+    }
+    if (!active) {
+        Log::fatal() << "error: no active network profile";
+        return EXIT_FAILURE;
+    }
+
+    const bool discovery_disabled = vm.count("no-discovery") > 0;
+    bool has_success = false;
+    for (const auto& entry : peer_cache.peers_with_info(active->name)) {
+        if (entry.second.connectSuccessCount > 0) {
+            has_success = true;
+            break;
+        }
+    }
+    if (!discovery_disabled && !has_success) {
+        Log::info() << "subscribe: no successful connections found, running "
+                       "peer discovery";
+        run_peer_discovery(peer_cache, *active);
+    }
+    if (peer_cache.peers_with_info(active->name).empty()) {
+        Log::error() << "subscribe: no peer in the cache for network \""
+                     << active->name << "\"";
+        return EXIT_FAILURE;
+    }
+
+    dqvn::ComponentState client_state(cfg.client_id());
+    if (!build_client_state(client_state, cfg, *active, "subscribe"))
+        return EXIT_FAILURE;
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<dqvn::OutboundConnectionManager>(
+        io, peer_cache, active->name);
+    mgr->set_write_limits(
+        static_cast<std::size_t>(cfg.client_write_queue_max_bytes()),
+        static_cast<std::size_t>(cfg.client_write_queue_max_frames()));
+    mgr->set_client_retry_policy();
+
+    dqvn::QslCursorStore cursor_store(cfg.client_qsls_dir());
+    const auto response_timeout = test_timed_wait_override(
+        "DQVN_TEST_SUBSCRIBE_RESPONSE_TIMEOUT_MS",
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::seconds(cfg.client_catchup_timeout_sec())));
+    const auto idle_timeout = test_timed_wait_override(
+        "DQVN_TEST_SUBSCRIBE_IDLE_TIMEOUT_MS",
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::seconds(cfg.client_catchup_idle_timeout_sec())));
+    SubscriptionRun run(io, *mgr, response_timeout, idle_timeout);
+
+    auto command_key_store = open_key_query_callsign_store(cfg, "subscribe");
+    dqvn_client::ClientKeyRuntime key_runtime(
+        io,
+        client_state,
+        active->name,
+        cfg.client_qsls_dir(),
+        cfg.client_qsos_dir(),
+        static_cast<std::size_t>(cfg.client_pending_message_max()),
+        std::chrono::seconds(cfg.client_pending_message_timeout_sec()),
+        peer_cache,
+        client_cache,
+        command_key_store.get(),
+        *mgr,
+        std::bind(handle_subscription_message, std::ref(run),
+                  std::placeholders::_1));
+    key_runtime.set_qsl_accepted_handler(
+        std::bind(&SubscriptionRun::on_qsl_accepted, &run,
+                  std::placeholders::_1, std::placeholders::_2));
+    run.set_finish_callback(
+        std::bind(finish_subscription_run, std::ref(key_runtime),
+                  std::ref(*mgr), std::placeholders::_1));
+    mgr->set_message_handler(
+        std::bind(&dqvn_client::ClientKeyRuntime::handle_message,
+                  &key_runtime,
+                  std::placeholders::_1,
+                  std::placeholders::_2));
+    mgr->set_disconnect_handler(
+        std::bind(on_subscription_disconnect, std::ref(key_runtime),
+                  std::ref(run), std::placeholders::_1));
+
+    bool connected = false;
+    std::string connect_failure;
+    SubscribeConnectContext connect_ctx;
+    connect_ctx.client_state = &client_state;
+    connect_ctx.manager = mgr.get();
+    connect_ctx.run = &run;
+    connect_ctx.cursors = &cursor_store;
+    connect_ctx.patterns = &subscribe_patterns;
+    connect_ctx.since = &since;
+    connect_ctx.skew_seconds = cfg.client_qsl_cursor_skew_sec();
+    connect_ctx.connected = &connected;
+    connect_ctx.connect_failure = &connect_failure;
+    connect_ctx.command = "subscribe";
+    SubscribeConnectHandler connect_handler;
+    connect_handler.context = &connect_ctx;
+    mgr->start(client_state,
+               dqvn::ConnectionType::client,
+               "dqvn-client-subscribe",
+               active->to_json(),
+               static_cast<uint32_t>(cfg.client_max_retries()),
+               cfg.client_tcp_timeout(),
+               cfg.client_max_clock_skew(),
+               cfg.client_hello_timeout(),
+               0,
+               cfg.client_idle_ping_timeout(),
+               cfg.client_pong_timeout(),
+               connect_handler);
+
+    io.run();
+
+    if (!connected) {
+        if (!connect_failure.empty() && run.failure().empty())
+            Log::error() << "subscribe: failed: " << connect_failure;
+        return EXIT_FAILURE;
+    }
+    if (!run.failure().empty()) {
+        Log::error() << "subscribe: failed: " << run.failure();
+        return EXIT_FAILURE;
+    }
+    if (!run.response_received()) {
+        Log::error() << "subscribe: failed: no subscribeResp_v1 received";
+        return EXIT_FAILURE;
+    }
+    if (!run.response_confirmed()) {
+        Log::error() << "subscribe: failed: subscription was not fully "
+                        "confirmed by the node";
+        return EXIT_FAILURE;
+    }
+
+    const std::string& node_id = run.node_id();
+    Log::info() << "subscribe: response received from " << node_id
+                << " for " << subscribe_patterns.size() << " pattern(s)";
+    if (run.qsl_new() == 0) {
+        Log::info() << "subscribe: no new QSLs (received "
+                    << run.qsl_frames() << " qsl_v1 frame(s))";
+    } else {
+        Log::info() << "subscribe: stored updates for " << run.qsl_new()
+                    << " QSL record(s) from " << run.qsl_frames()
+                    << " frame(s)";
+    }
+    try {
+        const std::optional<int64_t> cursor =
+            cursor_store.cursor_for_node(node_id);
+        Log::info() << "subscribe: node " << node_id << " cursor="
+                    << (cursor ? std::to_string(*cursor)
+                               : std::string("none"));
+    } catch (const std::exception& e) {
+        Log::error() << "subscribe: cannot read cursor for " << node_id
+                     << ": " << e.what();
+    }
+    if (run.max_updated_at()) {
+        Log::debug() << "subscribe: greatest payload updatedAt processed from "
+                     << node_id << " is " << *run.max_updated_at();
+    }
+
+    // Report resubmit-needed state linked from received QSL advisories.
+    try {
+        dqvn::QsoRecordStore qso_store(cfg.client_qsos_dir());
+        std::vector<dqvn::QsoRecordScanError> corrupt;
+        const std::vector<dqvn::QsoRecord> records =
+            qso_store.list(&corrupt);
+        for (const dqvn::QsoRecordScanError& error : corrupt) {
+            Log::warn() << "subscribe: skipping corrupt QSO record "
+                        << error.path << ": " << error.message;
+        }
+        std::size_t needing = 0;
+        for (const dqvn::QsoRecord& record : records) {
+            if (!record.revisionNeeded)
+                continue;
+            needing++;
+            Log::info() << "subscribe: QSO " << record.qsoRecordId
+                        << " needs revision " << *record.revisionNeeded;
+        }
+        if (needing > 0) {
+            Log::info() << "subscribe: " << needing
+                        << " QSO record(s) need a new revision";
+        } else {
+            Log::debug() << "subscribe: no QSO records need a new revision";
+        }
+    } catch (const std::exception& e) {
+        Log::error() << "subscribe: cannot report resubmit-needed state: "
+                     << e.what();
+    }
+
+    return EXIT_SUCCESS;
 }
 
 // ---------------------------------------------------------------------------
@@ -3140,6 +3770,8 @@ main(int argc, char* argv[])
     if (vm.count("help")) {
         if (command == "test-connection")
             print_test_connection_usage(std::cout);
+        else if (command == "subscribe")
+            print_subscribe_usage(std::cout);
         else if (command == "submission")
             print_submission_usage(std::cout);
         else if (command == "callsign-key")
@@ -3163,7 +3795,8 @@ main(int argc, char* argv[])
         if (key == "command" || key == "help" || key == "version"
             || key == "trace" || key == "debug" || key == "quiet"
             || key == "no-discovery" || key == "subscribe"
-            || key == "subscribe-strict" || key == "config")
+            || key == "subscribe-strict" || key == "since"
+            || key == "config")
             continue;
         const bool valid =
             (command == "submission" && allowed_sub.count(key)) ||
@@ -3182,7 +3815,7 @@ main(int argc, char* argv[])
     // network.
     if (command != "version" && command != "submission"
         && command != "callsign-key" && command != "test-connection"
-        && command != "show-peers") {
+        && command != "subscribe" && command != "show-peers") {
         Log::fatal() << "error: unknown command \"" << command << "\"";
         print_usage(std::cerr);
         return EXIT_FAILURE;
@@ -3382,6 +4015,8 @@ main(int argc, char* argv[])
     if (command == "test-connection")
         return test_connection_command(vm, peer_cache, client_cache, *cfg,
                                        active);
+    if (command == "subscribe")
+        return subscribe_command(vm, peer_cache, client_cache, *cfg, active);
     if (command == "callsign-key")
         return callsign_key_command(vm, peer_cache, client_cache, *cfg, active);
     if (command == "show-peers")

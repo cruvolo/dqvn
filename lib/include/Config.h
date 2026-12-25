@@ -470,6 +470,19 @@ namespace dqvn::config
         std::string client_qsls_dir() const;
         void set_client_qsls_dir(const std::string& dir);
 
+        // QSL subscription catch-up settings: the skew overlap subtracted
+        // from a saved per-node cursor to form the next subscribeReq_v1.after
+        // (default one day, 86400 seconds; 0 disables the overlap), the
+        // overall wait for subscribeResp_v1, and the quiet period after the
+        // response or last delivered qsl_v1 frame that ends the one-shot
+        // catch-up command.  Skew must be non-negative; timeouts positive.
+        int client_qsl_cursor_skew_sec() const;
+        void set_client_qsl_cursor_skew_sec(int seconds);
+        int client_catchup_timeout_sec() const;
+        void set_client_catchup_timeout_sec(int seconds);
+        int client_catchup_idle_timeout_sec() const;
+        void set_client_catchup_idle_timeout_sec(int seconds);
+
         // Seconds the client listens for acknowledgements after sending a
         // submission.  Every node that accepts a submission sends its own ack,
         // so the wait always runs the full interval to collect answers from all

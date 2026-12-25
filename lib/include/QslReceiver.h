@@ -100,12 +100,15 @@ namespace dqvn
         // tuples (verified signatures are persisted in the store).
         // `require_qsl_signature` rejects a frame that has no verified
         // top-level QSL signature (client acceptance rule).
+        // `require_updated_at` rejects a frame with no positive payload
+        // updatedAt (client local-envelope rule).
         QslReceiver(const ComponentState& node,
                     QslRecordStore& store,
                     NodeKeyResolver resolve_node_key,
                     std::size_t max_signatures = kDefaultMaxSignatures,
                     std::size_t max_recent_tuples = kDefaultMaxRecentTuples,
-                    bool require_qsl_signature = false);
+                    bool require_qsl_signature = false,
+                    bool require_updated_at = false);
         ~QslReceiver();
 
         QslReceiver(const QslReceiver&) = delete;

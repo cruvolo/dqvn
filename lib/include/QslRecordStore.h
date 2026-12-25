@@ -54,12 +54,16 @@ namespace dqvn
                                           const std::string& path = std::string());
     };
 
-    // Metadata for one qsl_v1 delivery.
+    // Metadata for one qsl_v1 delivery.  `updatedAt` is the delivering node's
+    // payload updatedAt data timestamp when the frame carried one (required on
+    // client local-envelope frames, optional on node-to-node frames); it is
+    // the value the client catch-up cursor advances from.
     struct QslNotice
     {
         std::string msgId;
         std::string sourceNodeId;
         int64_t issuedAt = 0;
+        std::optional<int64_t> updatedAt;
         int64_t receivedAt = 0;
 
         nlohmann::json to_json() const;

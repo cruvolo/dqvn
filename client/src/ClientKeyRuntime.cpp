@@ -14,6 +14,7 @@
 #include <PeerCache.h>
 #include <ProtocolErrors.h>
 #include <Qsl.h>
+#include <QslCursorStore.h>
 #include <QslLinker.h>
 #include <QslReceiver.h>
 #include <QslRecordStore.h>
@@ -158,6 +159,7 @@ ClientKeyRuntime::ClientKeyRuntime(
 {
     qsl_store_ = std::make_unique<dqvn::QslRecordStore>(qsls_dir);
     qso_store_ = std::make_unique<dqvn::QsoRecordStore>(qsos_dir);
+    qsl_cursor_store_ = std::make_unique<dqvn::QslCursorStore>(qsls_dir);
     qsl_linker_ =
         std::make_unique<dqvn::QslLinker>(*qso_store_, *qsl_store_);
     qsl_receiver_ = std::make_unique<dqvn::QslReceiver>(
@@ -168,6 +170,7 @@ ClientKeyRuntime::ClientKeyRuntime(
                   std::placeholders::_1),
         dqvn::QslReceiver::kDefaultMaxSignatures,
         dqvn::QslReceiver::kDefaultMaxRecentTuples,
+        true,
         true);
 
     notifier_.pending = &pending_;
@@ -212,6 +215,12 @@ const dqvn::PendingMessageQueue&
 ClientKeyRuntime::pending_queue() const
 {
     return pending_;
+}
+
+void
+ClientKeyRuntime::set_qsl_accepted_handler(QslAcceptedHandler handler)
+{
+    qsl_accepted_handler_ = std::move(handler);
 }
 
 bool
@@ -610,7 +619,51 @@ ClientKeyRuntime::ingest_qsl_message(const dqvn::Message& msg)
                            << (report.advisory_signature_verified ? "true" : "false")
                            << "); linking skipped";
     }
+    advance_qsl_cursor(msg);
+    if (qsl_accepted_handler_) {
+        try {
+            qsl_accepted_handler_(msg, report.stored);
+        } catch (const std::exception& e) {
+            dqvn::Log::error() << "client: qsl_v1 received handler threw: "
+                               << dqvn::sanitize_utf8(e.what());
+        } catch (...) {
+            dqvn::Log::error() << "client: qsl_v1 received handler threw an "
+                                  "unknown exception";
+        }
+    }
     return true;
+}
+
+void
+ClientKeyRuntime::advance_qsl_cursor(const dqvn::Message& msg)
+{
+    const auto* payload = dynamic_cast<const dqvn::QslPayload*>(&msg.payload());
+    if (!payload)
+        return;
+    if (!payload->updatedAt || *payload->updatedAt <= 0) {
+        dqvn::Log::warn() << "client: qsl_v1 " << msg.header().msgId
+                          << " has no positive payload updatedAt; cursor "
+                             "not advanced";
+        return;
+    }
+    const std::string& node_id = msg.header().src;
+    if (!dqvn::is_valid_node_id(node_id)) {
+        dqvn::Log::warn() << "client: qsl_v1 " << msg.header().msgId
+                          << " source \"" << node_id
+                          << "\" is not a node id; cursor not advanced";
+        return;
+    }
+    try {
+        const int64_t cursor =
+            qsl_cursor_store_->advance_cursor(node_id, *payload->updatedAt);
+        dqvn::Log::debug() << "client: qsl_v1 " << msg.header().msgId
+                           << " payload updatedAt=" << *payload->updatedAt
+                           << " node " << node_id << " cursor=" << cursor;
+    } catch (const std::exception& e) {
+        dqvn::Log::error() << "client: cannot advance QSL cursor for node "
+                           << node_id << ": "
+                           << dqvn::sanitize_utf8(e.what());
+    }
 }
 
 void

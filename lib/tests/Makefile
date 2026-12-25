@@ -37,43 +37,81 @@ CPPFLAGS += $(LIB_BOOST_LOG_DEFS)
 # where the harness is not built.
 CPPFLAGS += -DDQVN_NAMED_EVENT_HARNESS='"$(TOPDIR)/lib/tests/$(OUTDIR)/named-event-harness$E"'
 
-dqvn-lib-test$E_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_profile.cpp \
-	test_hash_tree_hash.cpp test_hash_tree_ops.cpp test_hash_tree_crash.cpp \
-	test_hash_tree_evict.cpp test_hash_tree_sync.cpp test_hash_tree_shard.cpp \
-	test_hash_tree_space.cpp test_hash_tree_verify.cpp \
+dqvn-lib-test$E_CXXFILES = \
+	test_suite_main.cpp \
+	test_base64_bytes.cpp \
+	test_callsign_key_store.cpp \
+	test_callsign_pub_key_store.cpp \
+	test_client_cache.cpp \
+	test_client_record_file.cpp \
+	test_config.cpp \
+	test_connection_manager_common.cpp \
+	test_connection_manager_connect.cpp \
+	test_connection_manager_discovery.cpp \
+	test_connection_manager_handshake.cpp \
+	test_connection_manager_selection.cpp \
+	test_connection_manager_session.cpp \
+	test_connection_manager_validation.cpp \
+	test_crypto_keypair_fingerprint.cpp \
+	test_crypto_keypair_loader.cpp \
+	test_dqvn.cpp \
+	test_dqvn_crypto.cpp \
+	test_established_handler.cpp \
+	test_hash_profile.cpp \
+	test_hash_tree_crash.cpp \
+	test_hash_tree_evict.cpp \
+	test_hash_tree_hash.cpp \
 	test_hash_tree_observer.cpp \
-	test_platform_public_ip.cpp \
-	test_platform_diagnostic.cpp test_timestamp_qso.cpp test_platform_storage.cpp \
-	test_platform_control.cpp \
-	test_log.cpp test_dqvn.cpp test_message_numeric.cpp test_message_shard.cpp \
-	test_message_header_validation.cpp test_message_framing.cpp \
-	test_message_network_params.cpp test_network_params_compare.cpp \
-	test_dqvn_crypto.cpp test_qso_submission.cpp test_qso_submission_validation.cpp \
-	test_message_ack_sync.cpp test_protocol_errors.cpp test_qsl_validation.cpp \
-	test_qsl_identity.cpp test_qsl_ledger.cpp test_qsl_linking.cpp \
-	test_qsl_record_store.cpp \
+	test_hash_tree_ops.cpp \
+	test_hash_tree_shard.cpp \
+	test_hash_tree_space.cpp \
+	test_hash_tree_sync.cpp \
+	test_hash_tree_verify.cpp \
+	test_identity.cpp \
 	test_irc_client.cpp \
 	test_irc_tls.cpp \
-	test_crypto_keypair_loader.cpp \
-	test_crypto_keypair_fingerprint.cpp \
-	test_config.cpp test_client_record_file.cpp test_qso_record_store.cpp \
-	test_qso_record_store_ops.cpp \
-	test_peer_cache.cpp test_peer_cache_identity.cpp \
-	test_write_queue.cpp test_message_history.cpp \
-	test_util_utf8.cpp test_util_files.cpp test_client_cache.cpp test_identity.cpp \
-	test_lru_map.cpp \
+	test_keepalive_controller.cpp \
 	test_key_cache.cpp \
-	test_callsign_key_store.cpp test_callsign_pub_key_store.cpp \
-	test_message_identity.cpp test_message_key_query.cpp \
-	test_key_query_manager.cpp test_pending_message_queue.cpp \
 	test_key_query_handler.cpp \
-	test_message_outgoing.cpp test_message_signature.cpp \
-	test_established_handler.cpp \
-	test_connection_manager_common.cpp test_connection_manager_connect.cpp \
-	test_connection_manager_handshake.cpp test_connection_manager_session.cpp \
-	test_connection_manager_validation.cpp test_connection_manager_discovery.cpp \
-	test_connection_manager_selection.cpp test_keepalive_controller.cpp \
-	test_subscription.cpp test_subscribe_validation.cpp
+	test_key_query_manager.cpp \
+	test_log.cpp \
+	test_lru_map.cpp \
+	test_message_ack_sync.cpp \
+	test_message_framing.cpp \
+	test_message_header_validation.cpp \
+	test_message_history.cpp \
+	test_message_identity.cpp \
+	test_message_key_query.cpp \
+	test_message_network_params.cpp \
+	test_message_numeric.cpp \
+	test_message_outgoing.cpp \
+	test_message_shard.cpp \
+	test_message_signature.cpp \
+	test_network_params_compare.cpp \
+	test_peer_cache.cpp \
+	test_peer_cache_identity.cpp \
+	test_pending_message_queue.cpp \
+	test_platform_control.cpp \
+	test_platform_diagnostic.cpp \
+	test_platform_public_ip.cpp \
+	test_platform_storage.cpp \
+	test_protocol_errors.cpp \
+	test_qsl_cursor.cpp \
+	test_qsl_identity.cpp \
+	test_qsl_ledger.cpp \
+	test_qsl_linking.cpp \
+	test_qsl_record_store.cpp \
+	test_qsl_validation.cpp \
+	test_qso_record_store.cpp \
+	test_qso_record_store_ops.cpp \
+	test_qso_submission.cpp \
+	test_qso_submission_validation.cpp \
+	test_subscribe_validation.cpp \
+	test_subscription.cpp \
+	test_timestamp_qso.cpp \
+	test_util_files.cpp \
+	test_util_utf8.cpp \
+	test_write_queue.cpp
 dqvn-lib-test$E_OBJS = $(dqvn-lib-test$E_CXXFILES:.cpp=$O)
 dqvn-lib-test$E_LIBS_windows = -lbcrypt
 # $(LIB_DQVN_TESTSUPPORT) comes before $(LIB_DQVN) because it depends on it: the
@@ -85,8 +123,13 @@ dqvn-lib-test$E_LIBS_windows = -lbcrypt
 # archive, so the order is load-bearing there; the Linux and macOS builds link
 # libdqvn.so, a shared object whose symbols stay available, which is why the
 # wrong order links there and fails only under mingw.
-dqvn-lib-test$E_LIBS = $(LIB_DQVN_TESTSUPPORT) $(LIB_CPPUNIT) $(LIB_BOOST_LOG) \
-	$(LIB_BOOST_ASIO) $(LIB_DQVN) $(dqvn-lib-test$E_LIBS_$(OS))
+dqvn-lib-test$E_LIBS = \
+	$(LIB_DQVN_TESTSUPPORT) \
+	$(LIB_CPPUNIT) \
+	$(LIB_BOOST_LOG) \
+	$(LIB_BOOST_ASIO) \
+	$(LIB_DQVN) \
+	$(dqvn-lib-test$E_LIBS_$(OS))
 dqvn-lib-test$E_LDPATH = $(LIB_DQVN_LDPATH)
 dqvn-lib-test$E_DEPS_windows = named-event-harness$E
 dqvn-lib-test$E_DEPS = $(LIB_DQVN_TESTSUPPORT_DEP) $(dqvn-lib-test$E_DEPS_$(OS))

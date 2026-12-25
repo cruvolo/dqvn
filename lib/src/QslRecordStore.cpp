@@ -127,6 +127,7 @@ same_notice(const QslNotice& a, const QslNotice& b)
     return a.msgId == b.msgId
         && a.sourceNodeId == b.sourceNodeId
         && a.issuedAt == b.issuedAt
+        && a.updatedAt == b.updatedAt
         && a.receivedAt == b.receivedAt;
 }
 
@@ -299,6 +300,10 @@ validate_record_fields(const QslRecord& record, const std::string& ctx)
             fail(ctx, field + ".sourceNodeId", "must be a valid node id (N_...)");
         if (notice.issuedAt < 0)
             fail(ctx, field + ".issuedAt", "must not be negative");
+        if (notice.updatedAt && *notice.updatedAt <= 0) {
+            fail(ctx, field + ".updatedAt",
+                 "must be a positive timestamp when present");
+        }
         if (notice.receivedAt < 0)
             fail(ctx, field + ".receivedAt", "must not be negative");
     }
@@ -633,6 +638,8 @@ QslNotice::to_json() const
     j["msgId"] = msgId;
     j["sourceNodeId"] = sourceNodeId;
     j["issuedAt"] = issuedAt;
+    if (updatedAt)
+        j["updatedAt"] = *updatedAt;
     j["receivedAt"] = receivedAt;
     return j;
 }
@@ -647,6 +654,13 @@ QslNotice::from_json(const nlohmann::json& j, const std::string& path)
     notice.msgId = client_record::require_string_field(j, "msgId", ctx);
     notice.sourceNodeId = client_record::require_string_field(j, "sourceNodeId", ctx);
     notice.issuedAt = client_record::require_integer_field(j, "issuedAt", ctx);
+    const std::optional<int64_t> updated =
+        client_record::optional_integer_field(j, "updatedAt", ctx);
+    if (updated) {
+        if (*updated <= 0)
+            fail(ctx, "updatedAt", "must be a positive timestamp when present");
+        notice.updatedAt = *updated;
+    }
     notice.receivedAt = client_record::require_integer_field(j, "receivedAt", ctx);
     return notice;
 }

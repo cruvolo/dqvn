@@ -31,6 +31,7 @@ namespace dqvn
     class ComponentState;
     class Message;
     class PeerCache;
+    class QslCursorStore;
     class QslLinker;
     class QslReceiver;
     class QslRecordStore;
@@ -53,6 +54,11 @@ class ClientKeyRuntime
 {
 public:
     using LocalHandler = std::function<void(const dqvn::Message& msg)>;
+    // Called for every accepted qsl_v1 frame (signature verified, local
+    // envelope authenticated), with whether it changed the stored record.
+    // The cursor has already advanced when this runs.
+    using QslAcceptedHandler =
+        std::function<void(const dqvn::Message& msg, bool stored)>;
 
     ClientKeyRuntime(boost::asio::io_context& io,
                      const dqvn::ComponentState& self,
@@ -85,6 +91,10 @@ public:
 
     std::size_t pending_count() const;
     const dqvn::PendingMessageQueue& pending_queue() const;
+
+    // Install the accepted-QSL observer.  May be called before start(); the
+    // handler runs on the io_context thread and must not throw.
+    void set_qsl_accepted_handler(QslAcceptedHandler handler);
 
 private:
     struct KeyNotifier
@@ -126,6 +136,7 @@ private:
     bool verify_originator(const dqvn::Message& msg);
     bool ingest_qsl_message(const dqvn::Message& msg);
     void link_stored_qsl(const std::string& qslRecordId);
+    void advance_qsl_cursor(const dqvn::Message& msg);
     void evict_invalid_qsl_keys(const dqvn::Message& msg);
     void evict_identity_key(const std::string& id,
                             const std::string& fingerprint);
@@ -141,8 +152,10 @@ private:
     dqvn::PendingMessageQueue pending_;
     std::unique_ptr<dqvn::QslRecordStore> qsl_store_;
     std::unique_ptr<dqvn::QsoRecordStore> qso_store_;
+    std::unique_ptr<dqvn::QslCursorStore> qsl_cursor_store_;
     std::unique_ptr<dqvn::QslLinker> qsl_linker_;
     std::unique_ptr<dqvn::QslReceiver> qsl_receiver_;
+    QslAcceptedHandler qsl_accepted_handler_;
 };
 
 }

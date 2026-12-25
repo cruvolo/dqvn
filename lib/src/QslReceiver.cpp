@@ -140,12 +140,14 @@ public:
          QslReceiver::NodeKeyResolver resolve_node_key,
          std::size_t max_signatures,
          std::size_t max_recent_tuples,
-         bool require_qsl_signature)
+         bool require_qsl_signature,
+         bool require_updated_at)
         : node_(node)
         , store_(store)
         , resolve_key_(std::move(resolve_node_key))
         , max_signatures_(max_signatures)
         , require_qsl_signature_(require_qsl_signature)
+        , require_updated_at_(require_updated_at)
         , recent_tuples_(max_recent_tuples)
     {
     }
@@ -157,6 +159,7 @@ public:
     QslReceiver::NodeKeyResolver resolve_key_;
     std::size_t max_signatures_;
     bool require_qsl_signature_;
+    bool require_updated_at_;
     LruMap<std::string, uint8_t> recent_tuples_;
     QslReceiver::Stats stats_;
 
@@ -240,7 +243,7 @@ QslReceiver::Impl::on_qsl_message(const Message& msg,
     const QslPayload& payload = *typed;
 
     const QslValidationResult validation =
-        validate_qsl_payload_json(payload.to_json());
+        validate_qsl_payload_json(payload.to_json(), require_updated_at_);
     if (!validation.ok()) {
         reject(local, std::string(), "invalid payload: " + validation.message());
         return finish(local, report, invalid_before, false);
@@ -516,6 +519,7 @@ QslReceiver::Impl::on_qsl_message(const Message& msg,
         notice.msgId = msg.header().msgId;
         notice.sourceNodeId = msg.header().src;
         notice.issuedAt = msg.header().issuedAt;
+        notice.updatedAt = payload.updatedAt;
         notice.receivedAt = received_at;
         record.notices.push_back(notice);
     }
@@ -569,13 +573,15 @@ QslReceiver::QslReceiver(const ComponentState& node,
                          NodeKeyResolver resolve_node_key,
                          std::size_t max_signatures,
                          std::size_t max_recent_tuples,
-                         bool require_qsl_signature)
+                         bool require_qsl_signature,
+                         bool require_updated_at)
     : impl_(std::make_unique<Impl>(node,
                                    store,
                                    std::move(resolve_node_key),
                                    max_signatures,
                                    max_recent_tuples,
-                                   require_qsl_signature))
+                                   require_qsl_signature,
+                                   require_updated_at))
 {
 }
 
