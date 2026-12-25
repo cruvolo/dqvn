@@ -133,7 +133,6 @@ ClientKeyRuntime::ClientKeyRuntime(
     , network_(network)
     , peer_cache_(peer_cache)
     , client_cache_(client_cache)
-    , callsign_keys_(callsign_keys)
     , manager_(manager)
     , local_handler_(std::move(local_handler))
     , key_handler_(dqvn::KeyQueryHandler::Role::client,

@@ -130,7 +130,6 @@ private:
     std::string network_;
     dqvn::PeerCache& peer_cache_;
     dqvn::ClientCache& client_cache_;
-    dqvn::CallsignKeyStore* callsign_keys_ = nullptr;
     dqvn::OutboundConnectionManager& manager_;
     LocalHandler local_handler_;
     dqvn::KeyQueryHandler key_handler_;
