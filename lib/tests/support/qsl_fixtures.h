@@ -9,12 +9,19 @@
 #ifndef DQVN_TEST_QSL_FIXTURES_H
 #define DQVN_TEST_QSL_FIXTURES_H
 
+#include <cstdint>
 #include <string>
 
 #include <nlohmann/json.hpp>
 
 namespace dqvn_test
 {
+
+inline int64_t
+qsl_fixture_updated_at()
+{
+    return 1796918050;
+}
 
 inline const std::string&
 qsl_fixture_signer_id1()
@@ -127,7 +134,8 @@ qsl_fixture_same_band_payload()
     return nlohmann::json{
         {"id", qsl_fixture_same_band_id()},
         {"qsl", qsl_fixture_same_band_qsl()},
-        {"signedBy", nlohmann::json::array({qsl_fixture_signer1()})}
+        {"signedBy", nlohmann::json::array({qsl_fixture_signer1()})},
+        {"updatedAt", qsl_fixture_updated_at()}
     };
 }
 
@@ -154,7 +162,8 @@ qsl_fixture_cross_band_payload()
                 {"awards", {{"usState", "NY"}}}
             }}
         }},
-        {"signedBy", nlohmann::json::array({qsl_fixture_signer1()})}
+        {"signedBy", nlohmann::json::array({qsl_fixture_signer1()})},
+        {"updatedAt", qsl_fixture_updated_at()}
     };
 }
 
@@ -181,7 +190,8 @@ qsl_fixture_cross_mode_payload()
                 {"awards", {{"usState", "VA"}}}
             }}
         }},
-        {"signedBy", nlohmann::json::array({qsl_fixture_signer1()})}
+        {"signedBy", nlohmann::json::array({qsl_fixture_signer1()})},
+        {"updatedAt", qsl_fixture_updated_at()}
     };
 }
 
@@ -210,7 +220,8 @@ qsl_fixture_satellite_payload()
                 {"awards", {{"usState", "NY"}}}
             }}
         }},
-        {"signedBy", nlohmann::json::array({qsl_fixture_signer1()})}
+        {"signedBy", nlohmann::json::array({qsl_fixture_signer1()})},
+        {"updatedAt", qsl_fixture_updated_at()}
     };
 }
 
@@ -236,7 +247,8 @@ qsl_fixture_revisions_payload()
                 {"awards", {{"grid4", "FN23"}}}
             }}
         }},
-        {"signedBy", nlohmann::json::array({qsl_fixture_signer1()})}
+        {"signedBy", nlohmann::json::array({qsl_fixture_signer1()})},
+        {"updatedAt", qsl_fixture_updated_at()}
     };
 }
 

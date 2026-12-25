@@ -689,6 +689,10 @@ namespace dqvn
         void from_json(const nlohmann::json& j) override;
         std::string validate() const override;
 
+        // Validate for node-to-client delivery, which also requires the
+        // top-level updatedAt data timestamp.
+        std::string validate_for_client_delivery() const;
+
         // Top-level qsl_v1 id, outside the signed qsl object.
         std::string id;
         // The signed qsl object.
@@ -697,6 +701,9 @@ namespace dqvn
         std::vector<QslAdvisoryEntry> advisories;
         // Top-level node signatures over the qsl object.
         std::vector<SignedByEntry> signedBy;
+        // Delivering node's stored last-update time, positive Unix seconds.
+        // Optional on node-to-node frames; required on client delivery.
+        std::optional<int64_t> updatedAt;
         // Exact bytes of the qsl sub-object as received on the wire, when the
         // wire codec retained them (T49).  Empty for locally built payloads.
         std::string raw_qsl_json;

@@ -5,11 +5,12 @@
 // Shared QSL model and schema validation for the qsl_v1 wire object.
 //
 // The qsl_v1 payload has a top-level id, a signed qsl object, a signedBy
-// array, and an optional advisories array.  The qsl object carries each
-// station's transmit band and mode, each side's revision, an optional
-// top-level satellite, and explicit crossBand/crossMode flags that are present
-// only when true.  Advisories carry a reason, parallel resubmit and revision
-// arrays, and their own signedBy array.
+// array, an optional advisories array, and an optional updatedAt data
+// timestamp.  The qsl object carries each station's transmit band and mode,
+// each side's revision, an optional top-level satellite, and explicit
+// crossBand/crossMode flags that are present only when true.  Advisories carry
+// a reason, parallel resubmit and revision arrays, and their own signedBy
+// array.
 
 #ifndef DQVN_QSL_H
 #define DQVN_QSL_H
@@ -107,6 +108,7 @@ namespace dqvn
         invalid_band,
         invalid_mode,
         invalid_revision,
+        invalid_updated_at,
         invalid_awards,
         invalid_sat,
         cross_flag_false,
@@ -143,10 +145,13 @@ namespace dqvn
 
     // Validate a complete decoded qsl_v1 payload JSON object against the wire
     // schema: required fields, types, normalized content, cross-flag
-    // consistency, callsign membership, advisory array lengths, and that the
-    // top-level id equals the computed qsl record id.  Signature verification
-    // is separate and is not performed here.
-    QslValidationResult validate_qsl_payload_json(const nlohmann::json& payload);
+    // consistency, callsign membership, advisory array lengths, optional
+    // top-level updatedAt, and that the top-level id equals the computed qsl
+    // record id.  When require_updated_at is true (node-to-client delivery),
+    // updatedAt is required.  Signature verification is separate and is not
+    // performed here.
+    QslValidationResult validate_qsl_payload_json(const nlohmann::json& payload,
+                                                  bool require_updated_at = false);
 
     // Validate only the qsl sub-object (the object the id and node signatures
     // cover).

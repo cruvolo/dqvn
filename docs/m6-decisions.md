@@ -101,12 +101,28 @@ the valid subset and skips missing-key or invalid signers individually (T57c, #1
 remain readable but are not populated.  Catch-up returns the stored record, including superseded QSLs,
 inclusive at `after`.
 
+Revised 2026-12-25: the node store keeps one persisted monotonic last-assigned `updatedAt` across all
+records, so a clock step backward cannot make a later update older.  `updatedAt` is exposed on client
+delivery as the top-level `qsl_v1.updatedAt` payload field, outside the signed `qsl` object and covered by
+the frame signature.  Catch-up matches `updatedAt >= after` and queues frames in ascending
+`(updatedAt, qsl id)` order before live notifications.
+
 
 ## DQ27: How does a client avoid missing QSLs across node clock differences?
 
 It makes a subscription request based on the last updated timestamp, subtracting some for clock skew.
 
 If needed, a full sync can be done with after=0.
+
+Revised 2026-12-25: header `issuedAt` must be a recent timestamp or frame validation fails with
+`ERR_CLOCK_SKEW_EXCEEDED`, so it cannot be the cursor for old records.  Each client delivery frame carries
+the data timestamp in payload `updatedAt` and a fresh header `issuedAt`; the node never copies the stored
+update time into the header.  The client advances a per-node cursor to the greatest payload `updatedAt`
+among frames it has processed, never past an unprocessed prefix and never backward, and sends
+`after = max(0, cursor - configured skew)`.  Because delivery is ascending in `updatedAt`, old and new QSLs
+mixed in one catch-up cannot make a later frame jump the cursor over an undelivered old record; an
+interrupted catch-up resumes from the last processed frame with inclusive skew overlap.  On node switch the
+client uses that node's cursor; a node with no saved cursor starts with `after=0` or `--since`.
 
 
 ## DQ28: How do unknown node keys affect signatures?
@@ -157,8 +173,14 @@ M6.
 
      The inclusive/exclusive boundary also needs to be fixed.
 
-Answer: QSL timestamp is not accurate given that different nodes will have different clocks.  The frame's
-`issuedAt` is just as good as any other value.
+Answer (revised 2026-12-25): A frame's `issuedAt` must be recent or header validation rejects it with
+`ERR_CLOCK_SKEW_EXCEEDED`, so it cannot carry a stored update time.  Use a notice-level
+`qsl_v1.updatedAt` field outside `qsl`, covered by the frame signature and validated only as a positive
+integer, not against the current clock.  It holds the delivering node's monotonic stored last-update time
+and is required on client delivery.  Catch-up returns records with `updatedAt >= after` inclusive and
+queues them in ascending `(updatedAt, qsl id)` order before live frames, so mixed old and new QSLs cannot
+advance a cursor past an undelivered old record.  The client keeps a per-node cursor at the greatest
+`updatedAt` of processed frames, adjusted for skew, as in revised DQ27.
 
   2. How is supersession scoped to one QSO?
      A QSL contains callsigns, UTC date, band, mode and revisions, but not the QSO time or match hash. Two different QSOs between the same

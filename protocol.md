@@ -184,7 +184,7 @@ Semantics:
   return to a component already named in `seenBy` is a routing loop: it must not be relayed and is dropped.  A
   wrong-typed, null, or empty `seenBy` is refused: `ERR_BAD_FIELD` for a present non-array (including null),
   `ERR_SEENBY_INVALID` for a list that is empty or does not start with `src`.
-* `issuedAt` is required and contains the unix timestamp of the message origination
+* `issuedAt` is required and contains the unix timestamp of the message origination.
 * `expiresAt` is optional and contains the unix timestamp when the message becomes invalid
 * `nonce` base64 of cryptographically random sequence of 16 bytes, never to be reused
 * `signature` is required and is to be computed based on the following fields:
@@ -701,10 +701,14 @@ are refused.
 The `after` field is an optional signed 64-bit integer unix timestamp.  It
 indicates that only QSLs updated at or after that timestamp should be sent.  A
 value of 0 (or an absent field) means no time filter; negative values are
-refused.
+refused.  A request that violates these rules is refused with
+`ERR_PAYLOAD_INVALID` (108); a non-integer `after` is refused with
+`ERR_BAD_FIELD` (5).
 
-A request that violates these rules is refused with `ERR_PAYLOAD_INVALID`
-(108); a non-integer `after` is refused with `ERR_BAD_FIELD` (5).
+The timestamp compared by `after` is the node's stored last-update time for a
+record, which is the value delivered as the top-level `qsl_v1` payload field
+`updatedAt`.  A client cursor is the greatest payload `updatedAt` among frames
+it has processed from the connected node.
 
 ## Subscription response `subscribeResp_v1` payload
 
@@ -1009,6 +1013,7 @@ must be represented as strings.
 | `qsl` | yes | The signed QSL object. |
 | `signedBy` | yes | Non-empty array of node signature objects over `qsl`. |
 | `advisories` | no | Array of advisory entries, each with its own `signedBy`. |
+| `updatedAt` | no | Delivering node's stored last-update time for the record, positive Unix seconds.  Required on frames a node delivers to a client; optional on node-to-node frames. |
 
 `qsl` fields:
 
@@ -1033,6 +1038,18 @@ in `qsl`).  An advisory signature covers the ASCII bytes of the top-level
 `qsl_v1.id` string, a pipe `|`, and the compact canonical advisory JSON with no
 whitespace or newline.  The advisory's own `signedBy` array is outside the
 advisory canonical identity and is not covered by the signature.
+
+The `updatedAt` field is the delivering node's stored last-update time for the
+record.  On node-to-node frames the field is optional and a receiving node
+ignores it.
+
+A node delivers a stored QSL record to a subscribed client using a newly
+originated `qsl_v1` frame signed by the connected node.  The payload's `qsl`,
+`signedBy` and `advisories` are the stored records unchanged; the node also
+includes its stored `updatedAt`.  `updatedAt` is outside the signed `qsl`
+object and outside advisory signatures, so it changes neither the QSL id nor
+any QSL or advisory signature; the enclosing frame signature covers it through
+the standard payload hash.
 
 ```jsonc
 {
@@ -1097,7 +1114,8 @@ advisory canonical identity and is not covered by the signature.
       "signature": "c2lnbmF0dXJlMQ",
       "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
     }
-  ]
+  ],
+  "updatedAt": 1796918050 // shown on client-delivery frames; positive Unix seconds
 }
 ```
 
@@ -1134,7 +1152,8 @@ Cross-band:
       "signature": "c2lnbmF0dXJlMQ",
       "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
     }
-  ]
+  ],
+  "updatedAt": 1796918050
 }
 ```
 
@@ -1167,7 +1186,8 @@ Cross-mode:
       "signature": "c2lnbmF0dXJlMQ",
       "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
     }
-  ]
+  ],
+  "updatedAt": 1796918050
 }
 ```
 
@@ -1201,7 +1221,8 @@ and not cross-mode since this satellite only does FM).
       "signature": "c2lnbmF0dXJlMQ",
       "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
     }
-  ]
+  ],
+  "updatedAt": 1796918050
 }
 ```
 

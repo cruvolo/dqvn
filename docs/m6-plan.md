@@ -108,8 +108,9 @@ The two rules that shape this plan are:
 ### 4.2 Missing
 
 - The `qsl_v1` wire object still has one ambiguous `band` and `mode`, no per-side revision or
-  explicit id, and no advisory or advisory signature.  It needs the DQ20-DQ22 fields of
-  section 6 before the builder and clients can use it.
+  explicit id, no advisory or advisory signature, and no notice-level data timestamp for the
+  catch-up cursor.  It needs the DQ20-DQ22 fields of section 6 plus the `updatedAt` field of
+  section 9.4 before the builder and clients can use it.
 - A shared definition of QSL canonical bytes, QSL record id, and signature verification, used
   by nodes and clients rather than implemented twice.
 - The match validator and QSL builder.
@@ -508,7 +509,10 @@ separately signed advisories, and notice metadata.  A node stores every verified
 regardless of its submission shard (DQ25, DQ26).  It adds the node-required fields:
 
 - `firstSeenAt` and `updatedAt`, the node clock when the record was first stored and last gained
-  a verified signature or advisory;
+  a verified signature or advisory.  The node keeps one persisted monotonic last-assigned time
+  for the whole QSL store: every new or merged record gets
+  `updatedAt = max(now, lastAssigned)`, so update times never go backward across records even
+  if the system clock steps back;
 - a local `published` state for a signature or advisory this node originated, set after the
   notice is handed to the transport (section 9.2);
 - legacy pending signature/advisory fields, kept readable for older records but no longer
@@ -598,32 +602,61 @@ filtered by the subscription patterns of `docs/client-persistence.md` matching e
 `call1.callsign` or `call2.callsign`.  A connection that disconnects is removed by the
 existing subscription cleanup; no QSL is queued for it.
 
+Every frame delivered to a client is freshly originated by the connected node, so its header
+`issuedAt` is the current send time and passes the normal clock-skew and expiry checks.  The
+data timestamp is a separate top-level payload field, `updatedAt`, not the header time.  It
+holds the delivering node's stored last-update time for the record and is outside the signed
+`qsl` object, so it changes neither the QSL id nor any QSL or advisory signature; the enclosing
+frame signature covers it through the payload hash.  It is required on frames a node delivers
+to a client and must be a positive Unix-second integer (non-integer is `ERR_BAD_FIELD`,
+non-positive is `ERR_PAYLOAD_INVALID`).  Only that structural check applies: `updatedAt` is
+data time and is never compared with the current clock.  On node-to-node gossip the field is
+optional and nodes ignore it for their own store; each node assigns its own `updatedAt` when
+it stores or merges a record.
+
 ### 9.4 Catch-up with `subscribeReq_v1.after`
 
 The existing `after` field is the catch-up cursor.  M6 gives it these semantics and updates
-`protocol.md`:
+`protocol.md`, including the top-level `qsl_v1.updatedAt` field of section 9.3:
 
 - The node includes every stored QSL record that matches any requested pattern and has
-  its stored last-update timestamp `>= after` (inclusive), including superseded QSLs and a QSL
-  that only gained a new signature or advisory since the cursor.  Each is delivered as one
-  merged record with the QSL, its per-side revisions, and all verified signatures and
+  its stored last-update timestamp `updatedAt >= after` (inclusive), including superseded QSLs
+  and a QSL that only gained a new signature or advisory since the cursor.  Each is delivered
+  as one merged record with the QSL, its per-side revisions, and all verified signatures and
   advisories the node holds.  Inclusive is chosen because Unix-second timestamps cannot
   distinguish two updates in one second; an extra duplicate is harmless and client storage
   deduplicates it.
-- `after` absent or zero means no time filter.  A node's own clock is the only clock used for
-  its stored timestamp; it clamps a record's time to be non-decreasing across signature and
-  advisory merges so a clock adjustment cannot hide an update behind the cursor.
+- `after` absent or zero means no time filter.  Node store timestamps are the only times the
+  filter compares; they use the store-wide monotonic `updatedAt` clock of section 9.1, so a
+  node clock adjustment cannot assign a later update an earlier time.
+- Header `issuedAt` and payload `updatedAt` have different jobs.  Every catch-up frame is
+  newly originated with header `issuedAt` set to the current send time, so an old record still
+  passes the header clock-skew and expiry validation.  Its payload `updatedAt` carries the
+  record's stored update time, which may be much older.  A node must not copy `updatedAt` into
+  the header, because header validation rejects a stale `issuedAt` with
+  `ERR_CLOCK_SKEW_EXCEEDED`.
 - Registration and catch-up are serialized on the node's mutator.  The connection is marked
-  subscribed first, all matched stored records are queued as frames on that connection, then
-  live notifications follow.  The node queues the whole catch-up rather than meting out one
-  frame at a time, and never silently drops a middle record.  A QSL generated concurrently is
-  therefore either in the catch-up set or in the live path, and a duplicate in both is
-  harmless.
-- The client uses the greatest `qsl_v1` frame `issuedAt` it has received, minus a configured
-  clock-skew allowance (default one day), as its next `after`.  Node store timestamps are not
-  exposed as a separate field; the frame time is the cursor just as DQ27 decides.  A `--since`
-  option allows an explicit full or ranged resync with `after=0` as the safe fallback, and
-  client storage deduplicates overlapping results.
+  subscribed first, all matched stored records are queued as frames on that connection in
+  ascending `(updatedAt, qsl id)` order, then live notifications follow.  Because the store
+  clock is monotonic and registration precedes later writes, live frames have `updatedAt` at
+  least the greatest value in the catch-up snapshot, so the whole stream is nondecreasing in
+  data time even when old and new QSLs are mixed.  The node queues the whole catch-up rather
+  than meting out one frame at a time, and never silently drops a middle record.  A QSL
+  generated concurrently is therefore either in the catch-up set or in the live path, and a
+  duplicate in both is harmless.
+- The client cursor is the greatest payload `updatedAt` among frames it has processed and
+  stored from that node, never moving backward; it is not header `issuedAt`.  The client
+  forms its next `after` as `max(0, cursor - clockSkewAllowance)` with the configured skew
+  overlap (default one day).  With ascending delivery, a disconnect during a multi-frame
+  catch-up leaves the cursor at the last processed frame; every undelivered frame has an equal
+  or greater `updatedAt`, and inclusive plus skew overlap re-sends the boundary.  Old and new
+  records mixed in one catch-up therefore cannot advance the cursor past an undelivered old
+  record, as a recent header `issuedAt` or a later record would.
+- Cursors are tracked per delivering node id, because `updatedAt` comes from that node's
+  clock.  When switching nodes, the client uses the new node's saved cursor; a node it has
+  never used starts with `after=0` or the `--since` value.  A `--since` option allows an
+  explicit full or ranged resync with `after=0` as the safe fallback, and client storage
+  deduplicates overlapping results.
 
 ## 10. Client Ingestion, Storage and Links
 
@@ -638,13 +671,15 @@ The client implements `docs/client-persistence.md` IP5, IP7 and IP8:
   skipped individually and never stored as pending.  The client key query runtime may hold
   the whole original message until missing keys arrive; reprocessing is idempotent and
   deduplicates notices.  A frame with no QSL signature verified from the connected node is
-  logged and not accepted as a QSL the client claims to hold.
+  logged and not accepted as a QSL the client claims to hold.  A local-envelope frame must
+  also carry a positive payload `updatedAt`; the client rejects or drops a frame without it
+  rather than storing a QSL whose cursor time is unknown.
 - Merge by QSL id under the per-record lock, preserving the exact received `qsl` bytes that
   the signatures cover, concatenating unseen verified signatures, merging identical advisories
   while preserving their signature objects, keeping differing advisories separate, and
-  recording each notice's message id, source node, issued time and received time.  Merge is
-  idempotent across duplicate broadcasts and catch-up replies.  An unknown advisory `reason`
-  is logged at warn level and does not trigger resubmit action.
+  recording each notice's message id, source node, frame issued time, payload `updatedAt` and
+  received time.  Merge is idempotent across duplicate broadcasts and catch-up replies.  An
+  unknown advisory `reason` is logged at warn level and does not trigger resubmit action.
 - Run the linking pass after storing a QSL and after creating a new QSO record.  It compares
   the normalized callsign pair, UTC date, each call's band and mode, the top-level satellite,
   and exact awards JSON against any stored revision of local QSO records, orienting both sides
@@ -662,11 +697,11 @@ The client implements `docs/client-persistence.md` IP5, IP7 and IP8:
   higher than that advisory entry's revision.  M6 stores and reports that state and clears it
   when a higher-revision QSL arrives; choosing and submitting the corrected revision is M10.
 - The client command that manages a subscription persists `client.subscribe` as today, sends
-  `subscribeReq_v1` with `after` computed from the greatest received `qsl_v1` frame `issuedAt`
-  minus the configured skew allowance, and waits for the response and all queued `qsl_v1`
-  frames rather than exiting at the first response.  A QSL received live while connected is
-  stored through the same path.  Subscription failure is reported separately from "no new
-  QSLs".
+  `subscribeReq_v1` with `after` computed from that node's cursor (the greatest payload
+  `updatedAt` it has processed from that node) minus the configured skew allowance, and waits
+  for the response and all queued `qsl_v1` frames rather than exiting at the first response.
+  A QSL received live while connected is stored through the same path.  Subscription failure
+  is reported separately from "no new QSLs".
 - A new revision changes a per-side revision field and therefore produces a new QSL id and
   record even if the awards are unchanged.  The client stores it alongside the old one, links
   it, and marks only the applicable old QSO-to-QSL links superseded.  The client does not
@@ -694,8 +729,8 @@ that depend on it are implemented.
   entry-id tie-break; combinations are tried until a valid pair is found.  Per-side revisions
   are in the QSL, and a signed advisory carries a `resubmit` array and parallel `revision`
   array.  A strictly higher revision produces a new QSL that supersedes the old one.  Awards
-  policy is deferred to M12.  Catch-up queues all matching frames; the frame `issuedAt` is the
-  client cursor, adjusted for skew.
+  policy is deferred to M12.  Catch-up queues all matching frames in ascending data-time
+  order; the payload `updatedAt` is the client cursor, adjusted for skew.
 - **DQ23: What exactly marks "a QSL was produced by this record"?** A node-local append-only
   production ledger keyed by entry ids and revisions, with a qsl id, beside but outside the
   synced Merkle store.  A result is written after QSL persistence and prevents regeneration
@@ -711,13 +746,19 @@ that depend on it are implemented.
   node wraps its stored record in a locally originated frame for its client connection.
 - **DQ26: What is stored at a node and how does catch-up work?** Shared `QslRecordStore`
   records with exact qsl bytes, per-side revisions, all verified signatures, signed
-  advisories retained forever, monotonic `updatedAt` and publish state.  Pending signatures
-  are not persisted: valid signatures on a subset are stored and missing/invalid signers are
-  skipped (legacy pending fields remain readable only, T57c #112).  Catch-up returns
-  superseded QSLs too, inclusive at `after`, with all records queued rather than meted out.
-- **DQ27: How does a client avoid missing QSLs across node clock differences?** Use the
-  greatest received `qsl_v1` frame `issuedAt` minus a configurable skew overlap, deduplicate,
-  and offer `--since`/`after=0` for a full resync.
+  advisories retained forever, a store-wide monotonic `updatedAt` and publish state.
+  Pending signatures are not persisted: valid signatures on a subset are stored and
+  missing/invalid signers are skipped (legacy pending fields remain readable only, T57c
+  #112).  `updatedAt` is exposed as the top-level `qsl_v1` payload field on client delivery.
+  Catch-up returns superseded QSLs too, inclusive at `after`, with all records queued in
+  ascending `(updatedAt, qsl id)` order rather than meted out.
+- **DQ27: How does a client avoid missing QSLs across node clock differences?** Header
+  `issuedAt` is recent send time and cannot be the cursor for old records.  Client delivery
+  frames carry the node's data timestamp in payload `updatedAt`, outside `qsl` and covered by
+  the frame signature.  The client advances a per-node cursor to the greatest `updatedAt` of
+  frames it has processed, never past an unprocessed prefix, and requests
+  `after = max(0, cursor - configured skew)`, deduplicating inclusive overlap.  On node
+  switch it uses that node's cursor; an unseen node starts with `after=0` or `--since`.
 - **DQ28: How do unknown node keys affect signatures?** Direct source-routed key queries:
   `keyReq_v1` targets the message origin by reversing `seenBy` (or the owner suffix ending at
   the key owner's id when present), supports node, client and callsign keys, and is answered
@@ -740,7 +781,8 @@ task or decision ids in parentheses.  Tasks are grouped into sprint-sized phases
 - **T49a (#89, DQ20-DQ22, M):** Align the shared QSL model and fixtures with the updated
   `qsl_v1` wire object in `protocol.md`: per-call band/mode, top-level `qsl.sat`,
   crossBand/crossMode flags, top-level id, per-call revision, optional advisories with
-  parallel resubmit/revision arrays and nested signedBy, validation rules and failure reasons.
+  parallel resubmit/revision arrays and nested signedBy, optional top-level `updatedAt`
+  data timestamp, validation rules and failure reasons.
 - **T49 (#90, T49a, DQ21, M):** Shared QSL model, canonical `qsl` bytes, id helpers
   (`"dqvn-qsl-v1|"`, URL-safe base64 on wire and hex locally), raw-wire-byte preservation for
   signature verification, float rejection in awards, QSL signature verification and advisory
@@ -756,7 +798,8 @@ task or decision ids in parentheses.  Tasks are grouped into sprint-sized phases
 - **T52 (#77, T49, L):** `QslRecordStore` record codec, atomic per-record merge, per-side
   revisions, raw qsl bytes, verified QSL signatures and legacy pending fields (readable only,
   no longer populated by T57c), separately signed advisories merged by identity and retained
-  forever, indexes and rebuild; client format IP5.
+  forever, persisted store-wide monotonic `updatedAt` clock, indexes and rebuild; client
+  format IP5.
 
 ### Phase 2: Provenance, write hooks and coordinator
 
@@ -795,23 +838,25 @@ task or decision ids in parentheses.  Tasks are grouped into sprint-sized phases
 ### Phase 4: Subscriptions, catch-up and client
 
 - **T58 (#99, T52, T57, #68, M):** Subscription delivery, local-envelope client frames, merged QSL
-  records with revisions/signatures/advisories, snapshot/live ordering, inclusive `after`
-  catch-up returning superseded QSLs, queuing all frames and frame-`issuedAt` cursor rules.
+  records with revisions/signatures/advisories, fresh header `issuedAt`, payload `updatedAt`
+  data timestamp, snapshot/live ordering in ascending data time, inclusive `after` catch-up
+  returning superseded QSLs, queuing all frames and data-timestamp cursor rules.
 - **T59a (#79, T52, T57a, M):** Client QSL ingestion and storage (IP7): raw qsl bytes, canonical
   id check, per-signature signature/advisory verification with partial acceptance and skipped
   signer logging (matching T57c), notice merge and unknown reason logging.
 - **T59b (#80, T59a, M):** Client linking and supersession (IP8): callsign/date/band/mode/sat and
   exact awards matching against any QSO revision, multiple-QSO links, per-link supersession,
   resubmit state from advisory arrays and idempotent relinking.
-- **T60 (#100, T58, T59a, T59b, #68, M):** Client subscription/catch-up command, frame-`issuedAt` cursor
-  with skew overlap, resubmit-needed state, queued multi-frame catch-up and disconnect
-  handling.
+- **T60 (#100, T58, T59a, T59b, #68, M):** Client subscription/catch-up command, per-node
+  payload-`updatedAt` cursor with skew overlap, resubmit-needed state, queued multi-frame
+  catch-up and disconnect handling.
 
 ### Phase 5: Documentation, configuration, integration and verification
 
 - **T61 (#101, T56-T60, S):** Protocol and operator documentation: `qsl_v1` schema, raw signature
-  bytes, advisory encoding and revision arrays, client envelope, `after`/frame-time cursor,
-  signature tuples, revision conflict, key query and validation limitation.
+  bytes, advisory encoding and revision arrays, client envelope, `updatedAt` data field and
+  `after`/data-time cursor, signature tuples, revision conflict, key query and validation
+  limitation.
 - **T61a (#81, T59a, T59b, T61, S):** Client persistence documentation and verification (IP9):
   update `docs/client-persistence.md`, config comments and client tests to the shared QSL id,
   raw bytes, advisories, revisions and per-link supersession.
@@ -958,9 +1003,22 @@ provenance tests cover the coordinator behavior:
 - A large catch-up queues every matching frame without metering or dropping middle records;
   backpressure is applied by the connection.  The test asserts all records arrive across
   multiple frames and no truncation cursor is invented.
-- The client sends the greatest received frame `issuedAt` minus skew as the next `after`;
-  clock skew is tolerated by the overlap, duplicates are deduplicated, and `after=0` returns
-  all matching records.
+- A record whose stored `updatedAt` is far in the past is delivered in a freshly originated
+  frame whose header `issuedAt` is current; it passes header validation without
+  `ERR_CLOCK_SKEW_EXCEEDED`, and its payload `updatedAt` still carries the old data time.
+  Header `issuedAt` is never set from the stored update time.
+- Old and new QSLs are mixed in one catch-up: an ancient record and a recent record are both
+  returned in ascending `(updatedAt, qsl id)` order, followed by a live update; the stream is
+  nondecreasing in payload `updatedAt`.  Setting the node clock backward between updates still
+  assigns the later update an equal or greater store timestamp.
+- A catch-up disconnect after the first of several frames leaves the client cursor at that
+  frame's payload `updatedAt`; reconnecting with `after = cursor - skew` returns the remaining
+  records, including any older records the first run had not reached.  The cursor never uses
+  header `issuedAt` and never moves backward; clock skew is tolerated by the skew overlap,
+  duplicates are deduplicated, and `after=0` returns all matching records.
+- Switching to another node uses that node's saved cursor instead of the first node's
+  timestamp; a node with no saved cursor is queried with `after=0` or the explicit `--since`
+  value.
 
 ### 12.6 Client store, ingestion and links (`client/tests/test_client_qsl.cpp`)
 
@@ -983,9 +1041,10 @@ provenance tests cover the coordinator behavior:
   needing a higher revision; a higher-revision QSL clears it.  Signatures are handled per
   signer: valid signatures on a subset are stored, while invalid or missing-key signatures are
   skipped, logged and create no reference; an unknown-key signature can later become verified.
-- The subscription command sends the configured patterns and computed cursor, consumes all
-  delivered frames rather than stopping at the response, persists them, and reports "no new"
-  distinctly from connection or subscription failure.
+- The subscription command sends the configured patterns and that node's computed
+  payload-`updatedAt` cursor, consumes all delivered frames rather than stopping at the
+  response, persists them, and reports "no new" distinctly from connection or subscription
+  failure.
 
 ### 12.7 End-to-end and portability (`node/tests/test_qsl_end_to_end.cpp`)
 
@@ -1037,7 +1096,8 @@ Completion checklist:
 - [ ] Node and client QSL stores survive restart and merge signatures/advisories
       idempotently.
 - [ ] Online delivery and `after` catch-up pass, including merged records, superseded QSLs,
-      queued multi-frame replies and frame-`issuedAt` cursor with skew overlap.
+      queued multi-frame replies, fresh header `issuedAt` with payload `updatedAt` data
+      timestamps, mixed old/new ordering and per-node data-time cursor with skew overlap.
 - [ ] Client links match exact awards against QSO revisions and supersede per QSO link, not
       globally; QSLs that match two identical QSOs apply to both.
 - [ ] Raw-wire signature verification, canonical id, advisory encoding/revision arrays, float

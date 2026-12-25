@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -87,6 +88,7 @@ class QslValidationSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testCrossFlagConsistency);
     CPPUNIT_TEST(testSignedByValidation);
     CPPUNIT_TEST(testAdvisoryValidation);
+    CPPUNIT_TEST(testUpdatedAtValidation);
     CPPUNIT_TEST(testIdShape);
     CPPUNIT_TEST(testOptionalSerialization);
     CPPUNIT_TEST(testNonCanonicalWireAccepted);
@@ -104,6 +106,7 @@ public:
     void testCrossFlagConsistency();
     void testSignedByValidation();
     void testAdvisoryValidation();
+    void testUpdatedAtValidation();
     void testIdShape();
     void testOptionalSerialization();
     void testNonCanonicalWireAccepted();
@@ -142,6 +145,9 @@ QslValidationSuite::testValidFixturesAccepted()
                          same_band.qsl.to_json().dump());
     CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), same_band.qsl.call1.callsign);
     CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"), same_band.qsl.call2.callsign);
+    CPPUNIT_ASSERT(same_band.updatedAt.has_value());
+    CPPUNIT_ASSERT_EQUAL(dqvn_test::qsl_fixture_updated_at(), *same_band.updatedAt);
+    CPPUNIT_ASSERT(same_band.validate_for_client_delivery().empty());
 
     dqvn::QslPayload revisions;
     revisions.from_json(dqvn_test::qsl_fixture_revisions_payload());
@@ -506,6 +512,99 @@ QslValidationSuite::testAdvisoryValidation()
 }
 
 void
+QslValidationSuite::testUpdatedAtValidation()
+{
+    nlohmann::json p = dqvn_test::qsl_fixture_same_band_payload();
+    CPPUNIT_ASSERT(dqvn::validate_qsl_payload_json(p).ok());
+    CPPUNIT_ASSERT(dqvn::validate_qsl_payload_json(p, true).ok());
+
+    // Optional on the shared wire schema, required for client delivery.
+    p.erase("updatedAt");
+    CPPUNIT_ASSERT(dqvn::validate_qsl_payload_json(p).ok());
+    const dqvn::QslValidationResult missing =
+        dqvn::validate_qsl_payload_json(p, true);
+    CPPUNIT_ASSERT(!missing.ok());
+    CPPUNIT_ASSERT(missing.reason == dqvn::QslValidationReason::missing_field);
+    CPPUNIT_ASSERT(missing.path.find("updatedAt") != std::string::npos);
+    dqvn::QslPayload absent;
+    absent.from_json(p);
+    CPPUNIT_ASSERT(!absent.updatedAt.has_value());
+    CPPUNIT_ASSERT(absent.validate().empty());
+    CPPUNIT_ASSERT(!absent.validate_for_client_delivery().empty());
+    const nlohmann::json absent_json = absent.to_json();
+    CPPUNIT_ASSERT(absent_json.find("updatedAt") == absent_json.end());
+
+    const nlohmann::json bad_types[] = {
+        "1796918050", true, 1.5, nullptr, nlohmann::json::array(), nlohmann::json::object()
+    };
+    for (const nlohmann::json& bad : bad_types) {
+        p = dqvn_test::qsl_fixture_same_band_payload();
+        p["updatedAt"] = bad;
+        expect_payload_failure(p, dqvn::QslValidationReason::wrong_type, "updatedAt");
+    }
+
+    p = dqvn_test::qsl_fixture_same_band_payload();
+    p["updatedAt"] = 0;
+    expect_payload_failure(p, dqvn::QslValidationReason::invalid_updated_at, "updatedAt");
+
+    p = dqvn_test::qsl_fixture_same_band_payload();
+    p["updatedAt"] = -1;
+    expect_payload_failure(p, dqvn::QslValidationReason::invalid_updated_at, "updatedAt");
+
+    p = dqvn_test::qsl_fixture_same_band_payload();
+    p["updatedAt"] = std::numeric_limits<uint64_t>::max();
+    expect_payload_failure(p, dqvn::QslValidationReason::invalid_updated_at, "updatedAt");
+
+    // A positive unsigned integer is accepted, and updatedAt does not change
+    // the QSL id or the signed qsl bytes.
+    p = dqvn_test::qsl_fixture_same_band_payload();
+    p["updatedAt"] = uint64_t(1796918051);
+    CPPUNIT_ASSERT(dqvn::validate_qsl_payload_json(p).ok());
+    CPPUNIT_ASSERT(dqvn::validate_qsl_payload_json(p, true).ok());
+    CPPUNIT_ASSERT_EQUAL(dqvn_test::qsl_fixture_same_band_id(), p["id"].get<std::string>());
+    dqvn::QslPayload parsed;
+    parsed.from_json(p);
+    CPPUNIT_ASSERT(parsed.updatedAt.has_value());
+    CPPUNIT_ASSERT_EQUAL(int64_t(1796918051), *parsed.updatedAt);
+    CPPUNIT_ASSERT_EQUAL(dqvn_test::qsl_fixture_same_band_id(), parsed.id);
+    const nlohmann::json reserialized = parsed.to_json();
+    CPPUNIT_ASSERT_EQUAL(int64_t(1796918051), reserialized.at("updatedAt").get<int64_t>());
+    CPPUNIT_ASSERT_EQUAL(dqvn_test::qsl_fixture_same_band_canonical(),
+                         parsed.qsl.to_json().dump());
+    CPPUNIT_ASSERT(dqvn::validate_qsl_payload_json(reserialized).ok());
+    CPPUNIT_ASSERT(parsed.validate_for_client_delivery().empty());
+
+    // from_json reports ERR_BAD_FIELD for a wrong type and ERR_PAYLOAD_INVALID
+    // for a non-positive value.
+    p = dqvn_test::qsl_fixture_same_band_payload();
+    p["updatedAt"] = "123";
+    try {
+        parsed.from_json(p);
+        CPPUNIT_FAIL("wrong-typed updatedAt was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_BAD_FIELD, e.error());
+    }
+
+    p = dqvn_test::qsl_fixture_same_band_payload();
+    p["updatedAt"] = 0;
+    try {
+        parsed.from_json(p);
+        CPPUNIT_FAIL("zero updatedAt was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_PAYLOAD_INVALID, e.error());
+    }
+
+    p = dqvn_test::qsl_fixture_same_band_payload();
+    p["updatedAt"] = -5;
+    try {
+        parsed.from_json(p);
+        CPPUNIT_FAIL("negative updatedAt was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_PAYLOAD_INVALID, e.error());
+    }
+}
+
+void
 QslValidationSuite::testIdShape()
 {
     nlohmann::json p = dqvn_test::qsl_fixture_same_band_payload();
@@ -558,6 +657,12 @@ QslValidationSuite::testOptionalSerialization()
     p["qsl"]["sat"] = "";
     payload.from_json(p);
     CPPUNIT_ASSERT(!payload.qsl.sat.has_value());
+
+    p.erase("updatedAt");
+    payload.from_json(p);
+    CPPUNIT_ASSERT(!payload.updatedAt.has_value());
+    const nlohmann::json no_updated_json = payload.to_json();
+    CPPUNIT_ASSERT(no_updated_json.find("updatedAt") == no_updated_json.end());
 
     dqvn::QslPayload sat;
     sat.from_json(dqvn_test::qsl_fixture_satellite_payload());

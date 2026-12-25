@@ -2489,6 +2489,8 @@ QslPayload::to_json() const
     for (const SignedByEntry& e : signedBy)
         arr.push_back(e.to_json());
     j["signedBy"] = arr;
+    if (updatedAt.has_value())
+        j["updatedAt"] = *updatedAt;
     return j;
 }
 
@@ -2513,7 +2515,10 @@ QslPayload::serialize_payload() const
     nlohmann::json arr = nlohmann::json::array();
     for (const SignedByEntry& e : signedBy)
         arr.push_back(e.to_json());
-    out += "\"signedBy\":" + arr.dump() + "}";
+    out += "\"signedBy\":" + arr.dump();
+    if (updatedAt.has_value())
+        out += ",\"updatedAt\":" + nlohmann::json(*updatedAt).dump();
+    out += "}";
     return out;
 }
 
@@ -2535,6 +2540,8 @@ QslPayload::from_json(const nlohmann::json& j)
     if (!result.ok()) {
         if (result.reason == QslValidationReason::wrong_type)
             throw ProtocolException(ERR_BAD_FIELD, result.message());
+        if (result.reason == QslValidationReason::invalid_updated_at)
+            throw ProtocolException(ERR_PAYLOAD_INVALID, result.message());
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, result.message());
     }
     try {
@@ -2575,6 +2582,15 @@ QslPayload::from_json(const nlohmann::json& j)
         signedBy.reserve(arr.size());
         for (const nlohmann::json& entry : arr)
             signedBy.push_back(SignedByEntry::from_json(entry));
+
+        updatedAt.reset();
+        const auto updated_it = j.find("updatedAt");
+        if (updated_it != j.end()) {
+            if (updated_it->is_number_unsigned())
+                updatedAt = static_cast<int64_t>(updated_it->get<uint64_t>());
+            else
+                updatedAt = updated_it->get<int64_t>();
+        }
         raw_qsl_json.clear();
     } catch (const nlohmann::json::type_error& e) {
         throw ProtocolException(ERR_BAD_FIELD, std::string("qsl_v1 payload bad field: ") + e.what());
@@ -2587,6 +2603,15 @@ std::string
 QslPayload::validate() const
 {
     const QslValidationResult result = validate_qsl_payload_json(to_json());
+    if (result.ok())
+        return "";
+    return "qsl_v1: " + result.message();
+}
+
+std::string
+QslPayload::validate_for_client_delivery() const
+{
+    const QslValidationResult result = validate_qsl_payload_json(to_json(), true);
     if (result.ok())
         return "";
     return "qsl_v1: " + result.message();

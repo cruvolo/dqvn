@@ -626,6 +626,7 @@ qsl_validation_reason_name(QslValidationReason reason)
         case QslValidationReason::invalid_band: return "invalid_band";
         case QslValidationReason::invalid_mode: return "invalid_mode";
         case QslValidationReason::invalid_revision: return "invalid_revision";
+        case QslValidationReason::invalid_updated_at: return "invalid_updated_at";
         case QslValidationReason::invalid_awards: return "invalid_awards";
         case QslValidationReason::invalid_sat: return "invalid_sat";
         case QslValidationReason::cross_flag_false: return "cross_flag_false";
@@ -670,7 +671,7 @@ validate_qsl_body_json(const nlohmann::json& qsl)
 }
 
 QslValidationResult
-validate_qsl_payload_json(const nlohmann::json& payload)
+validate_qsl_payload_json(const nlohmann::json& payload, bool require_updated_at)
 {
     if (!payload.is_object()) {
         return fail(QslValidationReason::wrong_type, "qsl_v1",
@@ -678,7 +679,7 @@ validate_qsl_payload_json(const nlohmann::json& payload)
     }
 
     for (auto it = payload.begin(); it != payload.end(); ++it) {
-        if (!key_allowed(it.key(), {"id", "qsl", "signedBy", "advisories"})) {
+        if (!key_allowed(it.key(), {"id", "qsl", "signedBy", "advisories", "updatedAt"})) {
             return fail(QslValidationReason::unknown_field, it.key(),
                         "unknown field \"" + it.key() + "\" in qsl_v1 payload");
         }
@@ -706,6 +707,34 @@ validate_qsl_payload_json(const nlohmann::json& payload)
     } catch (const std::exception& e) {
         return fail(QslValidationReason::invalid_id, "id",
                     std::string("id is not valid base64: ") + e.what());
+    }
+
+    const auto updated_it = payload.find("updatedAt");
+    if (updated_it == payload.end()) {
+        if (require_updated_at) {
+            return fail(QslValidationReason::missing_field, "updatedAt",
+                        "missing required field \"updatedAt\"");
+        }
+    } else {
+        const nlohmann::json& updated_value = *updated_it;
+        if (!updated_value.is_number_integer()) {
+            return fail(QslValidationReason::wrong_type, "updatedAt",
+                        "updatedAt must be an integer");
+        }
+        if (updated_value.is_number_unsigned()) {
+            const uint64_t value = updated_value.get<uint64_t>();
+            if (value > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+                return fail(QslValidationReason::invalid_updated_at, "updatedAt",
+                            "updatedAt is out of range");
+            }
+            if (value == 0) {
+                return fail(QslValidationReason::invalid_updated_at, "updatedAt",
+                            "updatedAt must be positive");
+            }
+        } else if (updated_value.get<int64_t>() <= 0) {
+            return fail(QslValidationReason::invalid_updated_at, "updatedAt",
+                        "updatedAt must be positive");
+        }
     }
 
     const nlohmann::json& qsl_value = payload.at("qsl");

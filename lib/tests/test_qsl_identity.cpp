@@ -333,7 +333,8 @@ QslIdentitySuite::testRawQslSpanRetainedAndReemitted()
     const nlohmann::json signer = dqvn_test::qsl_fixture_signer1();
     const std::string payload_json =
         "{\"signedBy\":[" + signer.dump() + "],\"id\":\""
-        + dqvn_test::qsl_fixture_same_band_id() + "\",\"qsl\":" + raw_qsl + "}";
+        + dqvn_test::qsl_fixture_same_band_id() + "\",\"qsl\":" + raw_qsl
+        + ",\"updatedAt\":1796918050}";
 
     const dqvn::ComponentState state = dqvn_test::make_test_state("N_node1");
     const std::string frame = dqvn_test::make_signed_frame(
@@ -342,6 +343,8 @@ QslIdentitySuite::testRawQslSpanRetainedAndReemitted()
     const auto* payload = dynamic_cast<const dqvn::QslPayload*>(&message.payload());
     CPPUNIT_ASSERT(payload != nullptr);
     CPPUNIT_ASSERT_EQUAL(raw_qsl, payload->raw_qsl_json);
+    CPPUNIT_ASSERT(payload->updatedAt.has_value());
+    CPPUNIT_ASSERT_EQUAL(int64_t(1796918050), *payload->updatedAt);
     CPPUNIT_ASSERT(dqvn::verify_qsl_signature(payload->raw_qsl_json, key, raw_sig_b64));
     CPPUNIT_ASSERT(dqvn::qsl_wire_id_matches(payload->id, payload->qsl));
     CPPUNIT_ASSERT_EQUAL(dqvn_test::qsl_fixture_same_band_canonical(),
@@ -355,6 +358,8 @@ QslIdentitySuite::testRawQslSpanRetainedAndReemitted()
     const auto* payload2 = dynamic_cast<const dqvn::QslPayload*>(&reparsed.payload());
     CPPUNIT_ASSERT(payload2 != nullptr);
     CPPUNIT_ASSERT_EQUAL(raw_qsl, payload2->raw_qsl_json);
+    CPPUNIT_ASSERT(payload2->updatedAt.has_value());
+    CPPUNIT_ASSERT_EQUAL(int64_t(1796918050), *payload2->updatedAt);
     CPPUNIT_ASSERT(dqvn::verify_qsl_signature(payload2->raw_qsl_json, key, raw_sig_b64));
 }
 
