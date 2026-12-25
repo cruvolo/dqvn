@@ -33,10 +33,11 @@ namespace dqvn
     std::string normalize_callsign(const std::string& callsign);
 
     // True when `callsign` is already normalized and matches the callsign
-    // grammar: an optional portable prefix, an optional leading digit, one or
-    // two prefix letters, one to four call-area digits, one or more suffix
-    // letters, and an optional portable suffix.  Lowercase letters, spaces,
-    // and characters outside the normalized A-Z/0-9/'/' set are refused.
+    // grammar: zero or more portable prefixes, an optional leading digit, one
+    // or two prefix letters, one to four call-area digits, one or more suffix
+    // letters, and zero or more portable/qualifier suffixes (for example
+    // "K2CR/7" or "W1AW/7/M").  Lowercase letters, spaces, and characters
+    // outside the normalized A-Z/0-9/'/' set are refused.
     bool is_valid_canonical_callsign(const std::string& callsign);
 
     // True when `band` is one of the canonical ADIF band values.

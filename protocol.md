@@ -686,8 +686,25 @@ to get new QSL messages for.
 }
 ```
 
-The since field indicates that only QSLs updated after that timestamp should be
-sent.  This allows the client to synchronize QSL state.
+The `callsigns` array carries 1 to 256 patterns.  Each pattern is 1 to 64
+characters: one or more non-empty `/`-separated segments of uppercase letters
+`A-Z`, digits `0-9`, and the wildcard `*`, which may appear anywhere in a
+segment (`CALL`, `CALL/*`, `*/CALL`, `*/CALL/*`, `*/*` and `A*B` are all
+legal).  A pattern without a `*` must be a valid callsign: zero or more
+portable prefixes, an optional leading digit, one or two prefix letters, one
+to four call-area digits, one or more suffix letters, and zero or more
+portable/qualifier suffixes, for example `K2CR`, `K2CR/7`, `KH6/K1ABC`,
+`W1AW/7/M`, `3D2AG` or `GB100ABC`.  Patterns are uppercase only; whitespace,
+control characters, other punctuation, empty segments, and lowercase letters
+are refused.
+
+The `after` field is an optional signed 64-bit integer unix timestamp.  It
+indicates that only QSLs updated at or after that timestamp should be sent.  A
+value of 0 (or an absent field) means no time filter; negative values are
+refused.
+
+A request that violates these rules is refused with `ERR_PAYLOAD_INVALID`
+(108); a non-integer `after` is refused with `ERR_BAD_FIELD` (5).
 
 ## Subscription response `subscribeResp_v1` payload
 
@@ -704,6 +721,10 @@ node believes the client is currently subscribed to.
   ]
 }
 ```
+
+The `callsigns` array obeys the same pattern rules and limits as the request:
+1 to 256 valid patterns.  A response that violates them is refused with
+`ERR_PAYLOAD_INVALID` (108).
 
 ## Callsign signing key distribution payload `callsignSigningKey_v1`
 

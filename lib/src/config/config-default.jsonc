@@ -181,7 +181,9 @@
     "lruIdCacheSize": 128,  // cache this many node/client id keys: map is ID->KeyPair
 
     // Client subscription patterns, set via --subscribe or --subscribe-strict on the
-    // command line.  Array of callsign glob patterns to subscribe to for QSL notices.
+    // command line.  Array of callsign patterns to subscribe to for QSL notices:
+    // uppercase A-Z, digits 0-9, '*' wildcard and '/' between non-empty segments;
+    // max 64 characters each, max 256 patterns.
     // e.g.: "subscribe": [ "W1AW", "W1AW/*" ]
     "subscribe": null,
 

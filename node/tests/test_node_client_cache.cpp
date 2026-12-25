@@ -95,6 +95,7 @@ class ClientCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testReconnectDifferentKey);
     CPPUNIT_TEST(testSubscribeAndDisconnectCleansSubscriptions);
     CPPUNIT_TEST(testTwoConnectionsSameClientIdKeepSeparateState);
+    CPPUNIT_TEST(testSubscribeReqInvalidPatternRefused);
     CPPUNIT_TEST(testNodeConnectionSubscribeReqRefused);
     CPPUNIT_TEST(testClientConnectionSyncRequestRefused);
     CPPUNIT_TEST(testClientHelloCannotClaimANodeId);
@@ -386,6 +387,78 @@ public:
             !contains(proc.err(), "is not the connected client"));
 
         second.close();
+        proc.stop(2000);
+    }
+
+    // A subscribeReq_v1 with an invalid callsign pattern is refused by payload
+    // validation with ERR_PAYLOAD_INVALID (108).  The handler never runs, so
+    // no pattern reaches the subscription index and no subscribeResp_v1 is
+    // sent; the connection stays established and a subsequent valid request is
+    // answered normally.
+    void testSubscribeReqInvalidPatternRefused()
+    {
+        TempConfigHome home;
+        NodeProcess proc = spawn_test_node(home);
+
+        TcpClient client(AF_INET, kTestPort);
+        const ::std::string node_id =
+            ::nlohmann::json::parse(client.recv_line()).at("src").get<::std::string>();
+        const ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        ::dqvn::ComponentState state(kTestClientId);
+        state.set_keypair(kp);
+
+        auto bad = ::std::make_unique<::dqvn::SubscribeReqPayload>();
+        bad->callsigns.push_back("K2 CR");
+        bad->after = 0;
+        ::dqvn::Message bad_msg(::std::move(bad), state, node_id);
+        client.send_all(bad_msg.serialize());
+
+        const ::nlohmann::json err = recv_and_decode_payload(client);
+        CPPUNIT_ASSERT_EQUAL(108, err.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(bad_msg.header().msgId,
+                             err.at("inResponseTo").get<::std::string>());
+        const ::std::string error_msg = err.at("errorMsg").get<::std::string>();
+        CPPUNIT_ASSERT_MESSAGE("error must name the payload and pattern: "
+                                   + error_msg,
+                               error_msg.find("subscribeReq_v1")
+                                   != ::std::string::npos);
+        CPPUNIT_ASSERT_MESSAGE("error must name the pattern index: "
+                                   + error_msg,
+                               error_msg.find("callsigns[0]")
+                                   != ::std::string::npos);
+
+        // The validation failure was logged and recorded no subscription side
+        // effects: the handler that clears and writes the index never ran.
+        CPPUNIT_ASSERT(proc.wait_for_output("callsigns[0]", 2000));
+        CPPUNIT_ASSERT_MESSAGE(
+            "an invalid subscribeReq must not add a subscription",
+            !contains(proc.err(), "node: added subscription"));
+        CPPUNIT_ASSERT_MESSAGE(
+            "an invalid subscribeReq must not be recorded as subscribed",
+            !contains(proc.err(), "subscribed to"));
+        CPPUNIT_ASSERT_MESSAGE(
+            "an invalid subscribeReq must not clear existing subscriptions",
+            !contains(proc.err(), "removed all subscriptions"));
+
+        // The link stays usable: a valid subscription on the same connection
+        // is acknowledged.
+        auto good = ::std::make_unique<::dqvn::SubscribeReqPayload>();
+        good->callsigns.push_back("K2CR");
+        good->after = 0;
+        ::dqvn::Message good_msg(::std::move(good), state, node_id);
+        client.send_all(good_msg.serialize());
+        const ::nlohmann::json resp_hdr =
+            ::nlohmann::json::parse(client.recv_line());
+        CPPUNIT_ASSERT_EQUAL(::std::string("subscribeResp_v1"),
+                             resp_hdr.at("msgType").get<::std::string>());
+        CPPUNIT_ASSERT(proc.wait_for_output("subscribed to 1 patterns", 2000));
+
+        client.close();
         proc.stop(2000);
     }
 

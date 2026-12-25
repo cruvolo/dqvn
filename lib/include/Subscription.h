@@ -5,6 +5,7 @@
 #ifndef DQVN_SUBSCRIPTION_H
 #define DQVN_SUBSCRIPTION_H
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -50,6 +51,42 @@ SubscriptionComparison compare_subscriptions(const std::vector<std::string>& req
 // Render a callsign pattern list for a log line: comma-separated, or "none"
 // when the list is empty.
 std::string join_patterns(const std::vector<std::string>& patterns);
+
+// ---------------------------------------------------------------------------
+// Callsign and subscription pattern grammar
+// ---------------------------------------------------------------------------
+// A subscribeReq_v1 / subscribeResp_v1 carries 1 to kMaxSubscriptionPatterns
+// callsign patterns.  A callsign is the normalized uppercase form accepted by
+// is_valid_canonical_callsign(): an optional portable prefix, a base call with
+// a digit, and zero or more portable/qualifier suffixes, for example "K2CR",
+// "K2CR/7", "KH6/K1ABC", "W1AW/7/M", "3D2AG" or "GB100ABC".
+//
+// A subscription pattern is one or more non-empty '/' separated segments of
+// uppercase letters A-Z, digits 0-9 and the wildcard '*'.  The wildcard may
+// appear anywhere in a segment ("*" alone, "CALL/*", "*/CALL", "*/CALL/*",
+// "*/*", "A*B" are all legal).  A pattern without any '*' must itself be a
+// valid callsign.  Whitespace, control characters, lowercase letters, other
+// punctuation and empty segments ("/", "CALL/", "/CALL", "CALL//7") are
+// refused.  Each pattern is at most kMaxSubscriptionPatternLength characters.
+constexpr std::size_t kMaxSubscriptionPatterns = 256;
+constexpr std::size_t kMaxSubscriptionPatternLength = 64;
+
+// True when `callsign` is a canonical (normalized uppercase) amateur callsign.
+bool is_valid_callsign(const std::string& callsign);
+
+// True when `pattern` obeys the subscription pattern grammar above.
+bool is_valid_callsign_pattern(const std::string& pattern);
+
+// Return an empty string when `pattern` is valid, otherwise a descriptive
+// reason naming what is wrong with it.
+std::string callsign_pattern_error(const std::string& pattern);
+
+// Validate a whole callsign pattern list: at most kMaxSubscriptionPatterns
+// entries, each valid.  Returns an empty string when the list is valid,
+// otherwise a descriptive reason naming the offending index.  An empty list is
+// accepted here; the payload validators decide whether an empty list is
+// allowed for their message type.
+std::string validate_callsign_patterns(const std::vector<std::string>& patterns);
 
 } // namespace dqvn
 

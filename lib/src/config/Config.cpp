@@ -23,6 +23,7 @@
 #include "Identity.h"
 #include "Log.h"
 #include "Platform.h"
+#include "Subscription.h"
 
 #include "crypto/Ed25519KeyPair.h"
 #include "crypto/KeyPair.h"
@@ -2597,15 +2598,29 @@ Config::validate() const
                 "\"client.clientId\" must be a client id (\"C_\" followed by 1-32 alphanumeric characters)");
     }
 
-    // If present and non-null, subscribe must be an array of strings.
+    // If present and non-null, subscribe must be an array of valid callsign
+    // patterns: at most 256 entries, each a valid pattern (see Subscription.h).
     if (client.contains("subscribe") && !client["subscribe"].is_null()) {
         if (!client["subscribe"].is_array())
             throw std::runtime_error(
                 "\"client.subscribe\" must be an array");
-        for (const nlohmann::json& entry : client["subscribe"]) {
+        const nlohmann::json& list = client["subscribe"];
+        if (list.size() > dqvn::kMaxSubscriptionPatterns)
+            throw std::runtime_error(
+                "\"client.subscribe\" has " + std::to_string(list.size())
+                + " patterns; maximum is "
+                + std::to_string(dqvn::kMaxSubscriptionPatterns));
+        for (std::size_t i = 0; i < list.size(); ++i) {
+            const nlohmann::json& entry = list[i];
             if (!entry.is_string())
                 throw std::runtime_error(
                     "\"client.subscribe\" entries must be strings");
+            const std::string pattern = entry.get<std::string>();
+            const std::string error = dqvn::callsign_pattern_error(pattern);
+            if (!error.empty())
+                throw std::runtime_error(
+                    "\"client.subscribe\" entry " + std::to_string(i) + " \""
+                    + pattern + "\" is invalid: " + error);
         }
     }
 

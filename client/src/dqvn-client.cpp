@@ -3228,6 +3228,16 @@ main(int argc, char* argv[])
                 if (s != std::string::npos)
                     token = token.substr(s, e - s + 1);
                 if (!token.empty()) {
+                    if (!dqvn::is_valid_callsign(token)) {
+                        const std::string pattern_error =
+                            dqvn::callsign_pattern_error(token);
+                        Log::fatal() << "error: --subscribe: invalid callsign \""
+                                     << token << "\": "
+                                     << (pattern_error.empty()
+                                             ? std::string("wildcards are not allowed")
+                                             : pattern_error);
+                        return EXIT_FAILURE;
+                    }
                     original_callsigns.push_back(token);
                     // Standard glob variants: exact, as wildcard right, as
                     // wildcard left, as wildcard both sides.
@@ -3251,6 +3261,13 @@ main(int argc, char* argv[])
                 if (s != std::string::npos)
                     token = token.substr(s, e - s + 1);
                 if (!token.empty()) {
+                    const std::string pattern_error =
+                        dqvn::callsign_pattern_error(token);
+                    if (!pattern_error.empty()) {
+                        Log::fatal() << "error: --subscribe-strict: invalid callsign pattern \""
+                                     << token << "\": " << pattern_error;
+                        return EXIT_FAILURE;
+                    }
                     original_callsigns.push_back(token);
                     subscribe_patterns.push_back(token);
                 }
@@ -3259,6 +3276,12 @@ main(int argc, char* argv[])
         }
 
         if (have_subscribe) {
+            if (subscribe_patterns.size() > dqvn::kMaxSubscriptionPatterns) {
+                Log::fatal() << "error: subscription has " << subscribe_patterns.size()
+                             << " patterns; the maximum is "
+                             << dqvn::kMaxSubscriptionPatterns;
+                return EXIT_FAILURE;
+            }
             if (!subscribe_patterns.empty()) {
                 // Log the option used and enumerate all callsigns.
                 if (vm.count("subscribe")) {

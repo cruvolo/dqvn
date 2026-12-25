@@ -395,12 +395,13 @@ namespace dqvn
             return false;
         // The normalized callsign is uppercase ASCII with '/' separators.  The
         // grammar is the adapted form of the callsign regex from T49a:
-        // optional portable prefix, optional leading digit, one or two prefix
-        // letters, one to four call-area digits, one or more suffix letters,
-        // and an optional portable suffix.  Non-ASCII characters (including
-        // the slashed O in the source regex) cannot appear after normalize().
+        // zero or more portable prefixes, optional leading digit, one or two
+        // prefix letters, one to four call-area digits, one or more suffix
+        // letters, and zero or more portable/qualifier suffixes (for example
+        // "K2CR/7" or "W1AW/7/M").  Non-ASCII characters (including the
+        // slashed O in the source regex) cannot appear after normalize().
         static const std::regex pattern(
-            "^([A-Z0-9]+/)?[0-9]?[A-Z]{1,2}[0-9]{1,4}[A-Z]+(/[A-Z0-9]+)?$");
+            "^([A-Z0-9]+/)*[0-9]?[A-Z]{1,2}[0-9]{1,4}[A-Z]+(/[A-Z0-9]+)*$");
         return std::regex_match(callsign, pattern);
     }
 

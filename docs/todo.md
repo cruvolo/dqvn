@@ -99,8 +99,7 @@
       input.  Console output carrying peer data is JSON (`show-peers --json`) or validated ids and
       canonical addresses (the table).
     - open: TODO hello `userAgent`/`comment` and discovery `publicKey` have no length bound (up to the
-      frame limit each, persisted and rebroadcast), and subscribe globs are unvalidated (buglist task
-      21).  Neither is an injection risk; both are size/validation items.
+      frame limit each, persisted and rebroadcast).  Not an injection risk; a size/validation item.
 [x] document de-duplication on accidental QSO resubmission (only payload will
     differ, signature should match unless key was lost)
 [x] decide the operator control channel and quiescing -- M5 answer (DQ16): a local JSON-lines control

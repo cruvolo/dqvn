@@ -128,6 +128,7 @@ class ConfigSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testHashProfilesFromNestedParams);
     CPPUNIT_TEST(testNetworkRoundTrip);
     CPPUNIT_TEST(testBadConfigThrows);
+    CPPUNIT_TEST(testClientSubscribePatternsValidated);
     CPPUNIT_TEST(testNodeIdRejectsClientPrefix);
     CPPUNIT_TEST(testClientIdRejectsNodePrefix);
     CPPUNIT_TEST(testWrongTypedStringFieldsRejected);
@@ -208,6 +209,7 @@ public:
     void testHashProfilesFromNestedParams();
     void testNetworkRoundTrip();
     void testBadConfigThrows();
+    void testClientSubscribePatternsValidated();
     void testNodeIdRejectsClientPrefix();
     void testClientIdRejectsNodePrefix();
     void testWrongTypedStringFieldsRejected();
@@ -582,6 +584,64 @@ ConfigSuite::testBadConfigThrows()
     write_text(path, "{ \"network\": \"test\", \"node\": { \"advertiseAddr\": "
                      "[\"1.2.3.4:16230\", 5] } }");
     CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+}
+
+// client.subscribe is validated at load time with the same callsign pattern
+// grammar the subscribeReq_v1 payload validator uses, so an invalid entry
+// fails with a message naming the entry rather than surfacing later as an
+// ERR_PAYLOAD_INVALID from the node.
+void
+ConfigSuite::testClientSubscribePatternsValidated()
+{
+    const fs::path path = scratch_dir() / "config-subscribe.jsonc";
+
+    // Valid exact and wildcard patterns load unchanged.
+    write_text(path,
+        "{ \"client\": { \"subscribe\": "
+        "[\"W1AW\", \"W1AW/*\", \"*/K2CR\", \"*/K2CR/*\", \"A*B\"] } }");
+    const dqvn::config::Config accepted(path.string());
+    const std::vector<std::string> loaded = accepted.client_subscribe();
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(5), loaded.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("A*B"), loaded[4]);
+
+    const std::vector<std::string> bad_patterns = {
+        "",
+        "K2 CR",
+        "k2cr",
+        "K2CR-7",
+        "K2CR/",
+        "/K2CR",
+        "HELLO",
+        std::string(64, 'A') + "*",
+    };
+    for (const std::string& pattern : bad_patterns) {
+        nlohmann::json cfg;
+        cfg["client"]["subscribe"] = {pattern};
+        write_text(path, cfg.dump());
+        bool threw = false;
+        std::string message;
+        try {
+            const dqvn::config::Config bad(path.string());
+            (void)bad;
+        } catch (const std::runtime_error& e) {
+            threw = true;
+            message = e.what();
+        }
+        CPPUNIT_ASSERT_MESSAGE("invalid client.subscribe pattern \"" + pattern
+                                   + "\" was accepted",
+                               threw);
+        CPPUNIT_ASSERT_MESSAGE("error did not name the entry: " + message,
+                               message.find("client.subscribe") != std::string::npos);
+        CPPUNIT_ASSERT_MESSAGE("error did not name the index: " + message,
+                               message.find("entry 0") != std::string::npos);
+    }
+
+    // More than 256 patterns is refused.
+    nlohmann::json too_many;
+    too_many["client"]["subscribe"] = std::vector<std::string>(257, "W1AW");
+    write_text(path, too_many.dump());
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()),
+                         std::runtime_error);
 }
 
 // Ids are namespaced by component kind: a node id must carry the "N_" prefix,
@@ -1830,14 +1890,14 @@ ConfigSuite::testSaveSubscribeDuplicateKeyDetected()
     write_text(path,
         "{\n"
         "    \"client\": {\n"
-        "        \"subscribe\": [\"A\"],\n"
-        "        \"subscribe\": [\"B\"]\n"
+        "        \"subscribe\": [\"W1AW\"],\n"
+        "        \"subscribe\": [\"K2CR\"]\n"
         "    }\n"
         "}\n");
     const std::string original = read_text(path);
 
     dqvn::config::Config cfg(path.string());
-    cfg.set_client_subscribe({"C"});
+    cfg.set_client_subscribe({"N2XYZ"});
     bool threw = false;
     try {
         cfg.save_subscribe(path.string());
@@ -1851,7 +1911,7 @@ ConfigSuite::testSaveSubscribeDuplicateKeyDetected()
         CPPUNIT_ASSERT_EQUAL(original, saved);
     } else {
         const nlohmann::json parsed = nlohmann::json::parse(saved);
-        CPPUNIT_ASSERT_EQUAL(std::string("C"),
+        CPPUNIT_ASSERT_EQUAL(std::string("N2XYZ"),
                              parsed["client"]["subscribe"][0].get<std::string>());
     }
 }

@@ -1035,11 +1035,15 @@ class SubscribeSuite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE(SubscribeSuite);
     CPPUNIT_TEST(testSubscribeReqAddressedToConnectedNode);
     CPPUNIT_TEST(testSubscribeRespOutcomeReportedByClient);
+    CPPUNIT_TEST(testInvalidSubscribeStrictPatternFailsLegibly);
+    CPPUNIT_TEST(testInvalidSubscribeCallsignFailsLegibly);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testSubscribeReqAddressedToConnectedNode();
     void testSubscribeRespOutcomeReportedByClient();
+    void testInvalidSubscribeStrictPatternFailsLegibly();
+    void testInvalidSubscribeCallsignFailsLegibly();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(SubscribeSuite);
@@ -1208,6 +1212,46 @@ SubscribeSuite::testSubscribeRespOutcomeReportedByClient()
                            contains(r.out, "inbound subscribeResp_v1"));
     CPPUNIT_ASSERT_MESSAGE("the unconfirmed patterns must be reported",
                            contains(r.out, "did not confirm 3 requested pattern(s)"));
+}
+
+// An invalid --subscribe-strict pattern is refused before any connection is
+// attempted, with a message naming the option, the pattern, and the reason.
+void
+SubscribeSuite::testInvalidSubscribeStrictPatternFailsLegibly()
+{
+    const TempConfigHome home;
+    const TempConfigFile cfg("{}");
+    const CommandResult r = run_client_in_config_home(
+        home.path(),
+        {"test-connection", "--config", cfg.path(), "--no-discovery",
+         "--subscribe-strict", "K2 CR"});
+
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.out, "[fatal] error:"));
+    CPPUNIT_ASSERT(contains(r.out, "--subscribe-strict"));
+    CPPUNIT_ASSERT(contains(r.out, "invalid callsign pattern"));
+    CPPUNIT_ASSERT(contains(r.out, "K2 CR"));
+    CPPUNIT_ASSERT(contains(r.out, "character"));
+}
+
+// --subscribe takes callsigns and expands them to the standard glob forms; a
+// wildcard in the argument is refused rather than expanded a second time,
+// with the same legible failure as --subscribe-strict.
+void
+SubscribeSuite::testInvalidSubscribeCallsignFailsLegibly()
+{
+    const TempConfigHome home;
+    const TempConfigFile cfg("{}");
+    const CommandResult r = run_client_in_config_home(
+        home.path(),
+        {"test-connection", "--config", cfg.path(), "--no-discovery",
+         "--subscribe", "K2*"});
+
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.out, "[fatal] error:"));
+    CPPUNIT_ASSERT(contains(r.out, "--subscribe:"));
+    CPPUNIT_ASSERT(contains(r.out, "invalid callsign"));
+    CPPUNIT_ASSERT(contains(r.out, "wildcards are not allowed"));
 }
 
 // Suite for the client's required signing keypair.  Every DQVN client message

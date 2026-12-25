@@ -356,13 +356,21 @@ MessageNumericSuite::testSubscribeAfterKeepsFullWidth()
     const auto& p = dynamic_cast<const SubscribeReqPayload&>(parsed.payload());
     CPPUNIT_ASSERT_EQUAL(beyond_2038, p.after);
 
-    // A negative "after" is still representable and must survive unchanged
-    // (validate() does not constrain the field).
+    // A negative "after" is representable by the int64 field but is refused
+    // semantic validation (ERR_PAYLOAD_INVALID): 0 is the no-filter sentinel
+    // and unix timestamps are non-negative.
     const std::string neg_json = R"({"callsigns":["K1ABC"],"after":-1})";
     const Message neg = Message::deserialize(
         make_signed_frame(state, "after-neg", "subscribeReq_v1", neg_json));
     CPPUNIT_ASSERT_EQUAL(int64_t(-1),
                          dynamic_cast<const SubscribeReqPayload&>(neg.payload()).after);
+    try {
+        neg.validate_incoming(*state.keypair(),
+                              dqvn_test::test_receiver_id(), 3600);
+        CPPUNIT_FAIL("a negative \"after\" was accepted");
+    } catch (const ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(ERR_PAYLOAD_INVALID), e.error_num());
+    }
 
     // A float is refused, as for every other numeric field.
     const std::string float_json = R"({"callsigns":["K1ABC"],"after":1.5})";

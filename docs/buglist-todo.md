@@ -45,7 +45,7 @@ patch.
 | 18 | Medium   | Design         | sourceRoute is unvalidated and source routing is unimplemented     | Fixed      |
 | 19 | Medium   | Bug            | A relayed message may claim the local component id as its src      | Fixed      |
 | 20 | Medium   | Design         | No rate limiting; ERR_RATE_LIMITED is defined but unused           | Future     |
-| 21 | Medium   | Bug+Design     | Subscribe callsign globs and `after` are not validated             | M6 (gh #68)|
+| 21 | Medium   | Bug+Design     | Subscribe callsign globs and `after` are not validated             | Fixed      |
 | 22 | Low      | Bug+Design     | Frame parse errors are reported as ERR_BAD_PAYLOAD_JSON            | Fixed      |
 | 23 | Low      | Bug            | Handler failures are reported as ERR_PAYLOAD_INVALID               | Fixed      |
 | 24 | Low      | Bug            | Decoded payload is not required to be a JSON object                | Fixed      |
@@ -1364,7 +1364,19 @@ the helper directly and test the payload validator through `Message::deserialize
 
 **Related:** Task 10 (fuzzer can cover the count/length edges).
 
-***Status:*** Open for M6 (gh issue #68).
+***Status:*** DONE (gh issue #68).  `lib/include/Subscription.h` / `Subscription.cpp` now provide the shared
+`is_valid_callsign()`, `is_valid_callsign_pattern()`, `callsign_pattern_error()` and
+`validate_callsign_patterns()` helpers with the decided grammar and limits (1 to 256 patterns, 1 to 64
+characters each, uppercase `A-Z`/`0-9`/`*`/`/` with non-empty segments, a wildcard-free pattern must be a
+valid callsign, multiple portable suffixes such as `W1AW/7/M` allowed; `after` is a full-width int64 with
+`0` as the no-filter sentinel and negative values refused).  `SubscribeReqPayload::validate()` and
+`SubscribeRespPayload::validate()` use the helpers and range-check `after`; invalid values are reported as
+`ERR_PAYLOAD_INVALID` (108), while a non-integer `after` remains `ERR_BAD_FIELD` (5).  `client.subscribe`
+is validated at config load, and `--subscribe`/`--subscribe-strict` validate their input and the expanded
+pattern count before saving.  `protocol.md` documents the grammar, bounds and `after` rules.  Tests:
+`lib/tests/test_subscribe_validation.cpp` (helper grammar and payload validation through
+`Message::deserialize` + `validate_incoming`), `test_config.cpp`, `test_client.cpp`, and
+`node/tests/test_node_client_cache.cpp`.
 
 ---
 

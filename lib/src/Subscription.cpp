@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <set>
 
+#include "Qso.h"
+
 namespace dqvn
 {
 
@@ -48,6 +50,64 @@ join_patterns(const std::vector<std::string>& patterns)
         joined += patterns[i];
     }
     return joined;
+}
+
+bool
+is_valid_callsign(const std::string& callsign)
+{
+    return is_valid_canonical_callsign(callsign);
+}
+
+std::string
+callsign_pattern_error(const std::string& pattern)
+{
+    if (pattern.empty())
+        return "callsign pattern is empty";
+    if (pattern.size() > kMaxSubscriptionPatternLength)
+        return "callsign pattern is longer than "
+            + std::to_string(kMaxSubscriptionPatternLength) + " characters";
+
+    bool has_wildcard = false;
+    std::size_t segment_length = 0;
+    for (char c : pattern) {
+        if (c == '/') {
+            if (segment_length == 0)
+                return "callsign pattern has an empty segment";
+            segment_length = 0;
+            continue;
+        }
+        if (c == '*') {
+            has_wildcard = true;
+        } else if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) {
+            return "callsign pattern contains a character other than A-Z, 0-9, '*' or '/'";
+        }
+        ++segment_length;
+    }
+    if (segment_length == 0)
+        return "callsign pattern has an empty segment";
+    if (!has_wildcard && !is_valid_callsign(pattern))
+        return "callsign pattern is not a valid callsign";
+    return "";
+}
+
+bool
+is_valid_callsign_pattern(const std::string& pattern)
+{
+    return callsign_pattern_error(pattern).empty();
+}
+
+std::string
+validate_callsign_patterns(const std::vector<std::string>& patterns)
+{
+    if (patterns.size() > kMaxSubscriptionPatterns)
+        return "too many callsign patterns (" + std::to_string(patterns.size())
+            + " given, maximum " + std::to_string(kMaxSubscriptionPatterns) + ")";
+    for (std::size_t i = 0; i < patterns.size(); ++i) {
+        const std::string error = callsign_pattern_error(patterns[i]);
+        if (!error.empty())
+            return "callsigns[" + std::to_string(i) + "]: " + error;
+    }
+    return "";
 }
 
 } // namespace dqvn

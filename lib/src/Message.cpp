@@ -22,6 +22,7 @@
 #include "Identity.h"
 #include "Log.h"
 #include "ProtocolErrors.h"
+#include "Subscription.h"
 #include "Util.h"
 #include "crypto/KeyPair.h"
 #include "crypto/Sha256.h"
@@ -1415,6 +1416,11 @@ SubscribeReqPayload::validate() const
 {
     if (callsigns.empty())
         return "subscribeReq_v1: callsigns array is empty";
+    const std::string patterns_error = validate_callsign_patterns(callsigns);
+    if (!patterns_error.empty())
+        return "subscribeReq_v1: " + patterns_error;
+    if (after < 0)
+        return "subscribeReq_v1: after must be non-negative (0 means no filter)";
     return "";
 }
 
@@ -1446,7 +1452,9 @@ SubscribeRespPayload::validate() const
 {
     if (callsigns.empty())
         return "subscribeResp_v1: callsigns array is empty";
-    // TODO: are callsigns valid?  simple regexp should work.
+    const std::string patterns_error = validate_callsign_patterns(callsigns);
+    if (!patterns_error.empty())
+        return "subscribeResp_v1: " + patterns_error;
     return "";
 }
 
