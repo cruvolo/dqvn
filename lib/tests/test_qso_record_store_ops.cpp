@@ -837,6 +837,7 @@ QsoRecordStoreOpsSuite::testQslRefs()
     CPPUNIT_ASSERT_EQUAL(qsl_a, rec.qslRefs[0].qslRecordId);
     CPPUNIT_ASSERT_EQUAL(int64_t(100), rec.qslRefs[0].recordedAt);
     CPPUNIT_ASSERT(!rec.qslRefs[0].ambiguous);
+    CPPUNIT_ASSERT(!rec.qslRefs[0].superseded);
 
     // Updating the flag deduplicates and keeps the original recordedAt.
     rec = store.upsert_qsl_ref(id, qsl_a, true, 200);
@@ -876,5 +877,6 @@ QsoRecordStoreOpsSuite::testQslRefs()
     CPPUNIT_ASSERT(text.find("signedBy") == std::string::npos);
     CPPUNIT_ASSERT(text.find("nodePublicKeyFingerprint") == std::string::npos);
     CPPUNIT_ASSERT(text.find("qsl\":") == std::string::npos);
-    CPPUNIT_ASSERT(j.at("qslRefs").at(0).size() == 3);
+    CPPUNIT_ASSERT(j.at("qslRefs").at(0).size() == 4);
+    CPPUNIT_ASSERT(!j.at("qslRefs").at(0).at("superseded").get<bool>());
 }

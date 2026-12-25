@@ -316,6 +316,25 @@ QsoRecordStoreSuite::testCodecRoundTripAndSchema()
     CPPUNIT_ASSERT_EQUAL(std::string(64, 'a'),
                          j.at("qslRefs").at(0).at("qslRecordId").get<std::string>());
     CPPUNIT_ASSERT_EQUAL(true, j.at("qslRefs").at(1).at("ambiguous").get<bool>());
+    CPPUNIT_ASSERT_EQUAL(false, j.at("qslRefs").at(0).at("superseded").get<bool>());
+
+    // Older qslRefs files without a superseded flag parse as current links.
+    {
+        nlohmann::json legacy = j;
+        legacy["qslRefs"][0].erase("superseded");
+        const dqvn::QsoRecord parsed_legacy = dqvn::QsoRecord::from_json(legacy);
+        CPPUNIT_ASSERT(!parsed_legacy.qslRefs[0].superseded);
+    }
+
+    // revisionNeeded is optional and omitted until an advisory sets it.
+    CPPUNIT_ASSERT(!j.contains("revisionNeeded"));
+    {
+        nlohmann::json with_needed = j;
+        with_needed["revisionNeeded"] = 2;
+        const dqvn::QsoRecord parsed_needed = dqvn::QsoRecord::from_json(with_needed);
+        CPPUNIT_ASSERT(parsed_needed.revisionNeeded.has_value());
+        CPPUNIT_ASSERT_EQUAL(int64_t(2), *parsed_needed.revisionNeeded);
+    }
 
     // Scheme details: acceptedAt is null until set, highestRevision omitted
     // when absent and present when set, awards preserved verbatim, and frames
@@ -603,6 +622,21 @@ QsoRecordStoreSuite::testMalformedRecordsRejected()
     {
         nlohmann::json bad = valid;
         bad["qslRefs"][0].erase("recordedAt");
+        assert_record_rejected(bad, path);
+    }
+    {
+        nlohmann::json bad = valid;
+        bad["qslRefs"][0]["superseded"] = "false";
+        assert_record_rejected(bad, path);
+    }
+    {
+        nlohmann::json bad = valid;
+        bad["revisionNeeded"] = 0;
+        assert_record_rejected(bad, path);
+    }
+    {
+        nlohmann::json bad = valid;
+        bad["revisionNeeded"] = "1";
         assert_record_rejected(bad, path);
     }
 }

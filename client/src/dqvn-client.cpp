@@ -34,6 +34,8 @@
 #include <PeerCache.h>
 #include <Platform.h>
 #include <PublicIpAddress.h>
+#include <QslLinker.h>
+#include <QslRecordStore.h>
 #include <Qso.h>
 #include <QsoRecordStore.h>
 #include <Subscription.h>
@@ -707,6 +709,63 @@ bool send_submissions(const po::variables_map& vm,
                       int ack_timeout_seconds,
                       SubmissionRecordContext& record_ctx);
 
+// After a new submission record is created, run the one-way linking pass so
+// QSLs received before the QSO was submitted get their qslRefs entries.  A
+// linking failure is logged and repair can be done by relink_all; it never
+// stops the submission from being sent.
+void
+link_new_qso_record(const dqvn::config::Config& cfg,
+                    dqvn::QsoRecordStore& record_store,
+                    const std::string& qsoRecordId)
+{
+    Log::debug() << "submission: linking QSO " << qsoRecordId
+                 << " against qslsDir=" << cfg.client_qsls_dir();
+    try {
+        dqvn::QslRecordStore qsl_store(cfg.client_qsls_dir());
+        dqvn::QslLinker linker(record_store, qsl_store);
+        const dqvn::QslLinkReport report =
+            linker.link_qso(qsoRecordId, dqvn::now());
+        Log::debug() << "submission: linking QSO " << qsoRecordId
+                     << " result: matched=" << report.matched_qso_record_ids.size()
+                     << " added=" << report.refs_added
+                     << " updated=" << report.refs_updated
+                     << " superseded=" << report.refs_superseded
+                     << " resubmitSet=" << report.resubmit_states_set
+                     << " resubmitCleared=" << report.resubmit_states_cleared;
+        if (!report.matched_qso_record_ids.empty()) {
+            Log::info() << "submission: linked stored QSLs to QSO "
+                        << qsoRecordId;
+        }
+        const std::optional<dqvn::QsoRecord> loaded =
+            record_store.load(qsoRecordId);
+        if (loaded) {
+            Log::debug() << "submission: QSO " << qsoRecordId
+                         << " after linking: qslRefs="
+                         << loaded->qslRefs.size() << " revisionNeeded="
+                         << (loaded->revisionNeeded
+                                 ? std::to_string(*loaded->revisionNeeded)
+                                 : std::string("none"));
+            for (const dqvn::QslRef& ref : loaded->qslRefs) {
+                Log::debug() << "submission: QSO " << qsoRecordId
+                             << " qslRef " << ref.qslRecordId
+                             << " recordedAt=" << ref.recordedAt
+                             << " ambiguous="
+                             << (ref.ambiguous ? "true" : "false")
+                             << " superseded="
+                             << (ref.superseded ? "true" : "false");
+            }
+        }
+        if (loaded && loaded->revisionNeeded) {
+            Log::info() << "submission: QSO " << qsoRecordId
+                        << " has a linked QSL advisory requesting revision "
+                        << *loaded->revisionNeeded;
+        }
+    } catch (const std::exception& e) {
+        Log::error() << "submission: linking stored QSLs to " << qsoRecordId
+                     << " failed: " << e.what();
+    }
+}
+
 int
 submission_command(const po::variables_map& vm,
                    dqvn::PeerCache& peer_cache,
@@ -872,6 +931,14 @@ submission_command(const po::variables_map& vm,
                          << " buckets=" << existing.buckets.size()
                          << " revisions=" << existing.revisions.size()
                          << " qslRefs=" << existing.qslRefs.size();
+            for (const dqvn::QslRef& ref : existing.qslRefs) {
+                Log::debug() << "submission: existing qslRef " << ref.qslRecordId
+                             << " recordedAt=" << ref.recordedAt
+                             << " ambiguous="
+                             << (ref.ambiguous ? "true" : "false")
+                             << " superseded="
+                             << (ref.superseded ? "true" : "false");
+            }
             if (!existing.revisions.empty()) {
                 const dqvn::SubmissionRevision& latest = existing.revisions.back();
                 Log::debug() << "submission: latest revision " << latest.revision
@@ -906,6 +973,10 @@ submission_command(const po::variables_map& vm,
         if (decision.nextRevision) {
             Log::debug() << "submission: decision nextRevision="
                          << *decision.nextRevision;
+        }
+        if (decision.record && decision.record->revisionNeeded) {
+            Log::debug() << "submission: existing record revisionNeeded="
+                         << *decision.record->revisionNeeded;
         }
 
         const bool force_send = vm.count("force-send") > 0;
@@ -996,7 +1067,7 @@ submission_command(const po::variables_map& vm,
                 frames, dqvn::now());
             Log::debug() << "submission: local record " << decision.qsoRecordId
                          << " created with " << frames.size() << " pending frame(s)";
-            // IP8: the one-way linking scan runs here once QslRecordStore lands.
+            link_new_qso_record(cfg, record_store, decision.qsoRecordId);
         } else {
             // Resume: reuse the stored payload/keypart/signature for every
             // bucket whose frame is not held, with a fresh wire frame header.
@@ -1886,6 +1957,7 @@ send_submissions(const po::variables_map& vm,
         client_state,
         network.name,
         cfg.client_qsls_dir(),
+        cfg.client_qsos_dir(),
         static_cast<std::size_t>(cfg.client_pending_message_max()),
         std::chrono::seconds(cfg.client_pending_message_timeout_sec()),
         peer_cache,
@@ -2120,6 +2192,7 @@ send_callsign_key(const po::variables_map& vm,
         client_state,
         network.name,
         cfg.client_qsls_dir(),
+        cfg.client_qsos_dir(),
         static_cast<std::size_t>(cfg.client_pending_message_max()),
         std::chrono::seconds(cfg.client_pending_message_timeout_sec()),
         peer_cache,
@@ -2274,6 +2347,7 @@ test_connection_command(const po::variables_map& vm,
         client_state,
         active->name,
         cfg.client_qsls_dir(),
+        cfg.client_qsos_dir(),
         static_cast<std::size_t>(cfg.client_pending_message_max()),
         std::chrono::seconds(cfg.client_pending_message_timeout_sec()),
         peer_cache,
@@ -2800,6 +2874,7 @@ show_peers_command(const po::variables_map& vm,
             client_state,
             network,
             cfg.client_qsls_dir(),
+            cfg.client_qsos_dir(),
             static_cast<std::size_t>(cfg.client_pending_message_max()),
             std::chrono::seconds(cfg.client_pending_message_timeout_sec()),
             peer_cache,

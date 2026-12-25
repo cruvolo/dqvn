@@ -14,8 +14,10 @@
 #include <PeerCache.h>
 #include <ProtocolErrors.h>
 #include <Qsl.h>
+#include <QslLinker.h>
 #include <QslReceiver.h>
 #include <QslRecordStore.h>
+#include <QsoRecordStore.h>
 #include <Util.h>
 
 #include <crypto/KeyPair.h>
@@ -122,6 +124,7 @@ ClientKeyRuntime::ClientKeyRuntime(
     const dqvn::ComponentState& self,
     const std::string& network,
     const std::string& qsls_dir,
+    const std::string& qsos_dir,
     std::size_t max_messages,
     std::chrono::seconds timeout,
     dqvn::PeerCache& peer_cache,
@@ -154,6 +157,9 @@ ClientKeyRuntime::ClientKeyRuntime(
                          std::placeholders::_1))
 {
     qsl_store_ = std::make_unique<dqvn::QslRecordStore>(qsls_dir);
+    qso_store_ = std::make_unique<dqvn::QsoRecordStore>(qsos_dir);
+    qsl_linker_ =
+        std::make_unique<dqvn::QslLinker>(*qso_store_, *qsl_store_);
     qsl_receiver_ = std::make_unique<dqvn::QslReceiver>(
         self_,
         *qsl_store_,
@@ -582,10 +588,58 @@ ClientKeyRuntime::ingest_qsl_message(const dqvn::Message& msg)
         return false;
     if (report.stored) {
         dqvn::Log::debug() << "client: stored qsl_v1 " << msg.header().msgId
-                           << " from " << msg.header().src;
-        // IP8 linking runs here once the QSO-to-QSL reference store is wired.
+                           << " from " << msg.header().src << " record="
+                           << report.qslRecordId
+                           << " newTuple="
+                           << (report.new_tuple ? "true" : "false")
+                           << " qslSignature="
+                           << (report.qsl_signature_verified ? "true" : "false")
+                           << " advisorySignature="
+                           << (report.advisory_signature_verified ? "true" : "false")
+                           << " invalidSignatures=" << report.invalid_signatures;
+        if (!report.qslRecordId.empty())
+            link_stored_qsl(report.qslRecordId);
+    } else {
+        dqvn::Log::debug() << "client: qsl_v1 " << msg.header().msgId
+                           << " from " << msg.header().src
+                           << " produced no record change (record="
+                           << report.qslRecordId
+                           << " qslSignature="
+                           << (report.qsl_signature_verified ? "true" : "false")
+                           << " advisorySignature="
+                           << (report.advisory_signature_verified ? "true" : "false")
+                           << "); linking skipped";
     }
     return true;
+}
+
+void
+ClientKeyRuntime::link_stored_qsl(const std::string& qslRecordId)
+{
+    dqvn::Log::debug() << "client: linking qsl_v1 " << qslRecordId
+                       << " against local QSO store";
+    try {
+        const dqvn::QslLinkReport report =
+            qsl_linker_->link_qsl(qslRecordId, dqvn::now());
+        dqvn::Log::info() << "client: linked qsl_v1 " << qslRecordId << " to "
+                          << report.matched_qso_record_ids.size()
+                          << " local QSO record(s)";
+        dqvn::Log::debug() << "client: linking qsl_v1 " << qslRecordId
+                           << " result: added=" << report.refs_added
+                           << " updated=" << report.refs_updated
+                           << " superseded=" << report.refs_superseded
+                           << " resubmitSet=" << report.resubmit_states_set
+                           << " resubmitCleared="
+                           << report.resubmit_states_cleared;
+        for (const std::string& qso_id : report.matched_qso_record_ids) {
+            dqvn::Log::debug() << "client: qsl_v1 " << qslRecordId
+                               << " linked to QSO " << qso_id;
+        }
+    } catch (const std::exception& e) {
+        dqvn::Log::error() << "client: linking qsl_v1 " << qslRecordId
+                           << " failed: "
+                           << dqvn::sanitize_utf8(e.what());
+    }
 }
 
 void

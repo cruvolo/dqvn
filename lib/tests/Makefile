@@ -50,7 +50,8 @@ dqvn-lib-test$E_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_p
 	test_message_network_params.cpp test_network_params_compare.cpp \
 	test_dqvn_crypto.cpp test_qso_submission.cpp test_qso_submission_validation.cpp \
 	test_message_ack_sync.cpp test_protocol_errors.cpp test_qsl_validation.cpp \
-	test_qsl_identity.cpp test_qsl_ledger.cpp test_qsl_record_store.cpp \
+	test_qsl_identity.cpp test_qsl_ledger.cpp test_qsl_linking.cpp \
+	test_qsl_record_store.cpp \
 	test_irc_client.cpp \
 	test_irc_tls.cpp \
 	test_crypto_keypair_loader.cpp \

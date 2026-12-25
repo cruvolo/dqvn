@@ -30,6 +30,8 @@
 
 #include <Message.h>
 #include <Platform.h>
+#include <Qsl.h>
+#include <QslRecordStore.h>
 #include <Qso.h>
 #include <QsoRecordStore.h>
 #include <Timestamp.h>
@@ -273,6 +275,38 @@ default_store_root(const std::string& home)
 }
 
 fs::path
+default_qsls_root(const std::string& home)
+{
+    return fs::path(home) / "dqvn" / "client" / "qsls";
+}
+
+dqvn::QslRecord
+make_cli_qsl_record()
+{
+    dqvn::QslBody body;
+    body.qsoDateUtc = "2026-04-10";
+    body.call1.callsign = "K1ABC";
+    body.call1.band = "20m";
+    body.call1.mode = "SSB";
+    body.call1.revision = 0;
+    body.call1.awards = nlohmann::json::object();
+    body.call2.callsign = "W2DEF";
+    body.call2.band = "20m";
+    body.call2.mode = "SSB";
+    body.call2.revision = 0;
+    body.call2.awards = nlohmann::json::object();
+
+    dqvn::QslRecord record;
+    record.recordVersion = dqvn::QslRecord::kCurrentRecordVersion;
+    record.qslRecordId = dqvn::qsl_record_id(body).hex;
+    record.qsl = body;
+    record.rawQsl = dqvn::canonical_qsl_bytes(body);
+    record.firstSeenAt = 100;
+    record.updatedAt = 100;
+    return record;
+}
+
+fs::path
 configured_store_root(const std::string& home, const std::string& relative)
 {
     return fs::path(home) / "dqvn" / relative;
@@ -374,6 +408,7 @@ class ClientPersistenceSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testAckRecordWriteFailureExitsFailure);
     CPPUNIT_TEST(testRefreshedAndRevisionNeededRecorded);
     CPPUNIT_TEST(testDifferentNetworkKeepsSeparateRecord);
+    CPPUNIT_TEST(testQsoCreatedLinksExistingQsl);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -389,6 +424,7 @@ public:
     void testAckRecordWriteFailureExitsFailure();
     void testRefreshedAndRevisionNeededRecorded();
     void testDifferentNetworkKeepsSeparateRecord();
+    void testQsoCreatedLinksExistingQsl();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ClientPersistenceSuite);
@@ -1188,4 +1224,49 @@ ClientPersistenceSuite::testDifferentNetworkKeepsSeparateRecord()
     CPPUNIT_ASSERT_EQUAL(std::string("dev"), dev_record->qso.network);
     CPPUNIT_ASSERT_EQUAL(1, test_record->revisions[0].frames[0].attempts);
     CPPUNIT_ASSERT_EQUAL(1, dev_record->revisions[0].frames[0].attempts);
+}
+
+void
+ClientPersistenceSuite::testQsoCreatedLinksExistingQsl()
+{
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+
+    // A QSL matching the QSO this run will submit is already in the client's
+    // QSL store before the local QSO record exists.
+    dqvn::QslRecordStore qsl_store(default_qsls_root(home.path()).string());
+    const dqvn::QslRecord qsl = make_cli_qsl_record();
+    qsl_store.create(qsl);
+    const std::string qsl_path = qsl_store.path_for(qsl.qslRecordId);
+    const std::string qsl_before = read_text(qsl_path);
+
+    dqvn_test::TcpListener listener(AF_INET);
+    const std::string fake_node_id = "N_fakenode";
+    const dqvn::crypto::Ed25519KeyPair node_key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+    RunFrames run;
+    std::thread server(serve_run, std::ref(listener), std::cref(fake_node_id),
+                       listener.port(), std::cref(node_key), std::ref(run),
+                       FakePlan());
+    seed_loopback_peer(home.path(), listener.port());
+    const CommandResult r = run_client_in_config_home(
+        home.path(), submission_args(cfg.path()));
+    server.join();
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+
+    const std::string id = expected_record_id();
+    dqvn::QsoRecordStore store(default_store_root(home.path()).string());
+    const std::optional<dqvn::QsoRecord> loaded = store.load(id);
+    CPPUNIT_ASSERT(loaded.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), loaded->qslRefs.size());
+    CPPUNIT_ASSERT_EQUAL(qsl.qslRecordId, loaded->qslRefs[0].qslRecordId);
+    CPPUNIT_ASSERT(!loaded->qslRefs[0].ambiguous);
+    CPPUNIT_ASSERT(!loaded->qslRefs[0].superseded);
+    CPPUNIT_ASSERT(loaded->qslRefs[0].recordedAt > 0);
+    CPPUNIT_ASSERT(!loaded->revisionNeeded.has_value());
+
+    // The QSL file is untouched by linking and holds no reverse reference.
+    CPPUNIT_ASSERT_EQUAL(qsl_before, read_text(qsl_path));
+    CPPUNIT_ASSERT(qsl_before.find("qsoRecordId") == std::string::npos);
+    CPPUNIT_ASSERT(qsl_before.find("qslRefs") == std::string::npos);
 }

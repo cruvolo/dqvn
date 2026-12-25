@@ -5,6 +5,7 @@
 #include "QsoRecordStore.h"
 
 #include "ClientRecordFile.h"
+#include "Log.h"
 #include "Timestamp.h"
 
 #include <algorithm>
@@ -205,6 +206,11 @@ namespace dqvn
                          "duplicates an earlier qslRefs entry");
                 }
             }
+
+            if (record.revisionNeeded && *record.revisionNeeded < 1) {
+                fail(ctx, "revisionNeeded",
+                     "must be at least 1 when present");
+            }
         }
 
         bool
@@ -279,6 +285,7 @@ namespace dqvn
         j["qslRecordId"] = qslRecordId;
         j["recordedAt"] = recordedAt;
         j["ambiguous"] = ambiguous;
+        j["superseded"] = superseded;
         return j;
     }
 
@@ -295,6 +302,13 @@ namespace dqvn
         }
         ref.recordedAt = client_record::require_integer_field(j, "recordedAt", ctx);
         ref.ambiguous = client_record::require_bool_field(j, "ambiguous", ctx);
+        // Older records written before per-link supersession lack the field;
+        // an absent flag means the link is current.
+        const auto superseded_it = j.find("superseded");
+        if (superseded_it != j.end()) {
+            ref.superseded =
+                client_record::require_bool_value(*superseded_it, "superseded", ctx);
+        }
         return ref;
     }
 
@@ -576,6 +590,8 @@ namespace dqvn
         for (const QslRef& ref : qslRefs)
             qsl_ref_array.push_back(ref.to_json());
         j["qslRefs"] = std::move(qsl_ref_array);
+        if (revisionNeeded)
+            j["revisionNeeded"] = *revisionNeeded;
         return j;
     }
 
@@ -637,6 +653,14 @@ namespace dqvn
                 client_record::require_object_value(refs[i], field.c_str(), ctx);
             record.qslRefs.push_back(
                 QslRef::from_json(elem, child_context(ctx, field)));
+        }
+
+        const std::optional<int64_t> revision_needed =
+            client_record::optional_integer_field(j, "revisionNeeded", ctx);
+        if (revision_needed) {
+            if (*revision_needed < 1)
+                fail(ctx, "revisionNeeded", "must be at least 1 when present");
+            record.revisionNeeded = *revision_needed;
         }
 
         validate_record_fields(record, ctx);
@@ -992,7 +1016,8 @@ namespace dqvn
                         return;
                     }
                 }
-                record.qslRefs.push_back({qslRecordId, recordedAt, ambiguous});
+                record.qslRefs.push_back(
+                    {qslRecordId, recordedAt, ambiguous, false});
                 if (recordedAt > record.updatedAt)
                     record.updatedAt = recordedAt;
             }
@@ -1530,6 +1555,10 @@ namespace dqvn
         mutation.qslRecordId = qslRecordId;
         mutation.ambiguous = ambiguous;
         mutation.recordedAt = recordedAt;
+        Log::debug() << "QsoRecordStore: upsert qslRef " << qslRecordId
+                     << " on QSO " << qsoRecordId
+                     << " ambiguous=" << (ambiguous ? "true" : "false")
+                     << " recordedAt=" << recordedAt;
         return update(qsoRecordId, mutation);
     }
 
@@ -1544,6 +1573,8 @@ namespace dqvn
         }
         RemoveQslRefMutation mutation;
         mutation.qslRecordId = qslRecordId;
+        Log::debug() << "QsoRecordStore: remove qslRef " << qslRecordId
+                     << " from QSO " << qsoRecordId;
         return update(qsoRecordId, mutation);
     }
 }

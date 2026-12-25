@@ -31,8 +31,10 @@ namespace dqvn
     class ComponentState;
     class Message;
     class PeerCache;
+    class QslLinker;
     class QslReceiver;
     class QslRecordStore;
+    class QsoRecordStore;
     struct QslAdvisory;
     struct SignedByEntry;
     namespace crypto
@@ -56,6 +58,7 @@ public:
                      const dqvn::ComponentState& self,
                      const std::string& network,
                      const std::string& qsls_dir,
+                     const std::string& qsos_dir,
                      std::size_t max_messages,
                      std::chrono::seconds timeout,
                      dqvn::PeerCache& peer_cache,
@@ -122,6 +125,7 @@ private:
 
     bool verify_originator(const dqvn::Message& msg);
     bool ingest_qsl_message(const dqvn::Message& msg);
+    void link_stored_qsl(const std::string& qslRecordId);
     void evict_invalid_qsl_keys(const dqvn::Message& msg);
     void evict_identity_key(const std::string& id,
                             const std::string& fingerprint);
@@ -136,6 +140,8 @@ private:
     KeyNotifier notifier_;
     dqvn::PendingMessageQueue pending_;
     std::unique_ptr<dqvn::QslRecordStore> qsl_store_;
+    std::unique_ptr<dqvn::QsoRecordStore> qso_store_;
+    std::unique_ptr<dqvn::QslLinker> qsl_linker_;
     std::unique_ptr<dqvn::QslReceiver> qsl_receiver_;
 };
 

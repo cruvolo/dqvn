@@ -47,7 +47,7 @@ libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
 	KeyQueryHandler.cpp KeyQueryManager.cpp PendingMessageQueue.cpp Log.cpp \
 	MatchCoordinator.cpp QslDelivery.cpp QslPublisher.cpp QslReceiver.cpp \
 	Message.cpp MessageHistory.cpp NetworkParams.cpp OutboundConnectionManager.cpp PeerCache.cpp \
-	Platform.cpp ProtocolErrors.cpp PublicIpAddress.cpp Qsl.cpp QslBuilder.cpp QslLedger.cpp QslRecordStore.cpp QslValidator.cpp Qso.cpp QsoRecordStore.cpp StoreSpaceGuard.cpp Subscription.cpp \
+	Platform.cpp ProtocolErrors.cpp PublicIpAddress.cpp Qsl.cpp QslBuilder.cpp QslLedger.cpp QslLinker.cpp QslRecordStore.cpp QslValidator.cpp Qso.cpp QsoRecordStore.cpp StoreSpaceGuard.cpp Subscription.cpp \
 	Timestamp.cpp Util.cpp WriteQueue.cpp
 
 libdqvn_OBJS = $(libdqvn_CFILES:.c=$O) $(libdqvn_CXXFILES:.cpp=$O)

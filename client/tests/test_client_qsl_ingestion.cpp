@@ -18,6 +18,9 @@
 #include <ProtocolErrors.h>
 #include <Qsl.h>
 #include <QslRecordStore.h>
+#include <Qso.h>
+#include <QsoRecordStore.h>
+#include <Timestamp.h>
 #include <Util.h>
 #include <crypto/Ed25519KeyPair.h>
 #include <nlohmann/json.hpp>
@@ -148,12 +151,12 @@ struct AdvisorySpec
 };
 
 dqvn::Message
-make_qsl_message(const dqvn::ComponentState& sender,
-                 const std::vector<QslSigner>& signers,
-                 const std::vector<AdvisorySpec>& advisories = {},
-                 const std::string& raw_override = std::string())
+make_qsl_message_for_body(const dqvn::ComponentState& sender,
+                          const dqvn::QslBody& body,
+                          const std::vector<QslSigner>& signers,
+                          const std::vector<AdvisorySpec>& advisories = {},
+                          const std::string& raw_override = std::string())
 {
-    const dqvn::QslBody body = make_qsl_body();
     const std::string raw = raw_override.empty()
         ? dqvn::canonical_qsl_bytes(body)
         : raw_override;
@@ -186,6 +189,16 @@ make_qsl_message(const dqvn::ComponentState& sender,
         payload->advisories.push_back(advisory_entry);
     }
     return dqvn::Message(std::move(payload), sender, "*", dqvn::now() + 30);
+}
+
+dqvn::Message
+make_qsl_message(const dqvn::ComponentState& sender,
+                 const std::vector<QslSigner>& signers,
+                 const std::vector<AdvisorySpec>& advisories = {},
+                 const std::string& raw_override = std::string())
+{
+    return make_qsl_message_for_body(sender, make_qsl_body(), signers,
+                                     advisories, raw_override);
 }
 
 dqvn::Message
@@ -264,6 +277,54 @@ fs::path
 default_qsls_root(const std::string& home)
 {
     return fs::path(home) / "dqvn" / "client" / "qsls";
+}
+
+fs::path
+default_qsos_root(const std::string& home)
+{
+    return fs::path(home) / "dqvn" / "client" / "qsos";
+}
+
+// Seed one local QSO record matching make_qsl_body()'s exposed fields and the
+// client's side (K1ABC) awards.  Returns the QSO record ID.
+std::string
+seed_matching_qso(const std::string& home,
+                  const std::string& timestamp = "2026-04-10T12:01:00Z")
+{
+    const int64_t epoch = dqvn::Timestamp::parse_iso(timestamp);
+    dqvn::Qso qso("K1ABC", "W2DEF", "80m", "SSB", epoch);
+    qso.normalize();
+
+    dqvn::QsoRecord record;
+    record.recordVersion = dqvn::QsoRecord::kCurrentRecordVersion;
+    record.qso = dqvn::qso_identifier_from_qso(qso, "test");
+    record.qsoRecordId = dqvn::qso_record_id(record.qso);
+    record.createdAt = 100;
+    record.updatedAt = 100;
+
+    dqvn::SubmissionBucket bucket;
+    bucket.bucketTimestamp = (epoch / 300) * 300;
+    bucket.matchHash = "hash-seeded";
+    record.buckets.push_back(bucket);
+
+    dqvn::SubmissionRevision rev;
+    rev.revision = 0;
+    rev.awards = {{"usState", "CT"}};
+    rev.callsignSigningKeyFingerprint = "fp-seeded";
+    rev.submittedAt = 100;
+    rev.lastSubmittedAt = 100;
+    dqvn::SubmissionFrame frame;
+    frame.bucketTimestamp = bucket.bucketTimestamp;
+    frame.matchHash = bucket.matchHash;
+    frame.payload = "payload";
+    frame.keypart = "keypart";
+    frame.signature = "signature";
+    rev.frames.push_back(frame);
+    record.revisions.push_back(rev);
+
+    dqvn::QsoRecordStore store(default_qsos_root(home).string());
+    store.create(record);
+    return record.qsoRecordId;
 }
 
 std::vector<std::string>
@@ -390,6 +451,42 @@ serve_advisory_merge(dqvn_test::TcpListener& listener,
 }
 
 void
+serve_two_revisions(dqvn_test::TcpListener& listener,
+                    const std::string& node_id,
+                    uint16_t port,
+                    const Ed25519KeyPair& node_key,
+                    ServerCapture* capture)
+{
+    try {
+        dqvn::ComponentState server_state(node_id);
+        const std::string hello =
+            dqvn_client_test::greet_client(listener, server_state, port,
+                                           node_key);
+        if (hello.empty())
+            return;
+        capture->hello = hello;
+        auto node_shared = std::make_shared<Ed25519KeyPair>(node_key);
+        const dqvn::QslBody rev0 = make_qsl_body();
+        const dqvn::QslAdvisory conflict =
+            make_advisory("revision_conflict", "K1ABC", 0);
+        const dqvn::Message first = make_qsl_message_for_body(
+            server_state, rev0, {{node_id, node_shared, false}},
+            {{conflict, {{node_id, node_shared, false}}}});
+        listener.send_all(first.serialize());
+
+        dqvn::QslBody rev1 = rev0;
+        rev1.call1.revision = 1;
+        const dqvn::Message second = make_qsl_message_for_body(
+            server_state, rev1, {{node_id, node_shared, false}});
+        listener.send_all(second.serialize());
+        dqvn_test::sleep_ms(600);
+        listener.close();
+    } catch (const std::exception& e) {
+        capture->error = e.what();
+    }
+}
+
+void
 serve_no_verified_qsl(dqvn_test::TcpListener& listener,
                       const std::string& node_id,
                       uint16_t port,
@@ -439,6 +536,10 @@ class ClientQslIngestionSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testPartialValidSubsetRetainedWithoutKey);
     CPPUNIT_TEST(testAdvisoryMergeAndUnknownReason);
     CPPUNIT_TEST(testNoVerifiedQslSignatureNotStored);
+    CPPUNIT_TEST(testQslNoticeLinksMatchingQso);
+    CPPUNIT_TEST(testQslLinksTwoIdenticalQsosAmbiguously);
+    CPPUNIT_TEST(testAdvisoryMarksQsoRevisionNeeded);
+    CPPUNIT_TEST(testHigherRevisionQslSupersedesAndClearsAdvisory);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -447,6 +548,10 @@ public:
     void testPartialValidSubsetRetainedWithoutKey();
     void testAdvisoryMergeAndUnknownReason();
     void testNoVerifiedQslSignatureNotStored();
+    void testQslNoticeLinksMatchingQso();
+    void testQslLinksTwoIdenticalQsosAmbiguously();
+    void testAdvisoryMarksQsoRevisionNeeded();
+    void testHigherRevisionQslSupersedesAndClearsAdvisory();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ClientQslIngestionSuite);
@@ -653,4 +758,177 @@ ClientQslIngestionSuite::testNoVerifiedQslSignatureNotStored()
     const dqvn::QslRecordId id = dqvn::qsl_record_id(make_qsl_body());
     dqvn::QslRecordStore store(default_qsls_root(home.path()).string());
     CPPUNIT_ASSERT(!store.exists(id.hex));
+}
+
+void
+ClientQslIngestionSuite::testQslNoticeLinksMatchingQso()
+{
+    const TempConfigHome home;
+    const std::string qso_id = seed_matching_qso(home.path());
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t port = listener.port();
+    seed_loopback_peer(home.path(), port);
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const std::string node_id = "N_fakenode1";
+    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
+
+    const std::string raw;
+    ServerCapture capture;
+    ThreadJoiner server(std::thread(
+        serve_valid_qsl, std::ref(listener), std::cref(node_id), port,
+        std::cref(node_key), std::cref(raw), &capture));
+
+    const CommandResult r = run_client_in_config_home(
+        home.path(), connection_args(cfg.path()));
+    server.join();
+    CPPUNIT_ASSERT_MESSAGE(capture.error, capture.error.empty());
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.out + r.err, 0, r.exit_code);
+    CPPUNIT_ASSERT_MESSAGE(r.out,
+        r.out.find("linked qsl_v1 " + dqvn::qsl_record_id(make_qsl_body()).hex)
+            != std::string::npos);
+
+    const dqvn::QslRecordId qsl_id = dqvn::qsl_record_id(make_qsl_body());
+    dqvn::QsoRecordStore qso_store(default_qsos_root(home.path()).string());
+    const std::optional<dqvn::QsoRecord> loaded = qso_store.load(qso_id);
+    CPPUNIT_ASSERT(loaded.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), loaded->qslRefs.size());
+    CPPUNIT_ASSERT_EQUAL(qsl_id.hex, loaded->qslRefs[0].qslRecordId);
+    CPPUNIT_ASSERT(!loaded->qslRefs[0].ambiguous);
+    CPPUNIT_ASSERT(!loaded->qslRefs[0].superseded);
+    CPPUNIT_ASSERT(loaded->qslRefs[0].recordedAt > 0);
+    CPPUNIT_ASSERT(!loaded->revisionNeeded.has_value());
+
+    // An unrelated QSO record is not linked.
+    const std::string other_id =
+        seed_matching_qso(home.path(), "2026-04-11T12:01:00Z");
+    const std::optional<dqvn::QsoRecord> other = qso_store.load(other_id);
+    CPPUNIT_ASSERT(other.has_value());
+    CPPUNIT_ASSERT(other->qslRefs.empty());
+}
+
+void
+ClientQslIngestionSuite::testQslLinksTwoIdenticalQsosAmbiguously()
+{
+    const TempConfigHome home;
+    const std::string qso_a =
+        seed_matching_qso(home.path(), "2026-04-10T12:01:00Z");
+    const std::string qso_b =
+        seed_matching_qso(home.path(), "2026-04-10T12:02:00Z");
+    CPPUNIT_ASSERT(qso_a != qso_b);
+
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t port = listener.port();
+    seed_loopback_peer(home.path(), port);
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const std::string node_id = "N_fakenode1";
+    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
+    const std::string raw;
+    ServerCapture capture;
+    ThreadJoiner server(std::thread(
+        serve_valid_qsl, std::ref(listener), std::cref(node_id), port,
+        std::cref(node_key), std::cref(raw), &capture));
+
+    const CommandResult r = run_client_in_config_home(
+        home.path(), connection_args(cfg.path()));
+    server.join();
+    CPPUNIT_ASSERT_MESSAGE(capture.error, capture.error.empty());
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.out + r.err, 0, r.exit_code);
+
+    const dqvn::QslRecordId qsl_id = dqvn::qsl_record_id(make_qsl_body());
+    dqvn::QsoRecordStore qso_store(default_qsos_root(home.path()).string());
+    for (const std::string& id : {qso_a, qso_b}) {
+        const std::optional<dqvn::QsoRecord> loaded = qso_store.load(id);
+        CPPUNIT_ASSERT(loaded.has_value());
+        CPPUNIT_ASSERT_EQUAL(std::size_t(1), loaded->qslRefs.size());
+        CPPUNIT_ASSERT_EQUAL(qsl_id.hex, loaded->qslRefs[0].qslRecordId);
+        CPPUNIT_ASSERT(loaded->qslRefs[0].ambiguous);
+        CPPUNIT_ASSERT(!loaded->qslRefs[0].superseded);
+    }
+}
+
+void
+ClientQslIngestionSuite::testAdvisoryMarksQsoRevisionNeeded()
+{
+    const TempConfigHome home;
+    const std::string qso_id = seed_matching_qso(home.path());
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t port = listener.port();
+    seed_loopback_peer(home.path(), port);
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const std::string node_id = "N_fakenode1";
+    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
+    auto signer_b =
+        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+
+    ServerCapture capture;
+    ThreadJoiner server(std::thread(
+        serve_advisory_merge, std::ref(listener), std::cref(node_id), port,
+        std::cref(node_key), std::cref(signer_b), &capture));
+
+    const CommandResult r = run_client_in_config_home(
+        home.path(), connection_args(cfg.path()));
+    server.join();
+    CPPUNIT_ASSERT_MESSAGE(capture.error, capture.error.empty());
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.out + r.err, 0, r.exit_code);
+
+    dqvn::QsoRecordStore qso_store(default_qsos_root(home.path()).string());
+    const std::optional<dqvn::QsoRecord> loaded = qso_store.load(qso_id);
+    CPPUNIT_ASSERT(loaded.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), loaded->qslRefs.size());
+    CPPUNIT_ASSERT(loaded->revisionNeeded.has_value());
+    CPPUNIT_ASSERT_EQUAL(int64_t(1), *loaded->revisionNeeded);
+}
+
+void
+ClientQslIngestionSuite::testHigherRevisionQslSupersedesAndClearsAdvisory()
+{
+    const TempConfigHome home;
+    const std::string qso_id = seed_matching_qso(home.path());
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t port = listener.port();
+    seed_loopback_peer(home.path(), port);
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const std::string node_id = "N_fakenode1";
+    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
+
+    ServerCapture capture;
+    ThreadJoiner server(std::thread(
+        serve_two_revisions, std::ref(listener), std::cref(node_id), port,
+        std::cref(node_key), &capture));
+
+    const CommandResult r = run_client_in_config_home(
+        home.path(), connection_args(cfg.path()));
+    server.join();
+    CPPUNIT_ASSERT_MESSAGE(capture.error, capture.error.empty());
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.out + r.err, 0, r.exit_code);
+
+    const dqvn::QslBody rev0 = make_qsl_body();
+    dqvn::QslBody rev1 = rev0;
+    rev1.call1.revision = 1;
+    const std::string id0 = dqvn::qsl_record_id(rev0).hex;
+    const std::string id1 = dqvn::qsl_record_id(rev1).hex;
+    CPPUNIT_ASSERT(id0 != id1);
+
+    dqvn::QslRecordStore qsl_store(default_qsls_root(home.path()).string());
+    CPPUNIT_ASSERT(qsl_store.exists(id0));
+    CPPUNIT_ASSERT(qsl_store.exists(id1));
+
+    dqvn::QsoRecordStore qso_store(default_qsos_root(home.path()).string());
+    const std::optional<dqvn::QsoRecord> loaded = qso_store.load(qso_id);
+    CPPUNIT_ASSERT(loaded.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), loaded->qslRefs.size());
+    bool found_old = false;
+    bool found_new = false;
+    for (const dqvn::QslRef& ref : loaded->qslRefs) {
+        if (ref.qslRecordId == id0) {
+            found_old = true;
+            CPPUNIT_ASSERT(ref.superseded);
+        } else if (ref.qslRecordId == id1) {
+            found_new = true;
+            CPPUNIT_ASSERT(!ref.superseded);
+        }
+    }
+    CPPUNIT_ASSERT(found_old);
+    CPPUNIT_ASSERT(found_new);
+    CPPUNIT_ASSERT(!loaded->revisionNeeded.has_value());
 }

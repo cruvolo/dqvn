@@ -59,11 +59,15 @@ namespace dqvn
     };
 
     // One one-way reference from this submission record to a QSL record.
+    // `ambiguous` is true when several local QSO records matched the QSL;
+    // `superseded` is true when another linked QSL for the same contact has
+    // both per-side revisions at least as high and one strictly higher.
     struct QslRef
     {
         std::string qslRecordId;    // 64 lowercase hex QSL record ID
         int64_t recordedAt = 0;
         bool ambiguous = false;
+        bool superseded = false;
 
         nlohmann::json to_json() const;
         static QslRef from_json(const nlohmann::json& j,
@@ -167,12 +171,19 @@ namespace dqvn
         std::vector<SubmissionBucket> buckets;
         std::vector<SubmissionRevision> revisions;
         std::vector<QslRef> qslRefs;
+        // When set, a linked QSL advisory requests a revision higher than the
+        // advisory's revision; this is the minimum revision to submit (at
+        // least 1).  Absent when no active advisory applies.  Derived from
+        // the linked QSL records by QslLinker and cleared when a higher
+        // revision QSL supersedes the advisory-bearing link.
+        std::optional<int64_t> revisionNeeded;
 
         // Check the record's invariants: recordVersion == 1, a valid
         // qsoRecordId, canonical QSO identifier fields, buckets in strictly
         // ascending order, revisions in strictly ascending order with one
-        // frame per bucket in bucket order, and valid unique qslRefs.  Throws
-        // std::runtime_error naming the offending field.
+        // frame per bucket in bucket order, valid unique qslRefs, and a
+        // positive revisionNeeded when present.  Throws std::runtime_error
+        // naming the offending field.
         void validate() const;
 
         nlohmann::json to_json() const;
