@@ -92,6 +92,9 @@ A peer that opens a connection and never completes a frame (or never sends the
 hello) should additionally be reaped by a connection-level timeout, so
 slowloris-style dribblers are bounded as well as large-frame senders.
 
+Note: ***all base64 encodings in this project are actually base64url*** (see
+[RFC 4648](https://www.rfc-editor.org/rfc/rfc4648.html#section-5)), with no
+whitespace and no padding characters (no `=` at the end).
 
 ## Connection sequence
 
@@ -707,8 +710,31 @@ refused.  A request that violates these rules is refused with
 
 The timestamp compared by `after` is the node's stored last-update time for a
 record, which is the value delivered as the top-level `qsl_v1` payload field
-`updatedAt`.  A client cursor is the greatest payload `updatedAt` among frames
-it has processed from the connected node.
+`updatedAt`.  A client should use the greatest payload `updatedAt` as a cursor.
+A record that gains a new signature or advisory after the catch-up snapshot is
+delivered as a live update.  `after` absent or zero means no time filter.
+
+The node's stored `updatedAt` acts as a monotonic clock, and so it will not step
+backwards.
+
+The node will send qsl messages based on it's stored data first, and then it will
+send live updates.  A QSL generated concurrently is either in the catch-up set or in
+the live path, and a duplicate in both is harmless.
+
+A stored record whose total signatures (top-level QSL plus advisory signatures)
+exceed the node's configured `node.maxQslSignatures` (default 256) is split across
+multiple `qsl_v1` frames.  Receivers should merge frames by QSL id and deduplicate
+repeated signatures.
+
+The client cursor is the greatest payload `updatedAt` among frames it has
+processed and stored from that delivering node, never header `issuedAt`, and
+it never moves backward.
+
+Cursors should be tracked by clients per delivering node id, because `updatedAt`
+comes from that node's clock.  The client forms its next `after` as
+`max(0, cursor - skew)`, where `skew` is the configured skew overlap
+(`client.qslCursorSkewSec`, default 86400 seconds, one day; 0 disables the overlap).
+
 
 ## Subscription response `subscribeResp_v1` payload
 
@@ -987,19 +1013,19 @@ to emptiness.
 
 ## QSL notice `qsl_v1` payload
 
-Semantics: sent by node upon validated match, broadcast to all nodes; relayed
-to clients with matching subscriptions.  Nodes and clients will accumulate
-signatures and store them.
+Semantics: sent by node upon validated match, broadcast to all nodes; a node delivers
+stored records to its subscribed clients in freshly originated, locally signed
+envelope frames (see "Delivery to clients" below), not by relaying the original
+broadcast frame unchanged.  Nodes and clients accumulate verified signatures and
+advisories; a node stores every verified QSL it sees regardless of its submission
+shard.
 
 The `qsl` sub-object is the signed content.  Its `id` is a top-level `qsl_v1`
-field, outside the signed `qsl` object: SHA-256 of the ASCII string
-`"dqvn-qsl-v1|"` followed by the canonical `qsl` bytes, encoded URL-safe base64
-without padding.  Canonical `qsl` bytes are compact alphabetical UTF-8 JSON with
-no whitespace.  Node signatures cover the exact bytes of the `qsl` sub-object as
-transmitted in the wire message, with no prefix; receivers do not re-canonicalize
-before verification, so non-canonical wire JSON is accepted for signatures while
-the id is always computed from canonical bytes.  The transmitted `id` must equal
-the computed id.
+field, outside the signed `qsl` object. `id` is constructed by: SHA-256 of the ASCII
+string `"dqvn-qsl-v1|"` followed by the canonical `qsl` bytes, base64url.
+
+Canonical `qsl` bytes are compact alphabetical UTF-8 JSON with no whitespace; null,
+missing and empty `sat` are omitted, and present but `false` cross flags are invalid.
 
 The `publicKeyFingerprint` field references a node public key.  Unknown fields are
 invalid in the `qsl_v1` payload, `qsl`, call objects, advisory objects, advisory
@@ -1009,11 +1035,15 @@ must be represented as strings.
 
 | Field | Required | Meaning |
 |-------|----------|---------|
-| `id` | yes | URL-safe base64 SHA-256 of `"dqvn-qsl-v1|"` plus canonical `qsl` bytes. |
+| `id` | yes | base64url of SHA-256 of `"dqvn-qsl-v1|"` plus canonical `qsl` bytes. |
 | `qsl` | yes | The signed QSL object. |
 | `signedBy` | yes | Non-empty array of node signature objects over `qsl`. |
 | `advisories` | no | Array of advisory entries, each with its own `signedBy`. |
 | `updatedAt` | no | Delivering node's stored last-update time for the record, positive Unix seconds.  Required on frames a node delivers to a client; optional on node-to-node frames. |
+
+Each `signedBy` entry has only `id` (node id), `publicKeyFingerprint` (base64url,
+32-byte SHA-256 fingerprint of that node's identity key), and `signature` (base64url
+of the signature).
 
 `qsl` fields:
 
@@ -1021,8 +1051,8 @@ must be represented as strings.
 |-------|----------|---------|
 | `qsoDateUtc` | yes | UTC date `YYYY-MM-DD`. |
 | `sat` | no | Canonical satellite name (`A-Z`, `0-9`).  Absent, null and empty string all mean no satellite and are omitted from canonical form. |
-| `crossBand` | no | Must be `true` when `call1.band` differs from `call2.band`; absent when equal.  Present `false` is invalid. |
-| `crossMode` | no | Must be `true` when `call1.mode` differs from `call2.mode`; absent when equal.  Present `false` is invalid. |
+| `crossBand` | no | Must be `true` when `call1.band` differs from `call2.band`; absent when equal.  Present but `false` is invalid. |
+| `crossMode` | no | Must be `true` when `call1.mode` differs from `call2.mode`; absent when equal.  Present but `false` is invalid. |
 | `call1`, `call2` | yes | The two stations, ordered by lexicographically sorted normalized callsigns (`call1.callsign < call2.callsign`). |
 
 Each call object requires `callsign` (normalized valid callsign), `band` and
@@ -1031,25 +1061,71 @@ Each call object requires `callsign` (normalized valid callsign), `band` and
 
 Each advisory entry has `advisory` and a non-empty `signedBy` array.  The
 `advisory` object requires `reason` (non-empty stable token), `resubmit`
-(non-empty array of callsigns, each equal to `call1.callsign` or
-`call2.callsign` with no repeats), and `revision` (array parallel to `resubmit`
-whose entries are non-negative integers equal to the matching call's `revision`
-in `qsl`).  An advisory signature covers the ASCII bytes of the top-level
-`qsl_v1.id` string, a pipe `|`, and the compact canonical advisory JSON with no
-whitespace or newline.  The advisory's own `signedBy` array is outside the
-advisory canonical identity and is not covered by the signature.
+(non-empty array of valid normalized callsigns, each equal to `call1.callsign`
+or `call2.callsign` with no repeats), and `revision` (array parallel to
+`resubmit` whose entries are non-negative integers equal to the matching call's
+`revision` in `qsl`).
+
+The advisory canonical bytes are the compact alphabetical UTF-8 JSON of the
+`advisory` object alone (`reason`, `resubmit`, `revision`), with no whitespace
+or newline.  An advisory signature covers the ASCII bytes of the wire top-level
+`qsl_v1.id` string (the base64url text, not decoded bytes), a pipe `|`, and the
+canonical advisory JSON, with no domain prefix and no trailing newline.  A
+`signedBy` entry inside an advisory has the same fields and encoding as a
+top-level one.
+
+The known advisory `reason` token is `revision_conflict`.  It is emitted when
+entries at a side's highest revision conflict: a node selects the highest
+revision per callsign key fingerprint; if several distinct entry ids exist at
+the highest revision, the entry for each side ranks by its own stored greatest
+`issuedAt` with entry id as tie-break, and the node tries combinations until it
+finds a valid pair.
+
+The advisory's `resubmit` array names each conflicted callsign and the parallel
+`revision` array gives that side's revision in `qsl` that the station must
+supersede with a higher revision.
+
+When a higher revision is validated it changes `qsl.call*.revision`, produces a
+new QSL id and record, and supersedes the older QSL; the older QSL and its
+advisory remain stored.  Advisories are retained forever on the QSL record.  An
+unknown `reason` is validated and kept, logged at warn level, and triggers no
+resubmit or other action.
+
+A new verified signature or advisory advances `updatedAt` and is delivered to
+matching subscribers, so a client that already holds the QSL still receives the
+new attestation.
+
+An incoming `qsl_v1` frame is a broadcast: under the normal broadcast rules a
+node relays the frame unmodified to its other node peers before local
+processing (the connection layer does not inspect the inner QSL signatures).
+
+When a frame names a node key not held, the qsl message will be queued and then
+processed once the key becomes known via a `keyResp_v1` message.
+
+Advisory reasons use a free-form token to allow future changes.  Unexpected
+values in any frame are logged at warn level and retained.
 
 The `updatedAt` field is the delivering node's stored last-update time for the
-record.  On node-to-node frames the field is optional and a receiving node
-ignores it.
+record (Unix time).  It is data time and is never compared with the current
+clock.  On node-to-node frames the field is optional.  On frames a node
+delivers to a client it is required, positive, and holds that node's stored
+update time.
 
 A node delivers a stored QSL record to a subscribed client using a newly
-originated `qsl_v1` frame signed by the connected node.  The payload's `qsl`,
-`signedBy` and `advisories` are the stored records unchanged; the node also
-includes its stored `updatedAt`.  `updatedAt` is outside the signed `qsl`
-object and outside advisory signatures, so it changes neither the QSL id nor
-any QSL or advisory signature; the enclosing frame signature covers it through
-the standard payload hash.
+originated `qsl_v1` frame signed by the node.  The payload's `qsl`, `signedBy`
+and `advisories` are the stored record's content (signatures and advisories my
+be split across frames if too voluminous for one); the node also includes its
+stored `updatedAt`.
+
+A node producing a QSL verifies that the two keyparts recover a key
+authenticating both ciphertexts, that both callsign signatures verify over the
+exact decrypted plaintext bytes, and that the two signed plaintexts describe
+opposite sides of the same contact.
+
+A QSL therefore proves cryptographic consistency of the paired payloads;
+a malicious user could create a fake QSO by creating a public key for an
+arbitary callsign and injecting it into the system.  However, in future work
+(M8), that key will be considered untrusted and not count towards QSLs.
 
 ```jsonc
 {
@@ -1229,99 +1305,117 @@ and not cross-mode since this satellite only does FM).
 
 ## Key request `keyReq_v1`
 
-Semantics: source routed.
+Semantics: source routed.  Sent by a client or node when a received message
+names an id or public key it does not have cached.  Both source and destination
+may be a client or node.  Every `keyReq_v1` must carry a non-empty
+`sourceRoute` (see "Routing semantics and dest").
 
-Sent by client or node upon receipt of a message referencing a key the
-component doesn't have cached.  Both the source and the destination may be a
-client or node.  Any message with unknown keys will be queued waiting for a key
-response.
+The destination may be the key's owner or the message originator.  It may
+answer for its own key or for any third-party public key it has cached; the
+message origin need not be the canonical key holder.
 
-Any request should target the source of a message with an unknown key ID or
-fingerprint.  That source may be a node or client (this is potentially useful
-beyond the `qsl_v1` messages).  So if Node N3 receives a message from C with an
-unknown ID, N3 can send a `keyReq_v1` to the origin, C, requesting the ID.  It
-does so by reversing the 'seenBy' of the message it received from C.  So it
-might have a source route of `[N2, N1, C]` when being sent.
+A node requests a callsign signing key for a `qsoSubmission_v1` in its shard.
+Normally these would be covered by the client pre-sending a
+`callsignSigningKey_v1` broadcast, but this handles the case where that may be
+missed.
 
-Empty sourceRoute is not legal.
+A node or client may request the node keys named by `qsl_v1` top-level and
+advisory signers, node keys named in `seenBy` (to populate its view for later
+relayed messages), and keys on forwarded source-route frames.  A client
+requests identity keys named by an application message (its originator and
+`qsl_v1` signers); clients never request callsign keys.
 
-Keys can be requested by ID or by fingerprint.  To be valid, the message must
-only contain one of the `req*` fields.  `type` indicates the key type: `node`,
-`client`, `callsign`.
+Key request frames must not be queued recursively while waiting for an unknown
+originator key.
 
-Callsign keys only are known by fingerprint.  Requesting a callsign by id is
-not valid.  `reqFingerprint` should be the usual wire-form of a fingerprint,
-base64 url-safe encoded.
+Payload fields:
 
-Node/Client requests should match the `N_` and `C_` namespaces.
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `type` | yes | `node`, `client` or `callsign`. |
+| `reqFingerprint` | one of | Wire-form key fingerprint: base64url, 32 bytes SHA-256.  Exactly one of `reqFingerprint` and `reqId` must be present and non-empty.  Callsign keys are requested only by fingerprint. |
+| `reqId` | one of | Component id of the requested node or client.  Must match the `N_` or `C_` namespace named by `type`; forbidden when `type` is `callsign`. |
 
-The response will be a `keyResp_v1` message, or an `error_v1` indicating that
-either the key was unknown or unavailable `ERR_KEY_UNAVAILABLE` or another
-error.  If an error is returned (maybe ERR_KEY_UNAVAILABLE, or
-ERR_ROUTE_UNAVAIL), then the queued message may fail validation and the message
-must be processed and handled as usual for any other message that fails
-validation.
+A responder answers with `keyResp_v1` when it holds the key, or with `error_v1`
+(routed back to the requester with `inResponseTo` set to the key request
+`msgId`) carrying `ERR_KEY_UNAVAILABLE` (211) when it does not.
 
-The message origin may not be the canonical private key holder/owner.  This is
-fine.  The component should respond with the known public key either way.
+Regarding messages that might be enqueued, a broadcast or source-routed message
+(e.g. `qsoSubmission_v1`, `qsl_v1`, `callsignSigningKey_v1`) is relayed first,
+and a dequeued message is not relayed again.
+
+For `qsl_v1`, the valid subset of signatures already verifiable is stored
+immediately while the whole original message waits for its missing keys (see
+the QSL section).
+
+A queued message is dequeued when all its keys resolve, on any key request
+error, on its timeout, or on eviction.  Every dequeue path makes one local
+processing attempt with the keys available and never re-enqueues the message.
 
 ```jsonc
 {
   "type": "node",
-  "reqFingerprint": "kjhsdfhklsjdhf",   // either this field or the one below may be present; not both
-  "reqId": "N_dslksfjd"                 // either this field or the one above may be present; not both
+  "reqFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6", // exactly one of reqFingerprint or reqId
+  //"reqId": "N_dslksfjd"                                           // alternative form: request by component id
 }
 ```
 
 
 ## Key response `keyResp_v1`
 
-Semantics: source routed.
+Semantics: source routed.  Sent by a client or node in answer to a `keyReq_v1`.
+Both the source and the destination may be a client or node.  Every
+`keyResp_v1` must carry a non-empty `sourceRoute`.
 
-Sent by client or node to respond to a `keyReq_v1` message.  Both the source
-and the destination may be a client or node.
+Responses may be populated from:
 
-Empty sourceRoute is not legal.
+* The component's own identity key
+* Node identities in `PeerCache` and client identities in `ClientCache`
+* Callsign signing public keys in a node's `CallsignPubKeyStore`
+* Callsign signing public keys in a client's `CallsignKeyStore`
 
-The `fingerprint` and `id` fields will be populated to the extent of what is
-known by the sender.  At minimum, the fields will mirror the request in
-`keyReq_v1`.  Likewise, the `type` will correspond to the request.
+Payload fields:
 
-The `publicKey` field will be populated with the public key PEM string.
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `inResponseTo` | yes | `msgId` of the `keyReq_v1` frame this answers; must be a valid msgId. |
+| `type` | yes | Mirrors the request's `node`, `client` or `callsign`. |
+| `fingerprint` | yes | base64url, SHA-256 fingerprint computed from `publicKey`.  Must equal the requested fingerprint when the request carried one. |
+| `id` | no | Component id when known.  For a node or client it mirrors the requested id when the request was by id; a response requested only by fingerprint may resolve its id from the payload or from the local cache.  Must be absent when `type` is `callsign`. |
+| `publicKey` | yes | PEM; its computed wire fingerprint must equal `fingerprint`. |
 
-When a component receives this message, the key will be cached locally in the
-component.  Then the processing of any message that has been waiting for this
-key can proceed.  If the enqueued message fails because of signature/key
-mismatch, then the key should be immediately dropped/evicted from the local
-cache(s) and the message validation failure should be handled as normal.
+At minimum the response mirrors the request's identifier, and every accepted
+response carries a fingerprint matching the key bytes.
 
-The receiver of the response should only process responses that correspond to a
-valid request that was sent by the local component.  Unsolicited responses
-should be logged as warning and dropped.  Responses that attempt to change a
-key for an existing known ID or fingerprint should be logged as warnings and
-dropped.  Responses that do not match the outgoing request (e.g. request was for
-`A` but response is for `B`) should be logged as warnings and dropped. (these
-are all treated as potentially malicious)
+Response handling:
 
-A response that contains the originator's id and key should be used to validate
-the frame itself, when the originator was previously a unknown (TOFU applies).
+Only a response whose `inResponseTo` names an outstanding request sent by this
+component is processed.  Unsolicited, unknown or expired responses are logged
+at warning level and dropped.
 
-A response for a node will go into the PeerCache as an identity-only record (no
-IPs or ports).
+Note that a response that carries the originator's own id and key (the returned
+key's id equals the frame `src`) must also authenticate the response frame: the
+frame signature is verified under the returned key, applying TOFU.  A frame
+whose signature does not verify is dropped.
 
-Nodes may disclose client public keys to other nodes or clients.
+A key for an existing id or fingerprint is pinned and never replaced.  A
+response that attempts to change a key already cached for a node id, client id
+or callsign fingerprint is logged at warning level and dropped.  A response for
+this component's own id must match its local key.
 
-Clients should not have a reason to request callsign public keys.  If one is
-received in response to a valid request, it should be logged as a warning and
-dropped.
+The set of caches changed by a response is remembered.  If a message later
+fails validation under a key newly obtained from a response, that newly added
+or pinned key is evicted from the cache and the in-memory key cache while keys
+that were already held remain.  The failed message is then handled as any other
+validation failure and is not re-enqueued.
 
 ```jsonc
 {
   "inResponseTo": "<msgId of the keyReq_v1 frame>",  // required
   "type": "node",                   // required, mirrors request
-  "fingerprint": "<fingerprint>",   // populate the fingerprint when known
-  "id": "<id>",                     // populate the id field when known
-  "publicKey": "<PEM>"              // required
+  "fingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6", // required, matches publicKey
+  "id": "N_dslksfjd",               // present when known; absent for callsign
+  "publicKey": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----\n" // required Ed25519 PEM
 }
 ```
 

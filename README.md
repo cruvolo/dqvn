@@ -48,7 +48,7 @@ See more detail in [proposal.md](proposal.md).
 
 1. `libdqvn` -- a library with the core functionality of the system
 2. `dqvn-node` -- a daemon that joins the node network, becomes discoverable,
-   stores QSO submissions and synchronizes them with peer nodes, and validates
+   stores QSO submissions, synchronizes them with peer nodes, and validates
    QSOs.
 3. `dqvn-node-remote` -- an operator tool that sends online commands (`info`,
    `verify`, `export`) to a running node over its local control channel.
@@ -93,13 +93,23 @@ $ make test
 $ make run-node
 ```
 
-See logs in `$HOME/.config/dqvn/logs/`.  The configuration file is
-`config.jsonc` in the platform configuration directory (`~/.config/dqvn/` on
-Linux, `~/Library/Application Support/dqvn/` on macOS,
-`%LOCALAPPDATA%\dqvn\` on Windows, or `$DQVN_CONFIG_HOME/dqvn/` when set);
-the commented defaults for every key are in
-[lib/src/config/config-default.jsonc](lib/src/config/config-default.jsonc).  The
-submission store defaults to `submissions/` under that directory.
+**Configuration, logs and state**
+
+The dqvn config directory varies by platform, but the default can be overriden by the `DQVN_CONFIG_HOME`
+environment variable:
+
+ - Linux: `$HOME/.config/dqvn/` or `$XDG_CONFIG_HOME/dqvn/`
+ - MacOS: `$HOME/Library/Application Support/dqvn/`
+ - Windows: `%LOCALAPPDATA%\dqvn\`
+
+Under this directory, see the `logs/` subdirectory.
+
+The configuration file is `config.jsonc` in the config directory.
+
+The commented defaults for every key are in [lib/src/config/config-default.jsonc](config-default.jsonc).
+
+The submission store defaults to `submissions/` under that directory; the node's QSL records and local
+verification ledger default to `qsls/` and `qsl-state/` there, and a client's records default to `client/`.
 
 ## License
 

@@ -12,6 +12,11 @@ are, how to read them with ordinary tools, how to take a consistent backup of a
 running node, how to restore or move a store, and what to expect from the space
 bounds and throughput.
 
+The M6 QSL record store, local verification ledger, startup reconciliation,
+publication, client catch-up cursors and direct key lookup are covered by the
+companion guide `docs/qsl-operations.md`.  They are separate from the submission
+store and are not included in `export` or `import`.
+
 No command in this document needs a debugger or a second copy of the node
 software.  The store is plain files; the tools only make the multi-file
 operations atomic and verified.
@@ -321,8 +326,10 @@ Notes and failure handling:
   single-command `export PATH` is the supported path and holds the locks for
   you.
 - Do not run a deep `verify` against the same root while an export is copying.
-- A backup is not a backup of the node's configuration, identity key or client
-  callsign keys; archive those separately with the appropriate permissions.
+- A backup is not a backup of the node's configuration, identity key, client
+  callsign keys, QSL record store (`node.qslsDir`), QSL verification ledger
+  (`node.qslStateDir`) or peer cache; archive those separately with the
+  appropriate permissions.  See `docs/qsl-operations.md` section 9.
 
 ## 6. Restore runbook
 

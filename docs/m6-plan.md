@@ -855,7 +855,7 @@ task or decision ids in parentheses.  Tasks are grouped into sprint-sized phases
 
 ### Phase 5: Documentation, configuration, integration and verification
 
-- **T61 (#101, T56-T60, S):** Protocol and operator documentation: `qsl_v1` schema, raw signature
+- **T61 (#101, T56-T60, S, completed):** Protocol and operator documentation: `qsl_v1` schema, raw signature
   bytes, advisory encoding and revision arrays, client envelope, `updatedAt` data field and
   `after`/data-time cursor, signature tuples, revision conflict, key query and validation
   limitation.
