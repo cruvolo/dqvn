@@ -5,8 +5,8 @@
 // Unit tests for QslRecordStore and the QSL record model (IP5 / T52,
 // docs/client-persistence.md section 5 and 9.2 Q1-Q6): canonical QSL id and
 // path, upsert/merge, raw qsl byte preservation, privacy invariants, matching
-// helper ambiguity, corruption and permissions, pending signatures,
-// advisories, and the callsign index.
+// helper ambiguity, corruption and permissions, signature and advisory
+// merging, and the callsign index.
 
 #include <algorithm>
 #include <cstddef>
@@ -127,7 +127,7 @@ class QslRecordStoreSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testPrivacyInvariant);
     CPPUNIT_TEST(testMatchingHelper);
     CPPUNIT_TEST(testCorruptionAndPermissions);
-    CPPUNIT_TEST(testPendingSignaturesAndAdvisories);
+    CPPUNIT_TEST(testSignatureAndAdvisoryMerging);
     CPPUNIT_TEST(testRevisionsAndIndex);
     CPPUNIT_TEST(testMonotonicUpdatedAtClock);
     CPPUNIT_TEST_SUITE_END();
@@ -142,7 +142,7 @@ public:
     void testPrivacyInvariant();
     void testMatchingHelper();
     void testCorruptionAndPermissions();
-    void testPendingSignaturesAndAdvisories();
+    void testSignatureAndAdvisoryMerging();
     void testRevisionsAndIndex();
     void testMonotonicUpdatedAtClock();
 
@@ -467,7 +467,7 @@ QslRecordStoreSuite::testCorruptionAndPermissions()
 }
 
 void
-QslRecordStoreSuite::testPendingSignaturesAndAdvisories()
+QslRecordStoreSuite::testSignatureAndAdvisoryMerging()
 {
     const fs::path root = scratch_dir() / "qsls";
     dqvn::QslRecordStore store(root.string());
@@ -475,26 +475,17 @@ QslRecordStoreSuite::testPendingSignaturesAndAdvisories()
     const std::string id = dqvn::qsl_record_id(payload.qsl).hex;
     store.upsert_notice(payload, make_notice("M_adv", "N_examplenode1", 100, 101));
 
-    dqvn::QslSignedByEntry pending;
-    pending.nodeId = "N_examplenode2";
-    pending.signature = "c2lnbmF0dXJlMg";
-    pending.nodePublicKeyFingerprint = dqvn_test::qsl_fixture_fingerprint2();
+    dqvn::QslSignedByEntry second;
+    second.nodeId = "N_examplenode2";
+    second.signature = "c2lnbmF0dXJlMg";
+    second.nodePublicKeyFingerprint = dqvn_test::qsl_fixture_fingerprint2();
 
-    dqvn::QslRecord record = store.add_signature(
-        id, pending, dqvn::QslRecordStore::SignatureState::pending, 200);
-    CPPUNIT_ASSERT_EQUAL(std::size_t(1), record.signedBy.size());
-    CPPUNIT_ASSERT_EQUAL(std::size_t(1), record.pendingSignedBy.size());
-    CPPUNIT_ASSERT_EQUAL(int64_t(101), record.updatedAt);
-
-    record = store.resolve_pending_signature(id, pending, true, 200);
+    dqvn::QslRecord record = store.add_signature(id, second, 200);
     CPPUNIT_ASSERT_EQUAL(std::size_t(2), record.signedBy.size());
-    CPPUNIT_ASSERT(record.pendingSignedBy.empty());
     CPPUNIT_ASSERT_EQUAL(int64_t(200), record.updatedAt);
-    CPPUNIT_ASSERT_THROW(store.resolve_pending_signature(id, pending, true, 201),
-                         std::runtime_error);
 
     // Advisories merge by canonical identity and remain separate when they
-    // differ; pending advisory signatures stay apart until resolved.
+    // differ.
     dqvn::QslPayload with_advisory;
     with_advisory.from_json(dqvn_test::qsl_fixture_advisory_payload());
     record = store.upsert_notice(
@@ -504,26 +495,19 @@ QslRecordStoreSuite::testPendingSignaturesAndAdvisories()
     CPPUNIT_ASSERT_EQUAL(int64_t(301), record.updatedAt);
 
     const dqvn::QslAdvisory advisory = record.advisories[0].advisory;
-    dqvn::QslSignedByEntry advisory_pending;
-    advisory_pending.nodeId = dqvn_test::qsl_fixture_signer_id1();
-    advisory_pending.signature = "c2lnbmF0dXJlMQ";
-    advisory_pending.nodePublicKeyFingerprint = dqvn_test::qsl_fixture_fingerprint1();
-    record = store.add_advisory_signature(
-        id, advisory, advisory_pending,
-        dqvn::QslRecordStore::SignatureState::pending, 400);
-    CPPUNIT_ASSERT_EQUAL(std::size_t(1), record.advisories[0].pendingSignedBy.size());
-    record = store.resolve_pending_advisory_signature(
-        id, advisory, advisory_pending, true, 400);
+    dqvn::QslSignedByEntry advisory_signer;
+    advisory_signer.nodeId = dqvn_test::qsl_fixture_signer_id1();
+    advisory_signer.signature = "c2lnbmF0dXJlMQ";
+    advisory_signer.nodePublicKeyFingerprint = dqvn_test::qsl_fixture_fingerprint1();
+    record = store.add_advisory_signature(id, advisory, advisory_signer, 400);
     CPPUNIT_ASSERT_EQUAL(std::size_t(2), record.advisories[0].signedBy.size());
-    CPPUNIT_ASSERT(record.advisories[0].pendingSignedBy.empty());
     CPPUNIT_ASSERT_EQUAL(int64_t(400), record.updatedAt);
 
     dqvn::QslAdvisory other;
     other.reason = "another_reason";
     other.resubmit = {"W2DEF"};
     other.revision = {0};
-    record = store.add_advisory_signature(
-        id, other, pending, dqvn::QslRecordStore::SignatureState::verified, 500);
+    record = store.add_advisory_signature(id, other, second, 500);
     CPPUNIT_ASSERT_EQUAL(std::size_t(2), record.advisories.size());
     CPPUNIT_ASSERT_EQUAL(std::size_t(2), record.advisories[0].signedBy.size());
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), record.advisories[1].signedBy.size());
@@ -620,37 +604,21 @@ QslRecordStoreSuite::testMonotonicUpdatedAtClock()
             make_notice("M_clock3", dqvn_test::qsl_fixture_signer_id1(), 60, 150));
         CPPUNIT_ASSERT_EQUAL(int64_t(200), record.updatedAt);
 
-        // A pending signature does not advance the clock or updatedAt.
-        dqvn::QslSignedByEntry pending;
-        pending.nodeId = "N_examplenode3";
-        pending.signature = "c2lnbmF0dXJlMw";
-        pending.nodePublicKeyFingerprint = dqvn_test::qsl_fixture_fingerprint1();
-        record = store.add_signature(
-            rev_id, pending, dqvn::QslRecordStore::SignatureState::pending, 500);
-        CPPUNIT_ASSERT_EQUAL(int64_t(200), record.updatedAt);
-
-        // Resolving it to verified at a lower requested time advances only to
-        // the store-wide clock.
-        record = store.resolve_pending_signature(rev_id, pending, true, 250);
-        CPPUNIT_ASSERT_EQUAL(int64_t(250), record.updatedAt);
-
-        // Verified signature and advisory merges with lower requested times are
+        // Signature and advisory merges with lower requested times are
         // clamped to the store-wide clock.
         dqvn::QslSignedByEntry extra;
         extra.nodeId = "N_examplenode4";
         extra.signature = "c2lnbmF0dXJlNA";
         extra.nodePublicKeyFingerprint = dqvn_test::qsl_fixture_fingerprint1();
-        record = store.add_signature(
-            same_id, extra, dqvn::QslRecordStore::SignatureState::verified, 10);
-        CPPUNIT_ASSERT_EQUAL(int64_t(250), record.updatedAt);
+        record = store.add_signature(same_id, extra, 10);
+        CPPUNIT_ASSERT_EQUAL(int64_t(200), record.updatedAt);
 
         dqvn::QslAdvisory advisory;
         advisory.reason = "revision_conflict";
         advisory.resubmit = {"K1ABC"};
         advisory.revision = {0};
-        record = store.add_advisory_signature(
-            same_id, advisory, extra, dqvn::QslRecordStore::SignatureState::verified, 10);
-        CPPUNIT_ASSERT_EQUAL(int64_t(250), record.updatedAt);
+        record = store.add_advisory_signature(same_id, advisory, extra, 10);
+        CPPUNIT_ASSERT_EQUAL(int64_t(200), record.updatedAt);
 
         // A generic update that changes content and sets a lower time is
         // clamped; the record keeps the store-wide clock value.
@@ -662,7 +630,7 @@ QslRecordStoreSuite::testMonotonicUpdatedAtClock()
             value.signedBy.push_back(updated);
             value.updatedAt = 5;
         });
-        CPPUNIT_ASSERT_EQUAL(int64_t(250), record.updatedAt);
+        CPPUNIT_ASSERT_EQUAL(int64_t(200), record.updatedAt);
 
         // A newly created record is clamped too.
         dqvn::QslPayload satellite;
@@ -674,7 +642,7 @@ QslRecordStoreSuite::testMonotonicUpdatedAtClock()
         store.create(created);
         const std::optional<dqvn::QslRecord> stored_sat = store.load(sat_id);
         CPPUNIT_ASSERT(stored_sat.has_value());
-        CPPUNIT_ASSERT_EQUAL(int64_t(250), stored_sat->updatedAt);
+        CPPUNIT_ASSERT_EQUAL(int64_t(200), stored_sat->updatedAt);
 
         // Advance the clock to 400 with another record.
         dqvn::QslPayload cross_band;
@@ -692,7 +660,7 @@ QslRecordStoreSuite::testMonotonicUpdatedAtClock()
         record = store.update(sat_id, [](dqvn::QslRecord& value) {
             value.signedBy[0].published = true;
         });
-        CPPUNIT_ASSERT_EQUAL(int64_t(250), record.updatedAt);
+        CPPUNIT_ASSERT_EQUAL(int64_t(200), record.updatedAt);
     }
 
     // The clock survives a store restart.

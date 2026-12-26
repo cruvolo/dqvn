@@ -79,7 +79,6 @@ A record contains:
       "published": true              // node only: notice was handed off
     }
   ],
-  "pendingSignedBy": [ ... ],        // legacy/readable only; receiver no longer populates
   "advisories": [
     {
       "advisory": {
@@ -87,8 +86,7 @@ A record contains:
         "resubmit": [ "K1ABC" ],
         "revision": [ 0 ]
       },
-      "signedBy": [ ... ],           // verified advisory signatures
-      "pendingSignedBy": [ ... ]     // legacy/readable only
+      "signedBy": [ ... ]            // verified advisory signatures
     }
   ],
   "notices": [
@@ -129,9 +127,9 @@ Notes for inspection:
   separate, and are retained forever.  Each advisory's parallel `revision`
   array matches the `qsl.call1`/`qsl.call2` revisions; a higher revision creates
   a new QSL record and client links mark the older one superseded per QSO.
-- `pendingSignedBy` exists only for reading older records.  In M6 missing keys
-  are handled by the in-memory pending message queue and key queries, not by
-  persisting pending signatures.
+- Unverified signatures are never stored in a record.  Missing keys are handled
+  by the in-memory pending message queue and key queries (section 7): the valid
+  subset already in a frame is stored and the remaining signers are skipped.
 - The record contains no callsign signing key fingerprint, no `matchHash`, no
   QSO record ID, no local QSO timestamp and no submission reference.  Do not add
   any; the separation is a privacy invariant.

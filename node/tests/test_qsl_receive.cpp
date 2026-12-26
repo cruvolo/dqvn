@@ -585,7 +585,6 @@ QslReceiverSuite::testUnknownNodeKeyQueuedPending()
     const dqvn::QslRecordId id = dqvn::qsl_record_id(body);
     CPPUNIT_ASSERT(!store.exists(id.hex));
     CPPUNIT_ASSERT_EQUAL(uint64_t(1), qsl_receiver.stats().invalid);
-    CPPUNIT_ASSERT_EQUAL(uint64_t(0), qsl_receiver.stats().signatures_pending);
     CPPUNIT_ASSERT_EQUAL(uint64_t(0), qsl_receiver.stats().notices_stored);
 
     dqvn::Message repeated(
@@ -624,10 +623,8 @@ QslReceiverSuite::testAdvisoryUnknownKeySkippedPartialStored()
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.signedBy.size());
     CPPUNIT_ASSERT_EQUAL(std::string("N_known1"), stored.signedBy[0].nodeId);
     CPPUNIT_ASSERT(stored.advisories.empty());
-    CPPUNIT_ASSERT(stored.pendingSignedBy.empty());
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.notices.size());
     CPPUNIT_ASSERT_EQUAL(uint64_t(1), qsl_receiver.stats().invalid);
-    CPPUNIT_ASSERT_EQUAL(uint64_t(0), qsl_receiver.stats().advisories_pending);
 
     // Once the key arrives, reprocessing the same queued message adds the
     // advisory signature without duplicating the verified signature or notice.
@@ -677,7 +674,6 @@ QslReceiverSuite::testPartialValidAndInvalidSignaturesStored()
     CPPUNIT_ASSERT_EQUAL(std::size_t(2), stored.signedBy.size());
     CPPUNIT_ASSERT_EQUAL(std::string("N_signer1"), stored.signedBy[0].nodeId);
     CPPUNIT_ASSERT_EQUAL(std::string("N_signer3"), stored.signedBy[1].nodeId);
-    CPPUNIT_ASSERT(stored.pendingSignedBy.empty());
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.notices.size());
     CPPUNIT_ASSERT_EQUAL(uint64_t(2), qsl_receiver.stats().signatures_verified);
     CPPUNIT_ASSERT_EQUAL(uint64_t(1), qsl_receiver.stats().invalid);
@@ -710,7 +706,6 @@ QslReceiverSuite::testPartialMissingKeyThenKeyArrivesAddsToSameRecord()
     const dqvn::QslRecordId id = dqvn::qsl_record_id(body);
     dqvn::QslRecord stored = *store.load(id.hex);
     CPPUNIT_ASSERT_EQUAL(std::size_t(2), stored.signedBy.size());
-    CPPUNIT_ASSERT(stored.pendingSignedBy.empty());
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.notices.size());
     CPPUNIT_ASSERT_EQUAL(uint64_t(2), qsl_receiver.stats().signatures_verified);
     CPPUNIT_ASSERT_EQUAL(uint64_t(1), qsl_receiver.stats().invalid);
@@ -722,7 +717,6 @@ QslReceiverSuite::testPartialMissingKeyThenKeyArrivesAddsToSameRecord()
     CPPUNIT_ASSERT_EQUAL(std::size_t(3), stored.signedBy.size());
     CPPUNIT_ASSERT_EQUAL(std::string("N_unknown3"),
                          stored.signedBy[2].nodeId);
-    CPPUNIT_ASSERT(stored.pendingSignedBy.empty());
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.notices.size());
     CPPUNIT_ASSERT_EQUAL(uint64_t(3), qsl_receiver.stats().signatures_verified);
     CPPUNIT_ASSERT_EQUAL(uint64_t(1), qsl_receiver.stats().invalid);
@@ -1009,7 +1003,7 @@ NodeQslReceiveSuite::testInvalidDroppedAndUnknownKeyPending()
     CPPUNIT_ASSERT(!store.exists(dqvn::qsl_record_id(body).hex));
 
     // Unknown node key: the message is queued pending a key query, never
-    // stored with an unverified pending signature.
+    // stored with an unverified signature.
     const std::shared_ptr<Ed25519KeyPair> unknown_key =
         std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
     send_qsl_message(sender, "N_peersender1", sender_key,
@@ -1113,7 +1107,6 @@ NodeQslReceiveSuite::testPartialStoredImmediatelyThenKeyAddsSignature()
     const dqvn::QslRecordId id = dqvn::qsl_record_id(body);
     dqvn::QslRecord stored = *wait_for_stored_qsl(store, id.hex);
     CPPUNIT_ASSERT_EQUAL(std::size_t(2), stored.signedBy.size());
-    CPPUNIT_ASSERT(stored.pendingSignedBy.empty());
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.notices.size());
 
     const std::optional<KeyReqFrame> req = wait_for_key_req(sender, 5000);
@@ -1128,7 +1121,6 @@ NodeQslReceiveSuite::testPartialStoredImmediatelyThenKeyAddsSignature()
     CPPUNIT_ASSERT_MESSAGE(proc.out() + proc.err(), updated.has_value());
     CPPUNIT_ASSERT_EQUAL(std::size_t(3), updated->signedBy.size());
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), updated->notices.size());
-    CPPUNIT_ASSERT(updated->pendingSignedBy.empty());
     bool saw_unknown = false;
     for (const dqvn::QslSignedByEntry& entry : updated->signedBy) {
         if (entry.nodeId == "N_unknown1")
@@ -1204,7 +1196,6 @@ NodeQslReceiveSuite::testInvalidSkippedValidStoredAndKeyEvicted()
     CPPUNIT_ASSERT_MESSAGE(proc.out() + proc.err(), stored.has_value());
     CPPUNIT_ASSERT_EQUAL(std::size_t(3), stored->signedBy.size());
     CPPUNIT_ASSERT_EQUAL(std::size_t(2), stored->notices.size());
-    CPPUNIT_ASSERT(stored->pendingSignedBy.empty());
 
     // Because the bad key was evicted, another qsl_v1 naming it requests the
     // key again.
@@ -1255,7 +1246,6 @@ NodeQslReceiveSuite::testQueuedPartialTimeoutKeepsValidSubset()
     CPPUNIT_ASSERT_MESSAGE(proc.out() + proc.err(), partial.has_value());
     CPPUNIT_ASSERT_EQUAL(std::size_t(2), partial->signedBy.size());
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), partial->notices.size());
-    CPPUNIT_ASSERT(partial->pendingSignedBy.empty());
 
     const std::optional<KeyReqFrame> req = wait_for_key_req(sender, 5000);
     CPPUNIT_ASSERT_MESSAGE(proc.out() + proc.err(), req.has_value());
@@ -1266,6 +1256,5 @@ NodeQslReceiveSuite::testQueuedPartialTimeoutKeepsValidSubset()
     const dqvn::QslRecord after = *store.load(id.hex);
     CPPUNIT_ASSERT_EQUAL(std::size_t(2), after.signedBy.size());
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), after.notices.size());
-    CPPUNIT_ASSERT(after.pendingSignedBy.empty());
     proc.stop();
 }

@@ -183,7 +183,7 @@ validate_signer_list(const std::vector<QslSignedByEntry>& entries,
 }
 
 // Validate one advisory record: canonical advisory shape, resubmit callsigns
-// and revisions matching the qsl calls, and verified/pending signature lists.
+// and revisions matching the qsl calls, and the verified signature list.
 void
 validate_advisory_record(const QslAdvisoryRecord& entry,
                          const QslBody& qsl,
@@ -216,13 +216,6 @@ validate_advisory_record(const QslAdvisoryRecord& entry,
     }
 
     validate_signer_list(entry.signedBy, ctx, field + ".signedBy");
-    validate_signer_list(entry.pendingSignedBy, ctx, field + ".pendingSignedBy");
-    for (const QslSignedByEntry& pending : entry.pendingSignedBy) {
-        if (contains_signer(entry.signedBy, pending)) {
-            fail(ctx, field + ".pendingSignedBy",
-                 "contains a signature that is also verified");
-        }
-    }
 }
 
 // The record-level invariants shared by validate() and from_json(): version,
@@ -269,11 +262,6 @@ validate_record_fields(const QslRecord& record, const std::string& ctx)
         fail(ctx, "rawQsl", "does not match the parsed qsl content");
 
     validate_signer_list(record.signedBy, ctx, "signedBy");
-    validate_signer_list(record.pendingSignedBy, ctx, "pendingSignedBy");
-    for (const QslSignedByEntry& pending : record.pendingSignedBy) {
-        if (contains_signer(record.signedBy, pending))
-            fail(ctx, "pendingSignedBy", "contains a signature that is also verified");
-    }
 
     std::set<std::string> advisory_identities;
     for (std::size_t i = 0; i < record.advisories.size(); ++i) {
@@ -345,7 +333,6 @@ load_record_at(const std::string& path, const std::string& expected_id)
     Log::debug() << "QslRecordStore: loaded " << record.qslRecordId << " from " << path
                  << " (" << record.rawQsl.size() << " raw qsl bytes, "
                  << record.signedBy.size() << " verified signatures, "
-                 << record.pendingSignedBy.size() << " pending signatures, "
                  << record.advisories.size() << " advisories, "
                  << record.notices.size() << " notices)";
     return record;
@@ -451,8 +438,6 @@ record_content_changed(const QslRecord& before, const QslRecord& after)
         return true;
     if (!same_signer_sequence(before.signedBy, after.signedBy))
         return true;
-    if (!same_signer_sequence(before.pendingSignedBy, after.pendingSignedBy))
-        return true;
     if (before.advisories.size() != after.advisories.size())
         return true;
     for (std::size_t i = 0; i < before.advisories.size(); ++i) {
@@ -468,9 +453,6 @@ record_content_changed(const QslRecord& before, const QslRecord& after)
             return true;
         if (!same_signer_sequence(before.advisories[i].signedBy,
                                   after.advisories[i].signedBy))
-            return true;
-        if (!same_signer_sequence(before.advisories[i].pendingSignedBy,
-                                  after.advisories[i].pendingSignedBy))
             return true;
     }
     return false;
@@ -507,18 +489,12 @@ serialize_record_text(const QslRecord& record)
     for (const QslSignedByEntry& entry : record.signedBy)
         signed_by.push_back(entry.to_json());
 
-    nlohmann::json pending_signed_by = nlohmann::json::array();
-    for (const QslSignedByEntry& entry : record.pendingSignedBy)
-        pending_signed_by.push_back(entry.to_json());
-
     std::string out = "{";
     bool first = true;
     if (!record.advisories.empty())
         append_member(out, first, "advisories", advisories.dump());
     append_member(out, first, "firstSeenAt", nlohmann::json(record.firstSeenAt).dump());
     append_member(out, first, "notices", notices.dump());
-    if (!record.pendingSignedBy.empty())
-        append_member(out, first, "pendingSignedBy", pending_signed_by.dump());
     append_member(out, first, "qsl", record.rawQsl);
     append_member(out, first, "qslRecordId", nlohmann::json(record.qslRecordId).dump());
     append_member(out, first, "recordVersion", nlohmann::json(record.recordVersion).dump());
@@ -552,8 +528,7 @@ find_advisory_index(const QslRecord& record, const QslAdvisory& advisory)
     return record.advisories.size();
 }
 
-// Merge a verified QSL signature, removing a matching pending entry and
-// reporting whether the verified set changed.
+// Merge a verified QSL signature and report whether the verified set changed.
 void
 merge_verified_signer(QslRecord& record,
                       const QslSignedByEntry& entry,
@@ -561,18 +536,12 @@ merge_verified_signer(QslRecord& record,
 {
     if (contains_signer(record.signedBy, entry))
         return;
-    for (auto it = record.pendingSignedBy.begin(); it != record.pendingSignedBy.end();) {
-        if (same_signer(*it, entry))
-            it = record.pendingSignedBy.erase(it);
-        else
-            ++it;
-    }
     record.signedBy.push_back(entry);
     added = true;
 }
 
-// Merge a verified advisory signature, removing a matching pending entry and
-// reporting whether the verified set changed.
+// Merge a verified advisory signature and report whether the verified set
+// changed.
 void
 merge_verified_advisory_signer(QslAdvisoryRecord& advisory_record,
                                const QslSignedByEntry& entry,
@@ -580,13 +549,6 @@ merge_verified_advisory_signer(QslAdvisoryRecord& advisory_record,
 {
     if (contains_signer(advisory_record.signedBy, entry))
         return;
-    for (auto it = advisory_record.pendingSignedBy.begin();
-         it != advisory_record.pendingSignedBy.end();) {
-        if (same_signer(*it, entry))
-            it = advisory_record.pendingSignedBy.erase(it);
-        else
-            ++it;
-    }
     advisory_record.signedBy.push_back(entry);
     added = true;
 }
@@ -674,12 +636,6 @@ QslAdvisoryRecord::to_json() const
     for (const QslSignedByEntry& entry : signedBy)
         verified.push_back(entry.to_json());
     j["signedBy"] = verified;
-    if (!pendingSignedBy.empty()) {
-        nlohmann::json pending = nlohmann::json::array();
-        for (const QslSignedByEntry& entry : pendingSignedBy)
-            pending.push_back(entry.to_json());
-        j["pendingSignedBy"] = pending;
-    }
     return j;
 }
 
@@ -706,18 +662,6 @@ QslAdvisoryRecord::from_json(const nlohmann::json& j, const std::string& path)
         record.signedBy.push_back(
             QslSignedByEntry::from_json(elem, child_context(ctx, field)));
     }
-    const auto pending_it = j.find("pendingSignedBy");
-    if (pending_it != j.end()) {
-        if (!pending_it->is_array())
-            fail(ctx, "pendingSignedBy", "must be an array");
-        for (std::size_t i = 0; i < pending_it->size(); ++i) {
-            const std::string field = indexed_field("pendingSignedBy", i);
-            const nlohmann::json& elem =
-                client_record::require_object_value((*pending_it)[i], field.c_str(), ctx);
-            record.pendingSignedBy.push_back(
-                QslSignedByEntry::from_json(elem, child_context(ctx, field)));
-        }
-    }
     return record;
 }
 
@@ -739,12 +683,6 @@ QslRecord::to_json() const
     for (const QslSignedByEntry& entry : signedBy)
         verified.push_back(entry.to_json());
     j["signedBy"] = verified;
-    if (!pendingSignedBy.empty()) {
-        nlohmann::json pending = nlohmann::json::array();
-        for (const QslSignedByEntry& entry : pendingSignedBy)
-            pending.push_back(entry.to_json());
-        j["pendingSignedBy"] = pending;
-    }
     if (!advisories.empty()) {
         nlohmann::json advisory_array = nlohmann::json::array();
         for (const QslAdvisoryRecord& entry : advisories)
@@ -792,18 +730,6 @@ QslRecord::from_json(const nlohmann::json& j, const std::string& path)
             client_record::require_object_value(verified[i], field.c_str(), ctx);
         record.signedBy.push_back(
             QslSignedByEntry::from_json(elem, child_context(ctx, field)));
-    }
-    const auto pending_it = j.find("pendingSignedBy");
-    if (pending_it != j.end()) {
-        if (!pending_it->is_array())
-            fail(ctx, "pendingSignedBy", "must be an array");
-        for (std::size_t i = 0; i < pending_it->size(); ++i) {
-            const std::string field = indexed_field("pendingSignedBy", i);
-            const nlohmann::json& elem =
-                client_record::require_object_value((*pending_it)[i], field.c_str(), ctx);
-            record.pendingSignedBy.push_back(
-                QslSignedByEntry::from_json(elem, child_context(ctx, field)));
-        }
     }
 
     const auto advisories_it = j.find("advisories");
@@ -1036,7 +962,6 @@ QslRecordStore::update(const std::string& qslRecordId, const Mutation& mutation)
     update_index_record(record);
     Log::debug() << "QslRecordStore: updated " << qslRecordId << " at " << path
                  << " (" << record.signedBy.size() << " verified signatures, "
-                 << record.pendingSignedBy.size() << " pending signatures, "
                  << record.advisories.size() << " advisories)";
     return record;
 }
@@ -1207,7 +1132,6 @@ QslRecordStore::upsert_notice(const QslPayload& payload, const QslNotice& notice
                  << " advisory=" << (added_advisory ? "added" : "unchanged")
                  << " notice=" << (notice_present ? "duplicate" : "appended")
                  << " verified=" << record.signedBy.size()
-                 << " pending=" << record.pendingSignedBy.size()
                  << " advisories=" << record.advisories.size()
                  << " updatedAt=" << record.updatedAt;
     return record;
@@ -1216,30 +1140,19 @@ QslRecordStore::upsert_notice(const QslPayload& payload, const QslNotice& notice
 QslRecord
 QslRecordStore::add_signature(const std::string& qslRecordId,
                               const QslSignedByEntry& entry,
-                              SignatureState state,
                               int64_t updatedAt)
 {
     const std::string path = path_for(qslRecordId);
     client_record::RecordStoreLock lock(dir_);
     QslRecord record = load_record_at(path, qslRecordId);
     bool added = false;
-    if (state == SignatureState::verified) {
-        merge_verified_signer(record, entry, added);
-        if (added)
-            record.updatedAt = assign_store_updated_at_locked(
-                dir_, std::max(updatedAt, record.updatedAt));
-    } else {
-        if (!contains_signer(record.signedBy, entry)
-            && !contains_signer(record.pendingSignedBy, entry)) {
-            record.pendingSignedBy.push_back(entry);
-            added = true;
-        }
-    }
+    merge_verified_signer(record, entry, added);
+    if (added)
+        record.updatedAt = assign_store_updated_at_locked(
+            dir_, std::max(updatedAt, record.updatedAt));
     Log::debug() << "QslRecordStore: signature " << entry.nodeId << " on " << qslRecordId
                  << ": " << (added ? "added" : "duplicate")
-                 << " (" << (state == SignatureState::verified ? "verified" : "pending")
-                 << "), verified=" << record.signedBy.size()
-                 << " pending=" << record.pendingSignedBy.size();
+                 << ", verified=" << record.signedBy.size();
     std::string text;
     try {
         text = serialize_record_text(record);
@@ -1255,7 +1168,6 @@ QslRecord
 QslRecordStore::add_advisory_signature(const std::string& qslRecordId,
                                        const QslAdvisory& advisory,
                                        const QslSignedByEntry& entry,
-                                       SignatureState state,
                                        int64_t updatedAt)
 {
     const std::string path = path_for(qslRecordId);
@@ -1270,116 +1182,14 @@ QslRecordStore::add_advisory_signature(const std::string& qslRecordId,
     }
     QslAdvisoryRecord& advisory_record = record.advisories[index];
     bool added = false;
-    if (state == SignatureState::verified) {
-        merge_verified_advisory_signer(advisory_record, entry, added);
-        if (added)
-            record.updatedAt = assign_store_updated_at_locked(
-                dir_, std::max(updatedAt, record.updatedAt));
-    } else {
-        if (!contains_signer(advisory_record.signedBy, entry)
-            && !contains_signer(advisory_record.pendingSignedBy, entry)) {
-            advisory_record.pendingSignedBy.push_back(entry);
-            added = true;
-        }
-    }
+    merge_verified_advisory_signer(advisory_record, entry, added);
+    if (added)
+        record.updatedAt = assign_store_updated_at_locked(
+            dir_, std::max(updatedAt, record.updatedAt));
     Log::debug() << "QslRecordStore: advisory signature " << entry.nodeId << " on "
                  << qslRecordId << " reason " << advisory.reason << ": "
                  << (added ? "added" : "duplicate")
-                 << " (" << (state == SignatureState::verified ? "verified" : "pending")
-                 << "), advisories=" << record.advisories.size();
-    std::string text;
-    try {
-        text = serialize_record_text(record);
-    } catch (const std::exception& e) {
-        throw std::runtime_error(path + ": " + e.what());
-    }
-    client_record::write_record_file(dir_, qslRecordId, text);
-    update_index_record(record);
-    return record;
-}
-
-QslRecord
-QslRecordStore::resolve_pending_signature(const std::string& qslRecordId,
-                                          const QslSignedByEntry& entry,
-                                          bool verified,
-                                          int64_t updatedAt)
-{
-    const std::string path = path_for(qslRecordId);
-    client_record::RecordStoreLock lock(dir_);
-    QslRecord record = load_record_at(path, qslRecordId);
-    bool found = false;
-    for (auto it = record.pendingSignedBy.begin(); it != record.pendingSignedBy.end();) {
-        if (same_signer(*it, entry)) {
-            it = record.pendingSignedBy.erase(it);
-            found = true;
-        } else {
-            ++it;
-        }
-    }
-    if (!found)
-        throw std::runtime_error(path + ": pending signature not found");
-    if (verified) {
-        bool added = false;
-        merge_verified_signer(record, entry, added);
-        if (added)
-            record.updatedAt = assign_store_updated_at_locked(
-                dir_, std::max(updatedAt, record.updatedAt));
-    }
-    Log::debug() << "QslRecordStore: resolved pending signature " << entry.nodeId
-                 << " on " << qslRecordId << ": "
-                 << (verified ? "verified" : "dropped")
-                 << ", verified=" << record.signedBy.size()
-                 << " pending=" << record.pendingSignedBy.size();
-    std::string text;
-    try {
-        text = serialize_record_text(record);
-    } catch (const std::exception& e) {
-        throw std::runtime_error(path + ": " + e.what());
-    }
-    client_record::write_record_file(dir_, qslRecordId, text);
-    update_index_record(record);
-    return record;
-}
-
-QslRecord
-QslRecordStore::resolve_pending_advisory_signature(
-    const std::string& qslRecordId,
-    const QslAdvisory& advisory,
-    const QslSignedByEntry& entry,
-    bool verified,
-    int64_t updatedAt)
-{
-    const std::string path = path_for(qslRecordId);
-    client_record::RecordStoreLock lock(dir_);
-    QslRecord record = load_record_at(path, qslRecordId);
-    const std::size_t index = find_advisory_index(record, advisory);
-    if (index == record.advisories.size())
-        throw std::runtime_error(path + ": advisory not found");
-    QslAdvisoryRecord& advisory_record = record.advisories[index];
-    bool found = false;
-    for (auto it = advisory_record.pendingSignedBy.begin();
-         it != advisory_record.pendingSignedBy.end();) {
-        if (same_signer(*it, entry)) {
-            it = advisory_record.pendingSignedBy.erase(it);
-            found = true;
-        } else {
-            ++it;
-        }
-    }
-    if (!found)
-        throw std::runtime_error(path + ": pending advisory signature not found");
-    if (verified) {
-        bool added = false;
-        merge_verified_advisory_signer(advisory_record, entry, added);
-        if (added)
-            record.updatedAt = assign_store_updated_at_locked(
-                dir_, std::max(updatedAt, record.updatedAt));
-    }
-    Log::debug() << "QslRecordStore: resolved pending advisory signature "
-                 << entry.nodeId << " on " << qslRecordId << " reason " << advisory.reason
-                 << ": " << (verified ? "verified" : "dropped")
-                 << ", verified=" << advisory_record.signedBy.size()
-                 << " pending=" << advisory_record.pendingSignedBy.size();
+                 << ", advisories=" << record.advisories.size();
     std::string text;
     try {
         text = serialize_record_text(record);

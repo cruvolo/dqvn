@@ -10,7 +10,7 @@
 // are handled independently: a missing node key or invalid signature skips
 // only that signer, leaving other valid signatures in the same frame to be
 // stored.  The component queues the original message for the missing keys
-// before/alongside this receiver; pending signatures are never persisted in
+// before/alongside this receiver; unverified signatures are never persisted in
 // QslRecordStore.  A client also requires at least one verified top-level QSL
 // signature before accepting a frame into its record store.
 //
@@ -46,7 +46,7 @@ namespace dqvn
         // Resolve a node identity's public key.  Returns nullptr when the key
         // is not known; that signer's signature is skipped (counted invalid and
         // logged) without rejecting the other signatures in the frame, and is
-        // not stored as pending.
+        // not stored.
         using NodeKeyResolver = std::function<std::shared_ptr<const crypto::KeyPair>(
             const std::string& node_id)>;
 
@@ -56,8 +56,6 @@ namespace dqvn
             uint64_t notices_stored = 0;
             uint64_t signatures_verified = 0;
             uint64_t advisories_verified = 0;
-            uint64_t signatures_pending = 0;
-            uint64_t advisories_pending = 0;
             uint64_t duplicates = 0;
             uint64_t invalid = 0;
             uint64_t new_tuple_frames = 0;

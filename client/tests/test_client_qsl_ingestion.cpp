@@ -656,7 +656,6 @@ ClientQslIngestionSuite::testValidQslStoredWithRawBytes()
     CPPUNIT_ASSERT_EQUAL(raw, record.rawQsl);
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), record.signedBy.size());
     CPPUNIT_ASSERT_EQUAL(node_id, record.signedBy[0].nodeId);
-    CPPUNIT_ASSERT(record.pendingSignedBy.empty());
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), record.notices.size());
     CPPUNIT_ASSERT_EQUAL(capture.qsl_msg_id, record.notices[0].msgId);
     CPPUNIT_ASSERT_EQUAL(node_id, record.notices[0].sourceNodeId);
@@ -730,7 +729,6 @@ ClientQslIngestionSuite::testPartialMissingKeyAddsSignature()
     CPPUNIT_ASSERT_EQUAL(std::size_t(2), record.signedBy.size());
     CPPUNIT_ASSERT_EQUAL(node_id, record.signedBy[0].nodeId);
     CPPUNIT_ASSERT_EQUAL(std::string("N_signerb1"), record.signedBy[1].nodeId);
-    CPPUNIT_ASSERT(record.pendingSignedBy.empty());
     // Reprocessing the same queued message must not append a second notice.
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), record.notices.size());
     CPPUNIT_ASSERT_EQUAL(capture.qsl_msg_id, record.notices[0].msgId);
@@ -766,7 +764,6 @@ ClientQslIngestionSuite::testPartialValidSubsetRetainedWithoutKey()
     const dqvn::QslRecord record = *store.load(id.hex);
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), record.signedBy.size());
     CPPUNIT_ASSERT_EQUAL(node_id, record.signedBy[0].nodeId);
-    CPPUNIT_ASSERT(record.pendingSignedBy.empty());
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), record.notices.size());
 }
 
@@ -818,9 +815,7 @@ ClientQslIngestionSuite::testAdvisoryMergeAndUnknownReason()
     CPPUNIT_ASSERT_EQUAL(node_id, conflict->signedBy[0].nodeId);
     CPPUNIT_ASSERT_EQUAL(std::string("N_signerb1"),
                          conflict->signedBy[1].nodeId);
-    CPPUNIT_ASSERT(conflict->pendingSignedBy.empty());
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), future->signedBy.size());
-    CPPUNIT_ASSERT(future->pendingSignedBy.empty());
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), record.notices.size());
 }
 

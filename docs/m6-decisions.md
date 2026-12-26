@@ -96,10 +96,9 @@ Nodes must accumulate all QSLs, regardless of shard.
 ## DQ26: What is stored at a node and how does catch-up work?
 
 Node stores each verified QSL, all valid signatures, signed advisories retained forever, last update
-timestamp and publish state.  Pending signatures are never persisted: a frame with multiple signers stores
-the valid subset and skips missing-key or invalid signers individually (T57c, #112); legacy pending fields
-remain readable but are not populated.  Catch-up returns the stored record, including superseded QSLs,
-inclusive at `after`.
+timestamp and publish state.  Unverified signatures are never persisted: a frame with multiple signers
+stores the valid subset and skips missing-key or invalid signers individually (T57c, #112).  Catch-up
+returns the stored record, including superseded QSLs, inclusive at `after`.
 
 Revised 2026-12-25: the node store keeps one persisted monotonic last-assigned `updatedAt` across all
 records, so a clock step backward cannot make a later update older.  `updatedAt` is exposed on client

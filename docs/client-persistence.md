@@ -292,7 +292,6 @@ One file per distinct QSL content:
       "nodePublicKeyFingerprint": "<node public key fingerprint>"
     }
   ],
-  "pendingSignedBy": [ ... ],                  // legacy/readable only; receiver does not populate
   "advisories": [                              // retained forever; merged by advisory identity
     {
       "advisory": {
@@ -300,8 +299,7 @@ One file per distinct QSL content:
         "resubmit": [ "K1ABC" ],
         "revision": [ 0 ]                      // parallel to resubmit; matches qsl.call*.revision
       },
-      "signedBy": [ ... ],                     // verified advisory signatures
-      "pendingSignedBy": [ ... ]               // legacy/readable only
+      "signedBy": [ ... ]                      // verified advisory signatures
     }
   ],
   "notices": [                                 // each qsl_v1 delivery
@@ -450,10 +448,8 @@ QSL store:
   the exact `qsl` serialization (raw text kept if parse/dump is not byte-identical), assign
   `firstSeenAt`/`updatedAt` through the monotonic store clock (advancing on a new record or
   new verified signature/advisory, not on duplicates), and write atomically.
-- `add_signature` / `add_advisory_signature` / `resolve_pending_signature` /
-  `resolve_pending_advisory_signature` -- merge a verified or legacy pending signature and
-  advance `updatedAt` for new verified signatures; pending fields are readable but the
-  receiver no longer populates them.
+- `add_signature` / `add_advisory_signature` -- merge a verified top-level or advisory
+  signature and advance `updatedAt` when it is new.
 - `load(qslRecordId)` / `exists(qslRecordId)` / `list()` / `scan(callback)`.
 - `remove(qslRecordId)` -- maintenance.
 - `match_qsos_in_memory(qsl, candidate QSO identifier fields)` -- pure function filtering
@@ -755,10 +751,8 @@ into `libdqvn.so`) implements section 5:
   them forever, appends notice metadata including the optional payload `updatedAt`, advances
   `updatedAt` through the persisted monotonic `<qslsDir>/qsl-clock` for a new record or new
   verified signature/advisory, preserves the exact `qsl` serialization (raw text kept if the
-  parse/dump round-trip is not byte-identical), and writes atomically.  `add_signature`,
-  `add_advisory_signature` and the pending-signature resolution helpers maintain the same
-  merge rules; legacy pending fields remain readable but the receiver does not populate
-  them.
+  parse/dump round-trip is not byte-identical), and writes atomically.  `add_signature` and
+  `add_advisory_signature` merge verified signatures under the same rules.
 - `load`, `exists`, `scan`, `remove`; malformed input throws with the path.
 - The public API has no parameter or field for a callsign signing key fingerprint,
   `matchHash`, QSO record ID, or `qslRefs`; those types do not exist in this header. The

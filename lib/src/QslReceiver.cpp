@@ -88,15 +88,8 @@ find_advisory_record(const QslRecord& record, const QslAdvisory& advisory)
 
 void
 merge_verified(std::vector<QslSignedByEntry>& verified,
-               std::vector<QslSignedByEntry>& pending,
                const QslSignedByEntry& entry)
 {
-    for (auto it = pending.begin(); it != pending.end();) {
-        if (same_signer_tuple(*it, entry))
-            it = pending.erase(it);
-        else
-            ++it;
-    }
     if (!contains_tuple(verified, entry))
         verified.push_back(entry);
 }
@@ -452,7 +445,7 @@ QslReceiver::Impl::on_qsl_message(const Message& msg,
     }
 
     for (const QslOp& op : qsl_ops) {
-        merge_verified(record.signedBy, record.pendingSignedBy, op.entry);
+        merge_verified(record.signedBy, op.entry);
     }
     for (const AdvisoryOp& op : advisory_ops) {
         std::size_t index = find_advisory_record(record, op.advisory);
@@ -463,9 +456,7 @@ QslReceiver::Impl::on_qsl_message(const Message& msg,
             index = record.advisories.size() - 1;
         }
         QslAdvisoryRecord& advisory_record = record.advisories[index];
-        merge_verified(advisory_record.signedBy,
-                       advisory_record.pendingSignedBy,
-                       op.entry);
+        merge_verified(advisory_record.signedBy, op.entry);
     }
 
     const bool notice_present = existing

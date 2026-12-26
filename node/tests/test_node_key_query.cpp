@@ -372,7 +372,6 @@ NodeKeyQuerySuite::testKeyRespUnblocksQueuedQsl()
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored->signedBy.size());
     CPPUNIT_ASSERT_EQUAL(std::string("N_unknown1"),
                          stored->signedBy[0].nodeId);
-    CPPUNIT_ASSERT(stored->pendingSignedBy.empty());
 
     sender.close();
     proc.stop(2000);

@@ -10,8 +10,8 @@
 //
 // A QslRecord is one verified QSL content identified by the canonical QSL
 // record ID.  It preserves the exact received qsl bytes the node signatures
-// cover, the per-side revisions carried in the qsl object, verified and pending
-// node signatures, separately signed advisories merged by canonical advisory
+// cover, the per-side revisions carried in the qsl object, verified node
+// signatures, separately signed advisories merged by canonical advisory
 // identity and retained forever, and the notice metadata for each delivery.
 // The record file contains no callsign signing key fingerprint, no match hash,
 // no QSO record ID, no QSO timestamp, and no reverse submission reference.
@@ -72,12 +72,11 @@ namespace dqvn
     };
 
     // One advisory attached to a QSL, keyed by the canonical advisory identity
-    // (signatures excluded).  Verified and pending signatures are kept apart.
+    // (signatures excluded).
     struct QslAdvisoryRecord
     {
         QslAdvisory advisory;
         std::vector<QslSignedByEntry> signedBy;
-        std::vector<QslSignedByEntry> pendingSignedBy;
 
         nlohmann::json to_json() const;
         static QslAdvisoryRecord from_json(const nlohmann::json& j,
@@ -94,7 +93,6 @@ namespace dqvn
         QslBody qsl;                    // parsed qsl object, including per-side revisions
         std::string rawQsl;             // exact qsl bytes the signatures cover
         std::vector<QslSignedByEntry> signedBy;         // verified QSL signatures
-        std::vector<QslSignedByEntry> pendingSignedBy;  // unverified QSL signatures
         std::vector<QslAdvisoryRecord> advisories;      // retained forever
         std::vector<QslNotice> notices;
         int64_t firstSeenAt = 0;
@@ -214,45 +212,20 @@ namespace dqvn
         // the store-wide monotonic clock.  Returns the resulting record.
         QslRecord upsert_notice(const QslPayload& payload, const QslNotice& notice);
 
-        // Signature state for merge operations below.
-        enum class SignatureState
-        {
-            verified,
-            pending
-        };
-
-        // Merge one QSL signature into the verified or pending set.  The
-        // record must already exist.  A new verified signature advances
-        // updatedAt to `max(updatedAt, store clock)`; a pending signature does
-        // not change updatedAt.
+        // Merge one verified QSL signature.  The record must already exist.
+        // A new signature advances updatedAt to `max(updatedAt, store clock)`.
         QslRecord add_signature(const std::string& qslRecordId,
                                 const QslSignedByEntry& entry,
-                                SignatureState state,
                                 int64_t updatedAt);
 
-        // Merge one signature into the advisory entry identified by the
-        // canonical advisory bytes, creating the advisory if it is new.  A new
-        // verified advisory signature advances updatedAt through the store-wide
-        // monotonic clock; a pending signature does not change updatedAt.
+        // Merge one verified signature into the advisory entry identified by
+        // the canonical advisory bytes, creating the advisory if it is new.  A
+        // new advisory signature advances updatedAt through the store-wide
+        // monotonic clock.
         QslRecord add_advisory_signature(const std::string& qslRecordId,
                                          const QslAdvisory& advisory,
                                          const QslSignedByEntry& entry,
-                                         SignatureState state,
                                          int64_t updatedAt);
-
-        // Resolve a pending signature after its node key is learned: when
-        // `verified` is true move it to the verified set, otherwise drop it.
-        QslRecord resolve_pending_signature(const std::string& qslRecordId,
-                                            const QslSignedByEntry& entry,
-                                            bool verified,
-                                            int64_t updatedAt);
-
-        // Resolve a pending advisory signature: move to verified or drop it.
-        QslRecord resolve_pending_advisory_signature(const std::string& qslRecordId,
-                                                     const QslAdvisory& advisory,
-                                                     const QslSignedByEntry& entry,
-                                                     bool verified,
-                                                     int64_t updatedAt);
 
         // Secondary callsign index: normalized callsign -> QSL ids and the
         // largest updatedAt for each.  Rebuilt lazily or explicitly from the

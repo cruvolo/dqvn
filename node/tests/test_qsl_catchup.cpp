@@ -437,8 +437,7 @@ QslDeliverySuite::testMixedOldNewOrderAndFreshIssuedAt()
         make_signer(*node_key_, "N_extranode1",
                     store_->load(old_record.qslRecordId)->rawQsl,
                     "c2lnbmF0dXJlMg");
-    store_->add_signature(old_record.qslRecordId, extra,
-                          dqvn::QslRecordStore::SignatureState::verified, 400);
+    store_->add_signature(old_record.qslRecordId, extra, 400);
     delivery_->on_record_changed(old_record.qslRecordId);
     drain_io();
 
@@ -474,8 +473,7 @@ QslDeliverySuite::testMergedPayloadAndLiveDelivery()
         add_record(body, 100);
     const dqvn::QslSignedByEntry second = make_signer(
         *node_key_, "N_secondnode1", base.rawQsl, "c2lnbmF0dXJlMg");
-    store_->add_signature(base.qslRecordId, second,
-                          dqvn::QslRecordStore::SignatureState::verified, 200);
+    store_->add_signature(base.qslRecordId, second, 200);
     dqvn::QslAdvisory advisory;
     advisory.reason = "revision_conflict";
     advisory.resubmit = {"K1ABC"};
@@ -487,8 +485,7 @@ QslDeliverySuite::testMergedPayloadAndLiveDelivery()
         make_signer(*node_key_, "N_advisory1", advisory_text,
                     "c2lnbmF0dXJlMw");
     store_->add_advisory_signature(
-        base.qslRecordId, advisory, advisory_signer,
-        dqvn::QslRecordStore::SignatureState::verified, 300);
+        base.qslRecordId, advisory, advisory_signer, 300);
 
     subscriptions_->patterns[1] = {"K1ABC"};
     subscriptions_->patterns[2] = {"W1AW"};  // not subscribed to this contact
@@ -631,9 +628,7 @@ QslDeliverySuite::testMaxSignaturesSplitsDelivery()
     for (int i = 0; i < 5; ++i) {
         const dqvn::QslSignedByEntry extra = make_signer(
             *node_key_, "N_extra" + std::to_string(i), raw);
-        store_->add_signature(base.qslRecordId, extra,
-                              dqvn::QslRecordStore::SignatureState::verified,
-                              200 + i);
+        store_->add_signature(base.qslRecordId, extra, 200 + i);
     }
     // Add three advisory signatures under the same advisory identity.
     dqvn::QslAdvisory advisory;
@@ -647,8 +642,7 @@ QslDeliverySuite::testMaxSignaturesSplitsDelivery()
         const dqvn::QslSignedByEntry extra = make_signer(
             *node_key_, "N_adv" + std::to_string(i), advisory_text);
         store_->add_advisory_signature(
-            base.qslRecordId, advisory, extra,
-            dqvn::QslRecordStore::SignatureState::verified, 300 + i);
+            base.qslRecordId, advisory, extra, 300 + i);
     }
 
     // Deliver with a bound of 2 signatures per frame: 6 top-level + 3

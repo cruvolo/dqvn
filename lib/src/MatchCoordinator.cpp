@@ -768,8 +768,7 @@ MatchCoordinator::Impl::ensure_qsl_attestations(
         entry.nodePublicKeyFingerprint = node_key_.fingerprint_wire();
         entry.local = true;
         entry.published = false;
-        record = qsl_store_.add_signature(
-            qsl_id, entry, QslRecordStore::SignatureState::verified, now());
+        record = qsl_store_.add_signature(qsl_id, entry, now());
         out.new_attestation = true;
     }
 
@@ -785,7 +784,7 @@ MatchCoordinator::Impl::ensure_qsl_attestations(
         entry.local = true;
         entry.published = false;
         record = qsl_store_.add_advisory_signature(
-            qsl_id, item.second, entry, QslRecordStore::SignatureState::verified, now());
+            qsl_id, item.second, entry, now());
         out.new_attestation = true;
     }
 

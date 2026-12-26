@@ -515,9 +515,8 @@ regardless of its submission shard (DQ25, DQ26).  It adds the node-required fiel
   if the system clock steps back;
 - a local `published` state for a signature or advisory this node originated, set after the
   notice is handed to the transport (section 9.2);
-- legacy pending signature/advisory fields, kept readable for older records but no longer
-  populated by the receiver; missing-key messages wait in the in-memory key query queue, not
-  in the record store (T57c, #112);
+- missing-key messages wait in the in-memory key query queue, not in the record store
+  (T57c, #112);
 - the highest revision seen for each callsign, so a newer QSL can mark an older QSL record for
   the same contact as superseded without deleting it.
 
@@ -749,9 +748,9 @@ that depend on it are implemented.
 - **DQ26: What is stored at a node and how does catch-up work?** Shared `QslRecordStore`
   records with exact qsl bytes, per-side revisions, all verified signatures, signed
   advisories retained forever, a store-wide monotonic `updatedAt` and publish state.
-  Pending signatures are not persisted: valid signatures on a subset are stored and
-  missing/invalid signers are skipped (legacy pending fields remain readable only, T57c
-  #112).  `updatedAt` is exposed as the top-level `qsl_v1` payload field on client delivery.
+  Unverified signatures are not persisted: valid signatures on a subset are stored and
+  missing/invalid signers are skipped (T57c #112).  `updatedAt` is exposed as the
+  top-level `qsl_v1` payload field on client delivery.
   Catch-up returns superseded QSLs too, inclusive at `after`, with all records queued in
   ascending `(updatedAt, qsl id)` order rather than meted out.
 - **DQ27: How does a client avoid missing QSLs across node clock differences?** Header
@@ -798,10 +797,9 @@ task or decision ids in parentheses.  Tasks are grouped into sprint-sized phases
   other combinations until a valid pair is found, advisory resubmit/revision arrays and
   supersession policy; pure tests.
 - **T52 (#77, T49, L):** `QslRecordStore` record codec, atomic per-record merge, per-side
-  revisions, raw qsl bytes, verified QSL signatures and legacy pending fields (readable only,
-  no longer populated by T57c), separately signed advisories merged by identity and retained
-  forever, persisted store-wide monotonic `updatedAt` clock, indexes and rebuild; client
-  format IP5.
+  revisions, raw qsl bytes, verified QSL signatures, separately signed advisories merged by
+  identity and retained forever, persisted store-wide monotonic `updatedAt` clock, indexes
+  and rebuild; client format IP5.
 
 ### Phase 2: Provenance, write hooks and coordinator
 
@@ -834,7 +832,7 @@ task or decision ids in parentheses.  Tasks are grouped into sprint-sized phases
   connected peers, request coalescing rate/size limits, and fallback tests; deferred until
   after M6.
 - **T57c (#112, T57, DQ28, M, completed):** Partial acceptance of `qsl_v1` signatures:
-  per-signer skip/store behavior in `QslReceiver`, no persisted pending signatures, notice
+  per-signer skip/store behavior in `QslReceiver`, no persisted unverified signatures, notice
   dedup for queued reprocessing, and eviction of newly cached keys that fail validation.
 
 ### Phase 4: Subscriptions, catch-up and client
