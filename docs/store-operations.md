@@ -223,6 +223,8 @@ Store and checkpoint:
 |---|---:|---|
 | `node.submissionsDir` | `%%CONFIGDIR%%/submissions` | Root of the submission store |
 | `node.qslStateDir` | `%%CONFIGDIR%%/qsl-state` | Root of node-local QSL verification state (production/verification ledger) |
+| `node.qslsDir` | `%%CONFIGDIR%%/qsls` | Root of the node's stored QSL records |
+| `node.maxQslSignatures` | 256 | Maximum signatures (QSL plus advisory) in one outgoing `qsl_v1` frame; client delivery splits larger records across frames |
 | `node.treeCacheMiB` | 8 | Validated tree-cache reserve; M5 holds the whole 4 MiB table |
 | `node.bucketIndexCacheMiB` | 64 | Validated reserve for the bucket index cache; not built in M5 |
 | `node.maxEntriesPerBucket` | 1000000 | Refuse more entries to one bucket with `ERR_BUCKET_FULL` |
@@ -253,7 +255,10 @@ Client keys added with the M5 submission and persistence work:
 |---|---:|---|
 | `client.callsignKeyDir` | `%%CONFIGDIR%%/callsignKeys` | Per-callsign private PEM keys, 0700/0600 |
 | `client.qsosDir` | `%%CONFIGDIR%%/client/qsos` | Local QSO submission records (skip/resume) |
-| `client.qslsDir` | `%%CONFIGDIR%%/client/qsls` | Reserved for received QSL records in M6 |
+| `client.qslsDir` | `%%CONFIGDIR%%/client/qsls` | Received QSL records and per-node catch-up cursors |
+| `client.qslCursorSkewSec` | 86400 | Skew overlap subtracted from a saved QSL catch-up cursor |
+| `client.catchupTimeoutSec` | 30 | Seconds the subscription command waits for `subscribeResp_v1` |
+| `client.catchupIdleTimeoutSec` | 2 | Quiet period after the response or last `qsl_v1` frame before closing |
 | `client.submitAckTimeout` | 25 | Seconds the client listens for submission acknowledgements after sending |
 | `client.initialTtlMultihop` | 30 | TTL of the client's outbound broadcasts |
 | `client.pendingMessageMax` | 256 | Maximum pending messages waiting for missing key material |

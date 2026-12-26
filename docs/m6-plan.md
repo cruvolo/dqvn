@@ -573,7 +573,9 @@ queue eviction makes the same final local processing attempt, retaining the vali
 A stored record's notice is appended only when no notice with the same `msgId` is already
 present, so reprocessing the same queued message does not duplicate the notice.  Only
 whole-frame structural failures (malformed payload or advisory structure, bad id or raw bytes,
-signature count above the configured bound, or store I/O errors) reject the entire frame;
+or store I/O errors) reject the entire frame; there is no receiver signature-count cap beyond
+the 1 MiB frame limit; the node send side bounds signatures per outgoing frame with
+`node.maxQslSignatures` (default 256), splitting larger client deliveries across frames;
 they are logged.  A valid new signature or advisory updates `updatedAt` and is delivered to
 matching subscribers, so a client that already has the QSL still acquires the new attestation.
 A repeated signature or advisory produces no write or delivery.  Relaying of incoming
