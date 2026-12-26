@@ -93,7 +93,7 @@ $ make test
 $ make run-node
 ```
 
-**Configuration, logs and state**
+## Configuration, logs and state
 
 The dqvn config directory varies by platform, but the default can be overriden by the `DQVN_CONFIG_HOME`
 environment variable:
