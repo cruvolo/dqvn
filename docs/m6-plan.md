@@ -857,7 +857,7 @@ task or decision ids in parentheses.  Tasks are grouped into sprint-sized phases
   bytes, advisory encoding and revision arrays, client envelope, `updatedAt` data field and
   `after`/data-time cursor, signature tuples, revision conflict, key query and validation
   limitation.
-- **T61a (#81, T59a, T59b, T61, S):** Client persistence documentation and verification (IP9):
+- **T61a (#81, T59a, T59b, T61, S, completed):** Client persistence documentation and verification (IP9):
   update `docs/client-persistence.md`, config comments and client tests to the shared QSL id,
   raw bytes, advisories, revisions and per-link supersession.
 - **T62 (#102, T56, T60, S):** Remaining M6 config keys and defaults: `node.qslsDir`,
