@@ -547,8 +547,8 @@ single-signature notice; flooding carries those notices.  What a node relays is 
 `(qslId, nodeId, fingerprint, signature)` it has not seen.  The tuple is the gossip identity.
 Message-id dedup and `seenBy` alone are insufficient because an attacker can reframe the same
 QSL under a new message id without changing its content or signature.  The seen set is kept
-in the node QSL store for verified signatures and in a bounded recent set for invalid tuples,
-so a restart does not lose the dedup identity for a signature already stored.
+in the node QSL store for verified signatures, so a restart does not lose the dedup identity
+for a signature already stored; invalid signatures are skipped and logged per signer.
 
 An incoming notice is structurally checked, its QSL id recomputed and its transmitted id
 compared, and each QSL signature and advisory signature checked against the named node key

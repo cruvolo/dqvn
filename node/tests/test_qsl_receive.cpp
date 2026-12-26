@@ -341,7 +341,6 @@ class QslReceiverSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testAdvisoryPartialAndZeroValidSigners);
     CPPUNIT_TEST(testMalformedPayload);
     CPPUNIT_TEST(testLargeSignatureCountAccepted);
-    CPPUNIT_TEST(testRecentTupleSetIsBounded);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -361,7 +360,6 @@ public:
     void testAdvisoryPartialAndZeroValidSigners();
     void testMalformedPayload();
     void testLargeSignatureCountAccepted();
-    void testRecentTupleSetIsBounded();
 
 private:
     fs::path qsls_dir() const { return dir_->path() / "qsls"; }
@@ -879,33 +877,6 @@ QslReceiverSuite::testLargeSignatureCountAccepted()
     CPPUNIT_ASSERT_EQUAL(std::size_t(260), stored->signedBy.size());
     CPPUNIT_ASSERT_EQUAL(uint64_t(260),
                          qsl_receiver.stats().signatures_verified);
-}
-
-void
-QslReceiverSuite::testRecentTupleSetIsBounded()
-{
-    const std::shared_ptr<const dqvn::crypto::KeyPair> signer_key = generate_key();
-    const dqvn::QslBody body = make_body();
-    const std::string raw = dqvn::canonical_qsl_bytes(body);
-    KeyTable keys;
-    keys.keys["N_signer1"] = signer_key;
-    dqvn::QslRecordStore store(qsls_dir().string());
-    dqvn::ComponentState receiver("N_receiver1");
-    receiver.set_keypair(generate_key());
-    dqvn::QslReceiver qsl_receiver(receiver, store, std::ref(keys), 2);
-    dqvn::ComponentState sender("N_sender1");
-    sender.set_keypair(generate_key());
-
-    for (int i = 0; i < 4; ++i) {
-        std::unique_ptr<dqvn::QslPayload> payload =
-            make_payload(body, raw, {{"N_signer1", signer_key}});
-        payload->signedBy[0].signature =
-            dqvn::Base64::encode_urlsafe(
-                std::vector<uint8_t>(64, static_cast<uint8_t>(i + 1)));
-        dqvn::Message msg(std::move(payload), sender);
-        CPPUNIT_ASSERT(!qsl_receiver.on_qsl_message(msg));
-    }
-    CPPUNIT_ASSERT(qsl_receiver.recent_tuple_count() <= 2);
 }
 
 class NodeQslReceiveSuite : public CppUnit::TestFixture

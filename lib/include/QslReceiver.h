@@ -91,22 +91,17 @@ namespace dqvn
             uint64_t invalid_signatures = 0;
         };
 
-        static constexpr std::size_t kDefaultMaxRecentTuples = 4096;
-
         // `node` supplies the local identity (used for logs and its own key
         // resolver), `store` receives every verified record and must outlive
         // this object.  There is no signature-count bound here: a valid
         // qsl_v1 payload is processed as long as it fits within the protocol
-        // frame limit, however many signatures it carries.  `max_recent_tuples`
-        // bounds the in-memory seen set for invalid tuples (verified signatures
-        // are persisted in the store).  `require_qsl_signature` rejects a frame
-        // that has no verified top-level QSL signature (client acceptance rule).
-        // `require_updated_at` rejects a frame with no positive payload
-        // updatedAt (client local-envelope rule).
+        // frame limit, however many signatures it carries.  `require_qsl_signature`
+        // rejects a frame that has no verified top-level QSL signature (client
+        // acceptance rule).  `require_updated_at` rejects a frame with no
+        // positive payload updatedAt (client local-envelope rule).
         QslReceiver(const ComponentState& node,
                     QslRecordStore& store,
                     NodeKeyResolver resolve_node_key,
-                    std::size_t max_recent_tuples = kDefaultMaxRecentTuples,
                     bool require_qsl_signature = false,
                     bool require_updated_at = false);
         ~QslReceiver();
@@ -124,9 +119,6 @@ namespace dqvn
         bool on_qsl_message(const Message& msg, ReceiveReport* report);
 
         const Stats& stats() const;
-
-        // Number of recent invalid gossip tuples currently held.
-        std::size_t recent_tuple_count() const;
 
         // True for advisory reasons this version understands.  An unknown
         // reason is logged at warn level and kept without action.

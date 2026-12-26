@@ -168,7 +168,6 @@ ClientKeyRuntime::ClientKeyRuntime(
         std::bind(&ClientKeyRuntime::resolve_identity_key,
                   this,
                   std::placeholders::_1),
-        dqvn::QslReceiver::kDefaultMaxRecentTuples,
         true,
         true);
 

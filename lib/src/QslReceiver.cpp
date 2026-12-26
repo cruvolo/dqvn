@@ -6,7 +6,6 @@
 
 #include "ComponentState.h"
 #include "Log.h"
-#include "LruMap.h"
 #include "Message.h"
 #include "Qsl.h"
 #include "QslRecordStore.h"
@@ -138,7 +137,6 @@ public:
     Impl(const ComponentState& node,
          QslRecordStore& store,
          QslReceiver::NodeKeyResolver resolve_node_key,
-         std::size_t max_recent_tuples,
          bool require_qsl_signature,
          bool require_updated_at)
         : node_(node)
@@ -146,7 +144,6 @@ public:
         , resolve_key_(std::move(resolve_node_key))
         , require_qsl_signature_(require_qsl_signature)
         , require_updated_at_(require_updated_at)
-        , recent_tuples_(max_recent_tuples)
     {
     }
 
@@ -157,11 +154,9 @@ public:
     QslReceiver::NodeKeyResolver resolve_key_;
     bool require_qsl_signature_;
     bool require_updated_at_;
-    LruMap<std::string, uint8_t> recent_tuples_;
     QslReceiver::Stats stats_;
 
 private:
-    void remember_recent(const std::string& key);
     bool finish(QslReceiver::ReceiveReport& local,
                 QslReceiver::ReceiveReport* report,
                 uint64_t invalid_before,
@@ -170,16 +165,8 @@ private:
                 const std::string& qsl_id,
                 const std::string& why);
     void skip_signature(const std::string& qsl_id,
-                        const std::string& key,
-                        bool remember,
-                        const std::string& why);
+                        const std::string& reason);
 };
-
-void
-QslReceiver::Impl::remember_recent(const std::string& key)
-{
-    recent_tuples_.insert_or_assign(key, 1);
-}
 
 bool
 QslReceiver::Impl::finish(QslReceiver::ReceiveReport& local,
@@ -208,12 +195,8 @@ QslReceiver::Impl::reject(QslReceiver::ReceiveReport& local,
 
 void
 QslReceiver::Impl::skip_signature(const std::string& qsl_id,
-                                  const std::string& key,
-                                  bool remember,
                                   const std::string& why)
 {
-    if (remember)
-        remember_recent(key);
     stats_.invalid++;
     Log::warn() << "QslReceiver: " << node_.id()
                 << ": skipping signature in qsl_v1"
@@ -301,19 +284,14 @@ QslReceiver::Impl::on_qsl_message(const Message& msg,
     struct QslOp
     {
         QslSignedByEntry entry;
-        bool verified = false;
-        bool new_tuple = false;
     };
     struct AdvisoryOp
     {
         QslAdvisory advisory;
         QslSignedByEntry entry;
-        bool verified = false;
-        bool new_tuple = false;
     };
     std::vector<QslOp> qsl_ops;
     std::vector<AdvisoryOp> advisory_ops;
-    bool any_new_tuple = false;
     bool top_level_verified = false;
     bool advisory_verified = false;
     std::set<std::string> frame_seen;
@@ -341,14 +319,14 @@ QslReceiver::Impl::on_qsl_message(const Message& msg,
             key_pair = nullptr;
         }
         if (!key_pair) {
-            skip_signature(computed.hex, key, false,
+            skip_signature(computed.hex,
                            "unknown node key for signer " + entry.nodeId
                                + " (fingerprint "
                                + entry.nodePublicKeyFingerprint + ")");
             continue;
         }
         if (key_pair->fingerprint_wire() != entry.nodePublicKeyFingerprint) {
-            skip_signature(computed.hex, key, true,
+            skip_signature(computed.hex,
                            "node " + entry.nodeId + " (fingerprint "
                                + entry.nodePublicKeyFingerprint
                                + ") signature fingerprint does not match the "
@@ -356,7 +334,7 @@ QslReceiver::Impl::on_qsl_message(const Message& msg,
             continue;
         }
         if (!verify_qsl_signature(raw_qsl, *key_pair, entry.signature)) {
-            skip_signature(computed.hex, key, true,
+            skip_signature(computed.hex,
                            "invalid QSL signature from node " + entry.nodeId
                                + " (fingerprint "
                                + entry.nodePublicKeyFingerprint + ")");
@@ -365,11 +343,7 @@ QslReceiver::Impl::on_qsl_message(const Message& msg,
         top_level_verified = true;
         QslOp op;
         op.entry = entry;
-        op.verified = true;
-        op.new_tuple = !recent_tuples_.contains(key);
         qsl_ops.push_back(op);
-        if (op.new_tuple)
-            any_new_tuple = true;
         stats_.signatures_verified++;
     }
 
@@ -418,14 +392,14 @@ QslReceiver::Impl::on_qsl_message(const Message& msg,
                 key_pair = nullptr;
             }
             if (!key_pair) {
-                skip_signature(computed.hex, key, false,
+                skip_signature(computed.hex,
                                "unknown node key for advisory signer "
                                    + entry.nodeId + " (fingerprint "
                                    + entry.nodePublicKeyFingerprint + ")");
                 continue;
             }
             if (key_pair->fingerprint_wire() != entry.nodePublicKeyFingerprint) {
-                skip_signature(computed.hex, key, true,
+                skip_signature(computed.hex,
                                "node " + entry.nodeId + " (fingerprint "
                                    + entry.nodePublicKeyFingerprint
                                    + ") advisory signature fingerprint does not "
@@ -434,7 +408,7 @@ QslReceiver::Impl::on_qsl_message(const Message& msg,
             }
             if (!verify_advisory_signature(
                     computed.wire, advisory, *key_pair, entry.signature)) {
-                skip_signature(computed.hex, key, true,
+                skip_signature(computed.hex,
                                "invalid advisory signature from node "
                                    + entry.nodeId + " (fingerprint "
                                    + entry.nodePublicKeyFingerprint + ")");
@@ -444,11 +418,7 @@ QslReceiver::Impl::on_qsl_message(const Message& msg,
             AdvisoryOp op;
             op.advisory = advisory;
             op.entry = entry;
-            op.verified = true;
-            op.new_tuple = !recent_tuples_.contains(key);
             advisory_ops.push_back(op);
-            if (op.new_tuple)
-                any_new_tuple = true;
             stats_.advisories_verified++;
         }
     }
@@ -541,11 +511,8 @@ QslReceiver::Impl::on_qsl_message(const Message& msg,
                      << " QSL signature(s), " << advisory_ops.size()
                      << " advisory signature(s))";
     }
-    if (any_new_tuple) {
-        stats_.new_tuple_frames++;
-        return finish(local, report, invalid_before, true);
-    }
-    return finish(local, report, invalid_before, false);
+    stats_.new_tuple_frames++;
+    return finish(local, report, invalid_before, true);
 }
 
 bool
@@ -557,13 +524,11 @@ QslReceiver::is_known_advisory_reason(const std::string& reason)
 QslReceiver::QslReceiver(const ComponentState& node,
                          QslRecordStore& store,
                          NodeKeyResolver resolve_node_key,
-                         std::size_t max_recent_tuples,
                          bool require_qsl_signature,
                          bool require_updated_at)
     : impl_(std::make_unique<Impl>(node,
                                    store,
                                    std::move(resolve_node_key),
-                                   max_recent_tuples,
                                    require_qsl_signature,
                                    require_updated_at))
 {
@@ -587,12 +552,6 @@ const QslReceiver::Stats&
 QslReceiver::stats() const
 {
     return impl_->stats_;
-}
-
-std::size_t
-QslReceiver::recent_tuple_count() const
-{
-    return impl_->recent_tuples_.size();
 }
 
 } // namespace dqvn
