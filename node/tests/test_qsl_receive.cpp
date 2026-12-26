@@ -339,7 +339,8 @@ class QslReceiverSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testPartialMissingKeyThenKeyArrivesAddsToSameRecord);
     CPPUNIT_TEST(testAllInvalidOrMissingNoRecord);
     CPPUNIT_TEST(testAdvisoryPartialAndZeroValidSigners);
-    CPPUNIT_TEST(testMalformedAndSignatureBound);
+    CPPUNIT_TEST(testMalformedPayload);
+    CPPUNIT_TEST(testLargeSignatureCountAccepted);
     CPPUNIT_TEST(testRecentTupleSetIsBounded);
     CPPUNIT_TEST_SUITE_END();
 
@@ -358,7 +359,8 @@ public:
     void testPartialMissingKeyThenKeyArrivesAddsToSameRecord();
     void testAllInvalidOrMissingNoRecord();
     void testAdvisoryPartialAndZeroValidSigners();
-    void testMalformedAndSignatureBound();
+    void testMalformedPayload();
+    void testLargeSignatureCountAccepted();
     void testRecentTupleSetIsBounded();
 
 private:
@@ -825,13 +827,10 @@ QslReceiverSuite::testAdvisoryPartialAndZeroValidSigners()
 }
 
 void
-QslReceiverSuite::testMalformedAndSignatureBound()
+QslReceiverSuite::testMalformedPayload()
 {
-    const std::shared_ptr<const dqvn::crypto::KeyPair> signer_key = generate_key();
     const dqvn::QslBody body = make_body();
-    const std::string raw = dqvn::canonical_qsl_bytes(body);
     KeyTable keys;
-    keys.keys["N_signer1"] = signer_key;
     dqvn::QslRecordStore store(qsls_dir().string());
     dqvn::ComponentState receiver("N_receiver1");
     receiver.set_keypair(generate_key());
@@ -839,14 +838,7 @@ QslReceiverSuite::testMalformedAndSignatureBound()
     sender.set_keypair(generate_key());
 
     // Structural validation refuses a payload whose qsl body is incomplete.
-    dqvn::QslReceiver strict(receiver, store, std::ref(keys), 1);
-    std::unique_ptr<dqvn::QslPayload> bad = make_payload(
-        body, raw,
-        {{"N_signer1", signer_key}, {"N_signer1b", signer_key}});
-    dqvn::Message too_many(std::move(bad), sender);
-    CPPUNIT_ASSERT(!strict.on_qsl_message(too_many));
-    CPPUNIT_ASSERT_EQUAL(uint64_t(1), strict.stats().invalid);
-
+    dqvn::QslReceiver qsl_receiver(receiver, store, std::ref(keys));
     dqvn::QslBody broken = body;
     broken.qsoDateUtc.clear();
     auto malformed = std::make_unique<dqvn::QslPayload>();
@@ -854,8 +846,39 @@ QslReceiverSuite::testMalformedAndSignatureBound()
     malformed->qsl = broken;
     malformed->raw_qsl_json = broken.to_json().dump();
     dqvn::Message malformed_msg(std::move(malformed), sender);
-    CPPUNIT_ASSERT(!strict.on_qsl_message(malformed_msg));
+    CPPUNIT_ASSERT(!qsl_receiver.on_qsl_message(malformed_msg));
+    CPPUNIT_ASSERT_EQUAL(uint64_t(1), qsl_receiver.stats().invalid);
     CPPUNIT_ASSERT(!store.exists(dqvn::qsl_record_id(body).hex));
+}
+
+void
+QslReceiverSuite::testLargeSignatureCountAccepted()
+{
+    const dqvn::QslBody body = make_body();
+    const std::string raw = dqvn::canonical_qsl_bytes(body);
+    KeyTable keys;
+    std::vector<Signer> signers;
+    for (int i = 0; i < 260; ++i) {
+        const std::string node_id = "N_signer" + std::to_string(i);
+        const std::shared_ptr<const dqvn::crypto::KeyPair> key = generate_key();
+        keys.keys[node_id] = key;
+        signers.push_back(Signer{node_id, key});
+    }
+    dqvn::QslRecordStore store(qsls_dir().string());
+    dqvn::ComponentState receiver("N_receiver1");
+    receiver.set_keypair(generate_key());
+    dqvn::QslReceiver qsl_receiver(receiver, store, std::ref(keys));
+    dqvn::ComponentState sender("N_sender1");
+    sender.set_keypair(generate_key());
+
+    dqvn::Message msg(make_payload(body, raw, signers), sender);
+    CPPUNIT_ASSERT(qsl_receiver.on_qsl_message(msg));
+    const std::optional<dqvn::QslRecord> stored =
+        store.load(dqvn::qsl_record_id(body).hex);
+    CPPUNIT_ASSERT(stored.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(260), stored->signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(uint64_t(260),
+                         qsl_receiver.stats().signatures_verified);
 }
 
 void
@@ -869,7 +892,7 @@ QslReceiverSuite::testRecentTupleSetIsBounded()
     dqvn::QslRecordStore store(qsls_dir().string());
     dqvn::ComponentState receiver("N_receiver1");
     receiver.set_keypair(generate_key());
-    dqvn::QslReceiver qsl_receiver(receiver, store, std::ref(keys), 256, 2);
+    dqvn::QslReceiver qsl_receiver(receiver, store, std::ref(keys), 2);
     dqvn::ComponentState sender("N_sender1");
     sender.set_keypair(generate_key());
 

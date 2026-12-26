@@ -489,6 +489,37 @@ serve_two_revisions(dqvn_test::TcpListener& listener,
 }
 
 void
+serve_many_signatures(dqvn_test::TcpListener& listener,
+                      const std::string& node_id,
+                      uint16_t port,
+                      const Ed25519KeyPair& node_key,
+                      ServerCapture* capture)
+{
+    try {
+        dqvn::ComponentState server_state(node_id);
+        const std::string hello =
+            dqvn_client_test::greet_client(listener, server_state, port,
+                                           node_key);
+        if (hello.empty())
+            return;
+        capture->hello = hello;
+        auto node_shared = std::make_shared<Ed25519KeyPair>(node_key);
+        std::vector<QslSigner> signers;
+        signers.reserve(300);
+        for (int i = 0; i < 300; ++i)
+            signers.push_back({node_id, node_shared, false});
+        const dqvn::Message qsl = make_qsl_message_for_body(
+            server_state, make_qsl_body(), signers);
+        capture->qsl_msg_id = qsl.header().msgId;
+        listener.send_all(qsl.serialize());
+        dqvn_test::sleep_ms(400);
+        listener.close();
+    } catch (const std::exception& e) {
+        capture->error = e.what();
+    }
+}
+
+void
 serve_qsl_without_updated_at(dqvn_test::TcpListener& listener,
                              const std::string& node_id,
                              uint16_t port,
@@ -567,6 +598,7 @@ class ClientQslIngestionSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testAdvisoryMergeAndUnknownReason);
     CPPUNIT_TEST(testNoVerifiedQslSignatureNotStored);
     CPPUNIT_TEST(testMissingUpdatedAtRejected);
+    CPPUNIT_TEST(testLargeSignatureListAccepted);
     CPPUNIT_TEST(testQslNoticeLinksMatchingQso);
     CPPUNIT_TEST(testQslLinksTwoIdenticalQsosAmbiguously);
     CPPUNIT_TEST(testAdvisoryMarksQsoRevisionNeeded);
@@ -580,6 +612,7 @@ public:
     void testAdvisoryMergeAndUnknownReason();
     void testNoVerifiedQslSignatureNotStored();
     void testMissingUpdatedAtRejected();
+    void testLargeSignatureListAccepted();
     void testQslNoticeLinksMatchingQso();
     void testQslLinksTwoIdenticalQsosAmbiguously();
     void testAdvisoryMarksQsoRevisionNeeded();
@@ -822,6 +855,36 @@ ClientQslIngestionSuite::testNoVerifiedQslSignatureNotStored()
     const dqvn::QslRecordId id = dqvn::qsl_record_id(make_qsl_body());
     dqvn::QslRecordStore store(default_qsls_root(home.path()).string());
     CPPUNIT_ASSERT(!store.exists(id.hex));
+}
+
+void
+ClientQslIngestionSuite::testLargeSignatureListAccepted()
+{
+    const TempConfigHome home;
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t port = listener.port();
+    seed_loopback_peer(home.path(), port);
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const std::string node_id = "N_fakenode1";
+    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
+
+    ServerCapture capture;
+    ThreadJoiner server(std::thread(
+        serve_many_signatures, std::ref(listener), std::cref(node_id), port,
+        std::cref(node_key), &capture));
+    const CommandResult r = run_client_in_config_home(
+        home.path(), connection_args(cfg.path()));
+    server.join();
+    CPPUNIT_ASSERT_MESSAGE(capture.error, capture.error.empty());
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.out + r.err, 0, r.exit_code);
+    CPPUNIT_ASSERT_MESSAGE(r.out,
+        r.out.find("inbound qsl_v1") != std::string::npos);
+    const dqvn::QslRecordId id = dqvn::qsl_record_id(make_qsl_body());
+    dqvn::QslRecordStore store(default_qsls_root(home.path()).string());
+    const std::optional<dqvn::QslRecord> stored = store.load(id.hex);
+    CPPUNIT_ASSERT(stored.has_value());
+    // The 300 identical signer entries are deduplicated to one stored tuple.
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored->signedBy.size());
 }
 
 void

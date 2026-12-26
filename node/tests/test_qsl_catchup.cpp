@@ -255,6 +255,7 @@ class QslDeliverySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNoBufferRetryDoesNotDrop);
     CPPUNIT_TEST(testDisconnectCleanup);
     CPPUNIT_TEST(testInterruptedCatchupResume);
+    CPPUNIT_TEST(testMaxSignaturesSplitsDelivery);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -269,6 +270,7 @@ public:
     void testNoBufferRetryDoesNotDrop();
     void testDisconnectCleanup();
     void testInterruptedCatchupResume();
+    void testMaxSignaturesSplitsDelivery();
 
 private:
     std::unique_ptr<dqvn_test::TempDir> dir_;
@@ -616,6 +618,73 @@ QslDeliverySuite::testInterruptedCatchupResume()
     CPPUNIT_ASSERT_EQUAL(wire_id(first), resumed[0]);
     CPPUNIT_ASSERT_EQUAL(wire_id(second), resumed[1]);
     CPPUNIT_ASSERT_EQUAL(wire_id(third), resumed[2]);
+}
+
+void
+QslDeliverySuite::testMaxSignaturesSplitsDelivery()
+{
+    const dqvn::QslRecord base =
+        add_record(make_body("K1ABC", "W2DEF", "2026-04-10"), 100);
+    const std::string& raw = base.rawQsl;
+
+    // Add five more top-level signatures (six total) with distinct node ids.
+    for (int i = 0; i < 5; ++i) {
+        const dqvn::QslSignedByEntry extra = make_signer(
+            *node_key_, "N_extra" + std::to_string(i), raw);
+        store_->add_signature(base.qslRecordId, extra,
+                              dqvn::QslRecordStore::SignatureState::verified,
+                              200 + i);
+    }
+    // Add three advisory signatures under the same advisory identity.
+    dqvn::QslAdvisory advisory;
+    advisory.reason = "revision_conflict";
+    advisory.resubmit = {"K1ABC"};
+    advisory.revision = {0};
+    const std::string advisory_text =
+        dqvn::qsl_record_id(base.qsl).wire + "|"
+        + dqvn::canonical_advisory_bytes(advisory);
+    for (int i = 0; i < 3; ++i) {
+        const dqvn::QslSignedByEntry extra = make_signer(
+            *node_key_, "N_adv" + std::to_string(i), advisory_text);
+        store_->add_advisory_signature(
+            base.qslRecordId, advisory, extra,
+            dqvn::QslRecordStore::SignatureState::verified, 300 + i);
+    }
+
+    // Deliver with a bound of 2 signatures per frame: 6 top-level + 3
+    // advisory signatures must arrive across multiple frames, none dropped.
+    dqvn::QslDelivery limited(*io_, *node_, *store_,
+                              dqvn::QslDelivery::ConnectionLookup(), 2);
+    auto sender = std::make_shared<FakeSender>();
+    sender->io = io_.get();
+    limited.set_sender(
+        std::bind(&FakeSender::send, sender.get(), std::placeholders::_1,
+                  std::placeholders::_2, std::placeholders::_3));
+    limited.start_catchup(1, {"K1ABC"}, 0);
+    drain_io();
+
+    CPPUNIT_ASSERT_EQUAL(std::size_t(6), sender->sent.at(1).size());
+    std::set<std::string> top_ids;
+    std::set<std::string> advisory_ids;
+    for (const dqvn::Message& msg : sender->sent.at(1)) {
+        const auto& payload =
+            static_cast<const dqvn::QslPayload&>(msg.payload());
+        std::size_t count = payload.signedBy.size();
+        for (const dqvn::SignedByEntry& entry : payload.signedBy)
+            top_ids.insert(entry.id);
+        for (const dqvn::QslAdvisoryEntry& advisory_entry : payload.advisories) {
+            count += advisory_entry.signedBy.size();
+            for (const dqvn::SignedByEntry& entry : advisory_entry.signedBy)
+                advisory_ids.insert(entry.id);
+        }
+        CPPUNIT_ASSERT(count <= 2);
+        CPPUNIT_ASSERT(!payload.signedBy.empty());
+    }
+    CPPUNIT_ASSERT_EQUAL(std::size_t(6), top_ids.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(3), advisory_ids.size());
+    CPPUNIT_ASSERT_EQUAL(uint64_t(6), limited.stats().catchup_frames_queued);
+    CPPUNIT_ASSERT_EQUAL(uint64_t(6), limited.stats().frames_sent);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(0), limited.queued_frame_count(1));
 }
 
 namespace

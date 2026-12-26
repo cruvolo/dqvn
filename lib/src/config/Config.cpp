@@ -1294,6 +1294,20 @@ Config::set_node_qsls_dir(const std::string& dir)
 }
 
 int
+Config::node_max_qsl_signatures() const
+{
+    return document_["node"].value(
+        "maxQslSignatures",
+        default_document()["node"].value("maxQslSignatures", 256));
+}
+
+void
+Config::set_node_max_qsl_signatures(int signatures)
+{
+    document_["node"]["maxQslSignatures"] = signatures;
+}
+
+int
 Config::node_tree_cache_mib() const
 {
     return document_["node"].value(
@@ -2523,6 +2537,9 @@ Config::validate() const
     require_integer_at_least(node, "pendingMessageTimeoutSec", 1,
                              "node.pendingMessageTimeoutSec",
                              "must be a positive number of seconds");
+    require_integer_at_least(node, "maxQslSignatures", 1,
+                             "node.maxQslSignatures",
+                             "must be at least 1");
 
     const nlohmann::json& client = document_["client"];
     if (client.contains("assumePort") && !client["assumePort"].is_number_integer())

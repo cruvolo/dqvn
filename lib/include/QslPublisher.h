@@ -58,11 +58,13 @@ namespace dqvn
 
         // The node supplies identity and keypair; `qsl_store` must outlive the
         // publisher and the publisher runs on the node's io_context mutator
-        // thread.  No timer fires until a sender is installed and a notice is
-        // pending.
+        // thread.  `max_signatures` bounds the total signatures (QSL plus
+        // advisory) in one outgoing notice; default 256.  No timer fires until
+        // a sender is installed and a notice is pending.
         QslPublisher(boost::asio::io_context& io,
                      const ComponentState& node,
-                     QslRecordStore& qsl_store);
+                     QslRecordStore& qsl_store,
+                     std::size_t max_signatures = 256);
         ~QslPublisher();
 
         QslPublisher(const QslPublisher&) = delete;
@@ -93,11 +95,13 @@ namespace dqvn
         // signatures, only advisories carrying one of this node's verified
         // signatures, exact raw qsl bytes preserved, and all per-side revisions
         // and advisory arrays included.  Returns nullptr and sets `error` when
-        // the record has no usable local QSL signature or is malformed.
+        // the record has no usable local QSL signature, is malformed, or would
+        // carry more than `max_signatures` total signatures.
         static std::unique_ptr<QslPayload> build_payload(const QslRecord& record,
                                                          const std::string& node_id,
                                                          const crypto::KeyPair& node_key,
-                                                         std::string* error);
+                                                         std::string* error,
+                                                         std::size_t max_signatures = 256);
 
     private:
         class Impl;

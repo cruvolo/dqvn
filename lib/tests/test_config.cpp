@@ -77,6 +77,7 @@ assert_store_defaults(const dqvn::config::Config& cfg)
     CPPUNIT_ASSERT_EQUAL(86400, cfg.client_qsl_cursor_skew_sec());
     CPPUNIT_ASSERT_EQUAL(30, cfg.client_catchup_timeout_sec());
     CPPUNIT_ASSERT_EQUAL(2, cfg.client_catchup_idle_timeout_sec());
+    CPPUNIT_ASSERT_EQUAL(256, cfg.node_max_qsl_signatures());
 }
 
 // The same settings with every one overridden, as written by the setters and
@@ -116,6 +117,7 @@ assert_store_overrides(const dqvn::config::Config& cfg)
     CPPUNIT_ASSERT_EQUAL(300, cfg.client_qsl_cursor_skew_sec());
     CPPUNIT_ASSERT_EQUAL(15, cfg.client_catchup_timeout_sec());
     CPPUNIT_ASSERT_EQUAL(4, cfg.client_catchup_idle_timeout_sec());
+    CPPUNIT_ASSERT_EQUAL(128, cfg.node_max_qsl_signatures());
 }
 
 } // namespace
@@ -2064,6 +2066,7 @@ ConfigSuite::testStoreSettingsRoundTrip()
     cfg.set_client_qsl_cursor_skew_sec(300);
     cfg.set_client_catchup_timeout_sec(15);
     cfg.set_client_catchup_idle_timeout_sec(4);
+    cfg.set_node_max_qsl_signatures(128);
 
     CPPUNIT_ASSERT_EQUAL(16, cfg.node_tree_cache_mib());
     CPPUNIT_ASSERT_EQUAL(2048, cfg.node_store_max_mib());
@@ -2086,6 +2089,7 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
         "              \"syncMaxBuckets\": 4, \"submissionsDir\": \"/tmp/dqvn-subs\","
         "              \"qslStateDir\": \"/tmp/dqvn-qsl-state\","
         "              \"qslsDir\": \"/tmp/dqvn-node-qsls\","
+        "              \"maxQslSignatures\": 64,"
         "              \"compactionThreshold\": 75, \"maxBucketBytes\": 1048576 },"
         "  \"client\": { \"submitAckTimeout\": 5,"
         "                \"callsignKeyDir\": \"%%CONFIGDIR%%/keys\","
@@ -2101,6 +2105,7 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
     CPPUNIT_ASSERT_EQUAL(std::string("/tmp/dqvn-subs"), cfg.node_submissions_dir());
     CPPUNIT_ASSERT_EQUAL(std::string("/tmp/dqvn-qsl-state"), cfg.node_qsl_state_dir());
     CPPUNIT_ASSERT_EQUAL(std::string("/tmp/dqvn-node-qsls"), cfg.node_qsls_dir());
+    CPPUNIT_ASSERT_EQUAL(64, cfg.node_max_qsl_signatures());
     CPPUNIT_ASSERT_EQUAL(75, cfg.node_compaction_threshold());
     CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(1048576), cfg.node_max_bucket_bytes());
     CPPUNIT_ASSERT_EQUAL(5, cfg.client_submit_ack_timeout());
@@ -2119,6 +2124,7 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
         "{ \"network\": \"test\","
         "  \"node\": { \"treeCacheMiB\": null, \"syncMaxBuckets\": null,"
         "              \"compactionThreshold\": null, \"maxBucketBytes\": null,"
+        "              \"maxQslSignatures\": null,"
         "              \"callsignPubKeyCacheSize\": null,"
         "              \"pendingMessageMax\": null,"
         "              \"pendingMessageTimeoutSec\": null },"
@@ -2142,6 +2148,7 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
     CPPUNIT_ASSERT_EQUAL(86400, cleared.client_qsl_cursor_skew_sec());
     CPPUNIT_ASSERT_EQUAL(30, cleared.client_catchup_timeout_sec());
     CPPUNIT_ASSERT_EQUAL(2, cleared.client_catchup_idle_timeout_sec());
+    CPPUNIT_ASSERT_EQUAL(256, cleared.node_max_qsl_signatures());
 }
 
 // A non-positive bound, a non-integer, or a wrong-typed directory is refused at
@@ -2221,6 +2228,10 @@ ConfigSuite::testStoreSettingsInvalid()
           "{ \"network\": \"test\", \"client\": { \"catchupIdleTimeoutSec\": 0 } }" },
         { "bad-catchup-idle-timeout-string.jsonc",
           "{ \"network\": \"test\", \"client\": { \"catchupIdleTimeoutSec\": \"2\" } }" },
+        { "bad-max-qsl-signatures-zero.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"maxQslSignatures\": 0 } }" },
+        { "bad-max-qsl-signatures-string.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"maxQslSignatures\": \"256\" } }" },
         { "bad-submissions-dir-type.jsonc",
           "{ \"network\": \"test\", \"node\": { \"submissionsDir\": 5 } }" },
         { "bad-qsl-state-dir-type.jsonc",
@@ -2282,6 +2293,7 @@ ConfigSuite::testStoreSettingsInvalid()
         "              \"syncMaxBuckets\": 1, \"quiesceTimeoutSec\": 1,"
         "              \"callsignPubKeyCacheSize\": 0,"
         "              \"pendingMessageMax\": 1,"
+        "              \"maxQslSignatures\": 1,"
         "              \"pendingMessageTimeoutSec\": 1 },"
         "  \"client\": { \"submitAckTimeout\": 1,"
         "                \"pendingMessageMax\": 1,"
@@ -2306,4 +2318,5 @@ ConfigSuite::testStoreSettingsInvalid()
     CPPUNIT_ASSERT_EQUAL(0, minimal.client_qsl_cursor_skew_sec());
     CPPUNIT_ASSERT_EQUAL(1, minimal.client_catchup_timeout_sec());
     CPPUNIT_ASSERT_EQUAL(1, minimal.client_catchup_idle_timeout_sec());
+    CPPUNIT_ASSERT_EQUAL(1, minimal.node_max_qsl_signatures());
 }

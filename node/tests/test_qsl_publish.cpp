@@ -299,6 +299,7 @@ class QslPublisherSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNoPeersAndFailureRetry);
     CPPUNIT_TEST(testStartupQueueUnpublishedAndAdvisoryOnly);
     CPPUNIT_TEST(testBuildRejectsRecordWithoutVerifiedLocalSignature);
+    CPPUNIT_TEST(testBuildEnforcesMaxSignatures);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -310,6 +311,7 @@ public:
     void testNoPeersAndFailureRetry();
     void testStartupQueueUnpublishedAndAdvisoryOnly();
     void testBuildRejectsRecordWithoutVerifiedLocalSignature();
+    void testBuildEnforcesMaxSignatures();
 
 private:
     fs::path qsls_dir() const { return dir_->path() / "qsls"; }
@@ -671,4 +673,25 @@ NodeQslPublishSuite::testUnpublishedRecordPublishedAfterRestart()
         dqvn::QslBody::from_json(payload.at("qsl"))).hex);
     CPPUNIT_ASSERT(qsls.load(record.qslRecordId)->signedBy[0].published);
     proc.stop();
+}
+
+void
+QslPublisherSuite::testBuildEnforcesMaxSignatures()
+{
+    const std::shared_ptr<Ed25519KeyPair> node_key = make_shared_key();
+    const dqvn::QslRecord record =
+        make_record(*node_key, "N_pubnode1", false, true, false, false);
+    std::string error;
+    const std::unique_ptr<dqvn::QslPayload> too_small =
+        dqvn::QslPublisher::build_payload(record, "N_pubnode1", *node_key,
+                                          &error, 1);
+    CPPUNIT_ASSERT(too_small == nullptr);
+    CPPUNIT_ASSERT(error.find("maxQslSignatures") != std::string::npos);
+    const std::unique_ptr<dqvn::QslPayload> exact =
+        dqvn::QslPublisher::build_payload(record, "N_pubnode1", *node_key,
+                                          &error, 2);
+    CPPUNIT_ASSERT_MESSAGE(error, exact != nullptr);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2),
+                         exact->signedBy.size()
+                             + exact->advisories.at(0).signedBy.size());
 }

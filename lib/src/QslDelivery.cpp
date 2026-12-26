@@ -29,58 +29,118 @@ namespace
 
 constexpr std::size_t kRetryDelayMs = 25;
 
-std::shared_ptr<QslPayload>
-make_delivery_payload(const QslRecord& record, std::string& error)
+SignedByEntry
+wire_signer(const QslSignedByEntry& entry)
+{
+    SignedByEntry wire;
+    wire.id = entry.nodeId;
+    wire.signature = entry.signature;
+    wire.publicKeyFingerprint = entry.nodePublicKeyFingerprint;
+    return wire;
+}
+
+struct DeliveryChunk
+{
+    std::vector<SignedByEntry> signedBy;
+    std::map<std::size_t, std::vector<SignedByEntry>> advisorySignedBy;
+    std::size_t signature_count = 0;
+};
+
+// Build one or more client-delivery qsl_v1 payloads for `record`, each with at
+// most `max_signatures` total QSL and advisory signatures.  Signatures beyond
+// the bound are split across additional frames with the same qsl id, qsl body
+// and updatedAt; later frames repeat the first QSL signature so every payload
+// has a non-empty top-level signedBy array.  Receivers merge the frames by QSL
+// id and deduplicate the repeated signature.
+std::vector<std::shared_ptr<QslPayload>>
+make_delivery_payloads(const QslRecord& record,
+                       std::size_t max_signatures,
+                       std::string& error)
 {
     error.clear();
+    if (max_signatures == 0) {
+        error = "max signatures must be at least 1";
+        return {};
+    }
     if (record.rawQsl.empty()) {
         error = "record has no raw qsl bytes";
-        return nullptr;
+        return {};
     }
     QslRecordId record_id;
     try {
         record_id = qsl_record_id(record.qsl);
     } catch (const std::exception& e) {
         error = std::string("qsl content is invalid: ") + e.what();
-        return nullptr;
+        return {};
     }
     if (record.qslRecordId != record_id.hex) {
         error = "record id does not equal the canonical qsl id";
-        return nullptr;
+        return {};
+    }
+    if (record.signedBy.empty()) {
+        error = "record has no verified QSL signatures";
+        return {};
     }
 
-    auto payload = std::make_shared<QslPayload>();
-    payload->id = record_id.wire;
-    payload->qsl = record.qsl;
-    payload->raw_qsl_json = record.rawQsl;
-    payload->updatedAt = record.updatedAt;
+    std::vector<DeliveryChunk> chunks;
     for (const QslSignedByEntry& entry : record.signedBy) {
-        SignedByEntry wire;
-        wire.id = entry.nodeId;
-        wire.signature = entry.signature;
-        wire.publicKeyFingerprint = entry.nodePublicKeyFingerprint;
-        payload->signedBy.push_back(wire);
+        if (chunks.empty() || chunks.back().signature_count >= max_signatures)
+            chunks.emplace_back();
+        DeliveryChunk& chunk = chunks.back();
+        chunk.signedBy.push_back(wire_signer(entry));
+        chunk.signature_count++;
     }
-    for (const QslAdvisoryRecord& advisory_record : record.advisories) {
-        if (advisory_record.signedBy.empty())
-            continue;
-        QslAdvisoryEntry entry;
-        entry.advisory = advisory_record.advisory;
+    const SignedByEntry placeholder = chunks.front().signedBy.front();
+    for (std::size_t advisory_index = 0;
+         advisory_index < record.advisories.size(); ++advisory_index) {
+        const QslAdvisoryRecord& advisory_record =
+            record.advisories[advisory_index];
         for (const QslSignedByEntry& signer : advisory_record.signedBy) {
-            SignedByEntry wire;
-            wire.id = signer.nodeId;
-            wire.signature = signer.signature;
-            wire.publicKeyFingerprint = signer.nodePublicKeyFingerprint;
-            entry.signedBy.push_back(wire);
+            if (chunks.back().signature_count >= max_signatures) {
+                if (max_signatures < 2) {
+                    error = "maxQslSignatures "
+                        + std::to_string(max_signatures)
+                        + " is too small to carry an advisory signature";
+                    return {};
+                }
+                chunks.emplace_back();
+                DeliveryChunk& fresh = chunks.back();
+                fresh.signedBy.push_back(placeholder);
+                fresh.signature_count = 1;
+            }
+            DeliveryChunk& chunk = chunks.back();
+            chunk.advisorySignedBy[advisory_index].push_back(
+                wire_signer(signer));
+            chunk.signature_count++;
         }
-        payload->advisories.push_back(entry);
     }
-    const std::string validation = payload->validate_for_client_delivery();
-    if (!validation.empty()) {
-        error = validation;
-        return nullptr;
+
+    std::vector<std::shared_ptr<QslPayload>> payloads;
+    payloads.reserve(chunks.size());
+    for (const DeliveryChunk& chunk : chunks) {
+        auto payload = std::make_shared<QslPayload>();
+        payload->id = record_id.wire;
+        payload->qsl = record.qsl;
+        payload->raw_qsl_json = record.rawQsl;
+        payload->updatedAt = record.updatedAt;
+        payload->signedBy = chunk.signedBy;
+        for (const auto& item : chunk.advisorySignedBy) {
+            if (item.second.empty())
+                continue;
+            QslAdvisoryEntry entry;
+            entry.advisory = record.advisories[item.first].advisory;
+            entry.signedBy = item.second;
+            payload->advisories.push_back(std::move(entry));
+        }
+        const std::string validation =
+            payload->validate_for_client_delivery();
+        if (!validation.empty()) {
+            error = validation;
+            return {};
+        }
+        payloads.push_back(std::move(payload));
     }
-    return payload;
+    return payloads;
 }
 
 bool
@@ -103,11 +163,13 @@ public:
     Impl(boost::asio::io_context& io,
          const ComponentState& node,
          QslRecordStore& store,
-         ConnectionLookup connections_for_callsign)
+         ConnectionLookup connections_for_callsign,
+         std::size_t max_signatures)
         : io_(io)
         , node_(node)
         , store_(store)
         , connections_for_callsign_(std::move(connections_for_callsign))
+        , max_signatures_(max_signatures)
     {
     }
 
@@ -146,6 +208,7 @@ public:
     const ComponentState& node_;
     QslRecordStore& store_;
     ConnectionLookup connections_for_callsign_;
+    std::size_t max_signatures_;
     Sender sender_;
     std::map<uint64_t, std::shared_ptr<ConnectionQueue>> queues_;
     Stats stats_;
@@ -168,11 +231,17 @@ QslDelivery::Impl::on_record_changed(const std::string& qsl_record_id)
         return;
     }
     std::string error;
-    const std::shared_ptr<QslPayload> payload = make_delivery_payload(*record, error);
-    if (!payload) {
+    const std::vector<std::shared_ptr<QslPayload>> payloads =
+        make_delivery_payloads(*record, max_signatures_, error);
+    if (payloads.empty()) {
         Log::error() << "QslDelivery: cannot build client payload for "
                      << qsl_record_id << ": " << error;
         return;
+    }
+    if (payloads.size() > 1) {
+        Log::debug() << "QslDelivery: QSL " << qsl_record_id << " split into "
+                     << payloads.size() << " frames of at most "
+                     << max_signatures_ << " signature(s)";
     }
     std::set<uint64_t> connections;
     if (connections_for_callsign_) {
@@ -189,8 +258,10 @@ QslDelivery::Impl::on_record_changed(const std::string& qsl_record_id)
             queue = std::make_shared<ConnectionQueue>(io_);
         if (queue->cancelled)
             continue;
-        queue->frames.push_back(payload);
-        stats_.live_frames_queued++;
+        for (const std::shared_ptr<QslPayload>& payload : payloads) {
+            queue->frames.push_back(payload);
+            stats_.live_frames_queued++;
+        }
         pump(conn_id, queue);
     }
 }
@@ -229,15 +300,23 @@ QslDelivery::Impl::start_catchup(uint64_t conn_id,
     std::size_t queued = 0;
     for (const QslRecord* record : matched) {
         std::string error;
-        const std::shared_ptr<QslPayload> payload =
-            make_delivery_payload(*record, error);
-        if (!payload) {
+        const std::vector<std::shared_ptr<QslPayload>> payloads =
+            make_delivery_payloads(*record, max_signatures_, error);
+        if (payloads.empty()) {
             Log::error() << "QslDelivery: cannot build catch-up payload for "
                          << record->qslRecordId << ": " << error;
             continue;
         }
-        queue->frames.push_back(payload);
-        queued++;
+        if (payloads.size() > 1) {
+            Log::debug() << "QslDelivery: catch-up QSL " << record->qslRecordId
+                         << " split into " << payloads.size()
+                         << " frames of at most " << max_signatures_
+                         << " signature(s)";
+        }
+        for (const std::shared_ptr<QslPayload>& payload : payloads) {
+            queue->frames.push_back(payload);
+            queued++;
+        }
     }
     stats_.catchup_frames_queued += queued;
     Log::info() << "QslDelivery: connection " << conn_id << ": queued " << queued
@@ -381,11 +460,13 @@ QslDelivery::Impl::clear_queue(uint64_t conn_id,
 QslDelivery::QslDelivery(boost::asio::io_context& io,
                          const ComponentState& node,
                          QslRecordStore& store,
-                         ConnectionLookup connections_for_callsign)
+                         ConnectionLookup connections_for_callsign,
+                         std::size_t max_signatures)
     : impl_(std::make_unique<Impl>(io,
                                    node,
                                    store,
-                                   std::move(connections_for_callsign)))
+                                   std::move(connections_for_callsign),
+                                   max_signatures))
 {
 }
 

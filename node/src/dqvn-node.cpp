@@ -3431,12 +3431,14 @@ main(int argc, char* argv[])
             QslConnectionLookup qsl_connection_lookup;
             qsl_connection_lookup.node = node_state.get();
             qsl_delivery = std::make_unique<dqvn::QslDelivery>(
-                io, *node_state, *qsl_store, qsl_connection_lookup);
+                io, *node_state, *qsl_store, qsl_connection_lookup,
+                static_cast<std::size_t>(cfg.node_max_qsl_signatures()));
             node_state->set_client_disconnect_callback(
                 std::bind(&dqvn::QslDelivery::drop_connection,
                           qsl_delivery.get(), std::placeholders::_1));
             qsl_publisher = std::make_unique<dqvn::QslPublisher>(
-                io, *node_state, *qsl_store);
+                io, *node_state, *qsl_store,
+                static_cast<std::size_t>(cfg.node_max_qsl_signatures()));
             match_coordinator = std::make_unique<dqvn::MatchCoordinator>(
                 *submission_store, callsign_keys, *qsl_store, *qsl_ledger,
                 node_state->id(), *node_state->keypair());

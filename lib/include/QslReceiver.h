@@ -77,8 +77,9 @@ namespace dqvn
             // this frame names, when the payload and id were valid.
             std::string qslRecordId;
             // True for a whole-frame failure: malformed payload or advisory,
-            // bad id or raw bytes, signature bound exceeded, corrupt stored
-            // record, or store I/O error.
+            // bad id or raw bytes, corrupt stored record, or store I/O error.
+            // A frame within the protocol frame-size limit is never rejected
+            // merely for carrying many signatures.
             bool whole_frame_rejected = false;
             // True when at least one top-level QSL signature verified (newly
             // or as an already-stored duplicate) during this call.
@@ -90,22 +91,21 @@ namespace dqvn
             uint64_t invalid_signatures = 0;
         };
 
-        static constexpr std::size_t kDefaultMaxSignatures = 256;
         static constexpr std::size_t kDefaultMaxRecentTuples = 4096;
 
         // `node` supplies the local identity (used for logs and its own key
         // resolver), `store` receives every verified record and must outlive
-        // this object.  `max_signatures` bounds one payload's total signature
-        // count; `max_recent_tuples` bounds the in-memory seen set for invalid
-        // tuples (verified signatures are persisted in the store).
-        // `require_qsl_signature` rejects a frame that has no verified
-        // top-level QSL signature (client acceptance rule).
+        // this object.  There is no signature-count bound here: a valid
+        // qsl_v1 payload is processed as long as it fits within the protocol
+        // frame limit, however many signatures it carries.  `max_recent_tuples`
+        // bounds the in-memory seen set for invalid tuples (verified signatures
+        // are persisted in the store).  `require_qsl_signature` rejects a frame
+        // that has no verified top-level QSL signature (client acceptance rule).
         // `require_updated_at` rejects a frame with no positive payload
         // updatedAt (client local-envelope rule).
         QslReceiver(const ComponentState& node,
                     QslRecordStore& store,
                     NodeKeyResolver resolve_node_key,
-                    std::size_t max_signatures = kDefaultMaxSignatures,
                     std::size_t max_recent_tuples = kDefaultMaxRecentTuples,
                     bool require_qsl_signature = false,
                     bool require_updated_at = false);

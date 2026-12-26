@@ -266,6 +266,13 @@ namespace dqvn::config
         std::string node_qsls_dir() const;
         void set_node_qsls_dir(const std::string& dir);
 
+        // Maximum number of signatures (QSL top-level plus advisory
+        // signatures) a node includes in one outgoing qsl_v1 frame.  Larger
+        // stored records are split across frames for client delivery.  Must be
+        // at least 1; default 256.
+        int node_max_qsl_signatures() const;
+        void set_node_max_qsl_signatures(int signatures);
+
         // Memory budget in MiB for the in-memory part of the hash tree.  The
         // whole table is 4 MiB, so 4 or more would cache all of it and less
         // would leave the deepest levels on disk.  M5 holds the whole table

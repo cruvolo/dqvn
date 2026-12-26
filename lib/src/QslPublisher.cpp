@@ -76,10 +76,12 @@ class QslPublisher::Impl
 public:
     Impl(boost::asio::io_context& io,
          const ComponentState& node,
-         QslRecordStore& qsl_store)
+         QslRecordStore& qsl_store,
+         std::size_t max_signatures)
         : io_(io)
         , node_(node)
         , qsl_store_(qsl_store)
+        , max_signatures_(max_signatures)
         , retry_timer_(io)
     {
     }
@@ -100,6 +102,7 @@ public:
     boost::asio::io_context& io_;
     const ComponentState& node_;
     QslRecordStore& qsl_store_;
+    std::size_t max_signatures_;
     QslPublisher::BroadcastSender sender_;
     boost::asio::steady_timer retry_timer_;
     bool timer_armed_ = false;
@@ -232,7 +235,7 @@ QslPublisher::Impl::attempt_publish()
         }
         std::string error;
         std::unique_ptr<QslPayload> payload =
-            build_payload(*record, node_.id(), *key, &error);
+            build_payload(*record, node_.id(), *key, &error, max_signatures_);
         if (!payload) {
             Log::error() << "QslPublisher: cannot build qsl_v1 for " << id << ": "
                          << error;
@@ -316,10 +319,16 @@ std::unique_ptr<QslPayload>
 QslPublisher::build_payload(const QslRecord& record,
                             const std::string& node_id,
                             const crypto::KeyPair& node_key,
-                            std::string* error)
+                            std::string* error,
+                            std::size_t max_signatures)
 {
     if (error)
         error->clear();
+    if (max_signatures == 0) {
+        if (error)
+            *error = "max signatures must be at least 1";
+        return nullptr;
+    }
     if (node_id.empty()) {
         if (error)
             *error = "node id is empty";
@@ -393,6 +402,18 @@ QslPublisher::build_payload(const QslRecord& record,
             payload->advisories.push_back(std::move(entry));
     }
 
+    std::size_t signature_count = payload->signedBy.size();
+    for (const QslAdvisoryEntry& advisory : payload->advisories)
+        signature_count += advisory.signedBy.size();
+    if (signature_count > max_signatures) {
+        if (error) {
+            *error = "payload carries " + std::to_string(signature_count)
+                + " signatures, above maxQslSignatures "
+                + std::to_string(max_signatures);
+        }
+        return nullptr;
+    }
+
     const std::string validation = payload->validate();
     if (!validation.empty()) {
         if (error)
@@ -404,8 +425,9 @@ QslPublisher::build_payload(const QslRecord& record,
 
 QslPublisher::QslPublisher(boost::asio::io_context& io,
                            const ComponentState& node,
-                           QslRecordStore& qsl_store)
-    : impl_(std::make_unique<Impl>(io, node, qsl_store))
+                           QslRecordStore& qsl_store,
+                           std::size_t max_signatures)
+    : impl_(std::make_unique<Impl>(io, node, qsl_store, max_signatures))
 {
 }
 

@@ -8,11 +8,14 @@
 // client connections, both live after a record change and by catch-up from a
 // subscribeReq_v1.after cursor.  Each frame is originated and signed by the
 // delivering node with a fresh header issuedAt and the record's stored
-// updatedAt carried in the payload.  Catch-up returns superseded records too,
-// filters inclusively on updatedAt >= after, and queues matching records in
-// ascending (updatedAt, qsl id) order before live notifications.  Frames are
-// sent one at a time per connection: the connection's write completion paces
-// the next frame, applying backpressure without dropping middle records.
+// updatedAt carried in the payload.  A record with more signatures than the
+// configured maxQslSignatures is split across multiple frames carrying the same
+// qsl id, body and updatedAt, so every signature is delivered within the bound.
+// Catch-up returns superseded records too, filters inclusively on updatedAt >=
+// after, and queues matching records in ascending (updatedAt, qsl id) order
+// before live notifications.  Frames are sent one at a time per connection:
+// the connection's write completion paces the next frame, applying backpressure
+// without dropping middle records.
 
 #ifndef DQVN_QSLDELIVERY_H
 #define DQVN_QSLDELIVERY_H
@@ -60,12 +63,16 @@ namespace dqvn
         };
 
         // `node` supplies the local signing identity; `store` must outlive this
-        // object.  The delivery queue runs on the node's io_context mutator
+        // object.  `max_signatures` bounds the total signatures (QSL plus
+        // advisory) in one delivered qsl_v1 frame; a larger stored record is
+        // split across multiple frames preserving every signature.  Default
+        // 256.  The delivery queue runs on the node's io_context mutator
         // thread.
         QslDelivery(boost::asio::io_context& io,
                     const ComponentState& node,
                     QslRecordStore& store,
-                    ConnectionLookup connections_for_callsign);
+                    ConnectionLookup connections_for_callsign,
+                    std::size_t max_signatures = 256);
         ~QslDelivery();
 
         QslDelivery(const QslDelivery&) = delete;
