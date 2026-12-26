@@ -292,6 +292,18 @@ One file per distinct QSL content:
       "nodePublicKeyFingerprint": "<node public key fingerprint>"
     }
   ],
+  "pendingSignedBy": [ ... ],                  // legacy/readable only; receiver does not populate
+  "advisories": [                              // retained forever; merged by advisory identity
+    {
+      "advisory": {
+        "reason": "revision_conflict",
+        "resubmit": [ "K1ABC" ],
+        "revision": [ 0 ]                      // parallel to resubmit; matches qsl.call*.revision
+      },
+      "signedBy": [ ... ],                     // verified advisory signatures
+      "pendingSignedBy": [ ... ]               // legacy/readable only
+    }
+  ],
   "notices": [                                 // each qsl_v1 delivery
     {
       "msgId": "<qsl_v1 msgId>",
