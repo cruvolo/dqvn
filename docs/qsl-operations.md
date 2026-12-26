@@ -31,9 +31,9 @@ Windows, or `$DQVN_CONFIG_HOME/dqvn/` when set).
   verification and production ledger, JSON Lines files sharded by match-hash
   bucket.
 - `client/qsls/` (`client.qslsDir`), owner-only: client QSL records (same
-  format as the node's) plus `qsl-cursors`.
+  `QslRecordStore` format as the node's), plus `qsl-clock` and `qsl-cursors`.
 - `client/qsos/` (`client.qsosDir`), owner-only: client submission records,
-  which hold the one-way `qslRefs` links to QSL records.
+  which hold submission state, one-way `qslRefs` links, and `revisionNeeded`.
 - `node-callsignPubKeys/` (fixed default directory, files 0644): the node's
   cache of public callsign signing keys, nibble-sharded by fingerprint.
 - `callsignKeys/` (`client.callsignKeyDir`), owner-only: the client's private
@@ -51,10 +51,9 @@ delivery queue or publisher at startup, it fails to start with a message naming
 QSL record store <qslsDir>, verification ledger <qslStateDir>
 ```
 
-The node creates QSL directories on demand and writes records atomically
-(`temp file` then replace).  The QSL record store and ledger are private to the
-node process; do not edit, rename or delete their files while the node is
-running.
+The node and client create QSL store directories on demand and write records
+atomically (`temp file` then replace).  Do not edit, rename or delete QSL store,
+ledger or client persistence files while the owning process is running.
 
 ## 2. QSL record store
 
@@ -76,8 +75,8 @@ A record contains:
       "nodeId": "N_...",
       "signature": "<url-safe base64>",
       "nodePublicKeyFingerprint": "<wire fingerprint>",
-      "local": true,                 // only on this node's own attestation
-      "published": true              // only after the notice was handed off
+      "local": true,                 // node only: this node's own attestation
+      "published": true              // node only: notice was handed off
     }
   ],
   "pendingSignedBy": [ ... ],        // legacy/readable only; receiver no longer populates
@@ -97,25 +96,39 @@ A record contains:
       "msgId": "<qsl_v1 frame msgId>",
       "sourceNodeId": "N_...",       // frame src
       "issuedAt": 1796918000,        // frame header issuedAt
-      "updatedAt": 1796918050,       // optional payload data timestamp
+      "updatedAt": 1796918050,       // payload data time; required on client delivery
       "receivedAt": 1796918052       // local receive time
     }
   ],
-  "firstSeenAt": 1796918052,         // node/client clock when first stored
-  "updatedAt": 1796918050            // stored last-update time (monotonic clock)
+  "firstSeenAt": 1796918052,         // local clock when first stored
+  "updatedAt": 1796918050            // local store update time (monotonic clock)
 }
 ```
 
 Notes for inspection:
 
-- `updatedAt` is the value sent to clients as payload `qsl_v1.updatedAt` and
-  compared with `subscribeReq_v1.after`.  It is assigned from the persisted
-  store-wide monotonic clock in `<root>/qsl-clock`
+- The record's `updatedAt` is its local store update time, assigned from the
+  persisted store-wide monotonic clock in `<root>/qsl-clock`
   (`{"lastAssignedUpdatedAt": <unix seconds>}`), so it may be the clock time or
   the previous greatest assigned value, whichever is larger.  A missing clock
   file is initialized from the greatest `updatedAt` among valid records.  A new
   record or a new verified signature or advisory advances it; duplicate
-  signatures/advisories/notices and marking `published` do not.
+  signatures/advisories/notices and marking `published` do not.  On a **node**
+  record this is the stored last-update time sent to clients as payload
+  `qsl_v1.updatedAt` and compared with `subscribeReq_v1.after`.  On a **client**
+  record it is local only; it is not the catch-up cursor.
+- `notices[].updatedAt` is the payload `qsl_v1.updatedAt` data timestamp carried
+  by each delivery frame.  It is required and must be positive on a client
+  local-envelope frame and is optional on node-to-node frames; each notice keeps
+  the value from its own frame.  It is the source of the client's per-node
+  catch-up cursor (section 6), distinct from both the record's local `updatedAt`
+  and the frame header `issuedAt`.  The `local` and `published` fields on
+  `signedBy` entries are node-only state and are omitted in client records.
+- Advisories are keyed by their canonical `advisory` identity (reason, resubmit,
+  revision), merge identical `signedBy` entries, keep differing advisories
+  separate, and are retained forever.  Each advisory's parallel `revision`
+  array matches the `qsl.call1`/`qsl.call2` revisions; a higher revision creates
+  a new QSL record and client links mark the older one superseded per QSO.
 - `pendingSignedBy` exists only for reading older records.  In M6 missing keys
   are handled by the in-memory pending message queue and key queries, not by
   persisting pending signatures.
@@ -270,9 +283,16 @@ The client keeps per-node cursors in `<client.qslsDir>/qsl-cursors`:
 
 - The cursor for a node is the greatest payload `qsl_v1.updatedAt` among frames
   the client accepted and stored from that node; it is never header `issuedAt`
-  and never moves backward.  A frame without a positive `updatedAt`, from an
-  invalid node id source, or with no verified top-level QSL signature does not
-  advance it.
+  and never moves backward.  A client local-envelope frame without a positive
+  payload `updatedAt`, or with no verified top-level QSL signature, is rejected
+  and not stored, so it does not advance the cursor.  A frame from a source that
+  is not a valid node id also does not advance it.  An accepted idempotent
+  duplicate still advances the cursor if its payload `updatedAt` is greater,
+  because it was processed and verified even when the record itself did not
+  change.
+- A corrupt or unreadable `qsl-cursors` file makes cursor lookup fail; move the
+  file aside while the client is not running to restart that node at `after=0`,
+  or use `--since` for an explicit starting point.
 - `dqvn-client subscribe` sends
   `after = max(0, saved_cursor - client.qslCursorSkewSec)` for that node
   (default skew overlap 86400 seconds, one day; 0 disables overlap).  A node
@@ -286,7 +306,11 @@ The client keeps per-node cursors in `<client.qslsDir>/qsl-cursors`:
   the peer disconnects.  It consumes all queued catch-up frames rather than
   stopping at the response.  Accepted QSLs are linked against local QSO
   records and update `revisionNeeded`/`superseded` through the per-link rules
-  in `docs/client-persistence.md` section 5.1.
+  in `docs/client-persistence.md` section 5.1.  Linking writes only the QSO
+  record: each `qslRefs` entry carries `qslRecordId`, `recordedAt`, `ambiguous`
+  and per-link `superseded`; `revisionNeeded` is the minimum revision requested
+  by an active linked advisory.  The QSL record itself is never modified by
+  linking and carries no reverse reference.
 
 ## 7. Key lookup and caches
 
@@ -359,14 +383,21 @@ client `callsignKeys/` directory holds private keys.
   alone.  Restoring submissions from a snapshot without restoring QSL state is
   still safe: startup reconciliation regenerates this node's own QSLs and
   ledger results from the imported submissions.
+- For a consistent client snapshot, stop client commands and copy
+  `client/qsos/`, `client/qsls/` (records, `qsl-clock` and `qsl-cursors`),
+  `callsignKeys/` and the client identity in `config.jsonc`.  `callsignKeys/`
+  holds private keys.  Deleting `qsl-cursors` only forces a resync from
+  `after=0`; deleting `client/qsls/` loses stored QSLs, which a later
+  subscription can re-fetch; deleting `client/qsos/` loses resume state and the
+  one-way `qslRefs`/`revisionNeeded` links, although stored QSL records remain.
 - The ledger (`node.qslStateDir`) is safe to delete or lose while the node is
   stopped: startup revalidates the submission store and merges/recreates QSLs
   idempotently.  It can be backed up with `qslsDir` to avoid that expensive
   recheck.
-- `qsl-clock` is initialized automatically when missing.  If it is corrupt,
-  stop the node and remove it; the next write reinitializes it from the greatest
-  `updatedAt` among valid records.  Do not hand-edit a record while the node is
-  running.
+- A QSL store's `qsl-clock` is initialized automatically when missing.  If it
+  is corrupt, stop the owning process and remove it; the next write reinitializes
+  it from the greatest `updatedAt` among valid records.  Do not hand-edit a
+  record while the owning process is running.
 - A corrupt QSL record is skipped with a warning during scans and rejected on a
   direct load of its id.  Stop the node, move the file aside for inspection,
   and restart.  If the QSL came from this node's own submissions, startup
@@ -410,6 +441,13 @@ log for `subscribeReq_v1 sent ... after=`, `queued ... catch-up frame(s)` and
 - Use `dqvn-client subscribe --since 0` for a full resync.
 - Confirm the node has the record in `node.qslsDir` and its stored `updatedAt`
   is at least the requested `after`.
+- Frames missing a positive payload `updatedAt` are dropped by the client and
+  do not advance the cursor; check the client log for the rejection reason.
+
+**The client fails with `cannot read QSL cursor`.**  The
+`<client.qslsDir>/qsl-cursors` file is corrupt or unreadable.  With no client
+command running, move the file aside (or edit out the bad node entry) to start
+that node from `after=0`, or use `--since`; the next subscription rewrites it.
 
 **`skipping signature ... unknown node key` or an invalid QSL signature.**
 Look for `QslReceiver: ... skipping signature ...` and `key query` lines.

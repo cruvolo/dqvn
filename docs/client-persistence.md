@@ -3,7 +3,9 @@
 File: client-persistence.md
 Author: Chris Ruvolo K2CR
 License: LGPLv3 only (intended for lib/ integration)
-Status: IP1-IP8 implemented (M5 QSO records and M6 QSL store, ingestion and linking).
+Status: IP1-IP8 implemented (M5 QSO records and M6 QSL store, ingestion and linking);
+IP9 documentation updated for the shared QSL store, advisories/revisions, per-link
+supersession and per-node payload-`updatedAt` cursors.
 
 ## 1. Scope and invariants
 
@@ -96,7 +98,8 @@ For example `h = 8f3a91...` is `client/qsos/8/f/3/a91....json`. Three single-nib
 levels (fan-out 16, at most 4096 directories), and the remaining 61 nibbles as the file stem.
 At 100,000 records the average leaf directory holds about 24 files. Lowercase hex is used
 because base64 would collide on case-insensitive filesystems (macOS, Windows). Only `.json`
-files are store data; stale temp files are ignored and cleaned up.
+files are store data; non-record store state (`qsl-clock`, `qsl-cursors`) has no `.json`
+suffix and is ignored by record scans; stale temp files are ignored and cleaned up.
 
 ## 3. QSO record ID and submission file path
 
@@ -297,7 +300,9 @@ One file per distinct QSL content:
       "updatedAt": 1796918050,                 // payload updatedAt; required on client delivery
       "receivedAt": 1796920001
     }
-  ]
+  ],
+  "firstSeenAt": 1796920001,                   // client clock when first stored
+  "updatedAt": 1796920010                    // local store update time (monotonic clock)
 }
 ```
 
@@ -306,24 +311,24 @@ round-trip cannot guarantee byte-for-byte equality, keep the received serializat
 parsed form.  Per-call `band`, `mode` and `revision` are required; optional `sat`, `crossBand` and
 `crossMode` fields are carried as-is.  The wire `signedBy[].id` maps
 to `nodeId`, and wire `signedBy[].publicKeyFingerprint` maps to `nodePublicKeyFingerprint`
-(a node public key fingerprint, never a callsign signing key fingerprint).  `notices[].updatedAt`
-is the payload's top-level `updatedAt` data timestamp when the frame carried one (required on
-client local-envelope frames; optional for node-to-node frames and absent in older records); it
-is the cursor source, distinct from the record's own local `updatedAt` update time.  The file contains
-no QSO record ID, no callsign signing key fingerprint, no `matchHash`, no local QSO
+(a node public key fingerprint, never a callsign signing key fingerprint).  The `local` and
+`published` fields on a `signedBy` entry are node-only publication state and are omitted in
+client records.  `notices[].updatedAt` is the payload's top-level `updatedAt` data timestamp
+when the frame carried one (required and positive on client local-envelope frames; optional
+for node-to-node frames and absent in older records); it is the cursor source, distinct from
+the record's own local `updatedAt` update time.  The record's `updatedAt` is assigned from the
+shared store-wide monotonic clock in `<client.qslsDir>/qsl-clock` (a JSON object
+`{"lastAssignedUpdatedAt":<unix seconds>}`); every new record or new verified signature or
+advisory advances it, while duplicate signatures, advisories and notices do not.  The file
+contains no QSO record ID, no callsign signing key fingerprint, no `matchHash`, no local QSO
 timestamp, and no reference back to a submission record.
 
-### 5.2 Per-node catch-up cursors
-
-The client keeps its QSL catch-up cursors in `<client.qslsDir>/qsl-cursors`, a JSON object
-`{"format":"dqvn-qsl-cursors","version":1,"nodes":{"N_...":<positive unix seconds>}}`.
-The file has no `.json` suffix so the QSL record scan ignores it; it is written atomically and
-owner-only.  Each node's cursor is the greatest payload `updatedAt` among frames the client has
-processed and stored from that node, never header `issuedAt` and never moving backward.  The
-`subscribe` command sends `after = max(0, cursor - client.qslCursorSkewSec)` for a known node;
-an unseen node starts with `after = 0`, and `--since` supplies an explicit lower bound instead.
-An interrupted catch-up therefore resumes from its last processed frame, with inclusive overlap
-covering the boundary and duplicate frames deduplicated by the QSL store.
+Advisories are merged by their canonical `advisory` identity (`reason`, `resubmit`,
+`revision`, excluding `signedBy`): identical advisories accumulate their verified
+`signedBy` entries, differing advisories remain separate entries, and advisories are retained
+forever.  An advisory's `resubmit` and `revision` arrays are parallel; each revision equals
+the matching `qsl.call1` or `qsl.call2` revision.  An unknown advisory `reason` is kept and
+logged without triggering resubmit action.
 
 ### 5.1 QSO-to-QSL references
 
@@ -374,6 +379,24 @@ submission record (section 4):
   ambiguous reference is reported as ambiguous and either excluded by the exporter or
   marked for operator resolution; the lack of a finer match is the accepted secrecy cost.
 
+### 5.2 Per-node catch-up cursors
+
+The client keeps its QSL catch-up cursors in `<client.qslsDir>/qsl-cursors`, a JSON object
+`{"format":"dqvn-qsl-cursors","version":1,"nodes":{"N_...":<positive unix seconds>}}`.
+The file has no `.json` suffix so the QSL record scan ignores it; it is written atomically and
+owner-only.  Each node's cursor is the greatest payload `updatedAt` among frames the client has
+processed and stored from that node, never header `issuedAt` and never moving backward.  A
+client local-envelope frame without a positive payload `updatedAt`, or with no verified
+top-level QSL signature, is rejected and not stored, so it does not advance the cursor.  An
+accepted frame that is an idempotent duplicate still advances the cursor when its payload
+`updatedAt` is greater, because it was verified even though the record did not change.  The
+`subscribe` command sends `after = max(0, cursor - client.qslCursorSkewSec)` for a known node;
+an unseen node starts with `after = 0`, and `--since` supplies an explicit lower bound instead.
+An interrupted catch-up therefore resumes from its last processed frame, with inclusive overlap
+covering the boundary and duplicate frames deduplicated by the QSL store.  A corrupt cursor file
+fails cursor lookup; moving it aside while the client is stopped starts the node again at
+`after = 0`.
+
 ## 6. Expected operations
 
 Submission store, addressed through a library class (not raw JSON manipulation by callers):
@@ -407,17 +430,26 @@ Submission store, addressed through a library class (not raw JSON manipulation b
 QSL store:
 
 - `qsl_record_id(qsl)` -- canonicalize and hash; return the QSL record ID and path.
-- `upsert_notice(payload, msgMeta)` -- load or create by `qslRecordId`, merge `signedBy`
-  entries deduplicated by `(nodeId, signature, nodePublicKeyFingerprint)`, append the notice
-  metadata (`msgId`, `sourceNodeId`, `issuedAt`, `receivedAt`), preserve the exact `qsl`
-  serialization (raw text kept if parse/dump is not byte-identical), and write atomically.
+- `upsert_notice(payload, msgMeta)` -- load or create by `qslRecordId`, merge verified
+  `signedBy` entries deduplicated by `(nodeId, signature, nodePublicKeyFingerprint)`, merge
+  advisories by canonical advisory identity (merging identical `signedBy` entries, keeping
+  differing advisories separate and retaining them forever), append the notice metadata
+  (`msgId`, `sourceNodeId`, `issuedAt`, optional payload `updatedAt`, `receivedAt`), preserve
+  the exact `qsl` serialization (raw text kept if parse/dump is not byte-identical), assign
+  `firstSeenAt`/`updatedAt` through the monotonic store clock (advancing on a new record or
+  new verified signature/advisory, not on duplicates), and write atomically.
+- `add_signature` / `add_advisory_signature` / `resolve_pending_signature` /
+  `resolve_pending_advisory_signature` -- merge a verified or legacy pending signature and
+  advance `updatedAt` for new verified signatures; pending fields are readable but the
+  receiver no longer populates them.
 - `load(qslRecordId)` / `exists(qslRecordId)` / `list()` / `scan(callback)`.
 - `remove(qslRecordId)` -- maintenance.
 - `match_qsos_in_memory(qsl, candidate QSO identifier fields)` -- pure function filtering
   submitted QSO identifier fields by the QSL's exposed fields (unordered callsign pair,
-  `qsoDateUtc`, `band`, `mode`, and later any fields QSL exposes); returns zero, one, or
-  multiple candidate QSO records plus whether the result is ambiguous. It writes nothing and
-  the caller records any reference only in the submission record's `qslRefs`.
+  `qsoDateUtc`, each side's `band` and `mode`, the top-level `sat`, and optional exact
+  awards); returns zero, one, or multiple candidate QSO records plus whether the result is
+  ambiguous. It writes nothing and the caller records any reference only in the submission
+  record's `qslRefs`.
 
 Cross-store rules: no write operation touches both stores; the QSL store never receives a
 callsign signing key fingerprint, `matchHash`, QSO record ID, or submission reference;
@@ -569,8 +601,8 @@ data and operations they build on.
 |-----|------|-------|---------------------------|---------|
 | IP1 | Config keys for the two stores | #73 | `lib/include/Config.h`, `lib/src/config/` | - |
 | IP2 | Shared record-file helpers | #74 | `lib/src/ClientRecordFile.h/.cpp` | IP1 |
-| IP3 | Submission record model and codec | #75 | SubmissionRecordStore.h, .cpp | IP2 |
-| IP4 | Submission store operations | #76 | `lib/src/SubmissionRecordStore.cpp` | IP3 |
+| IP3 | Submission record model and codec | #75 | `QsoRecordStore.h`, `.cpp` | IP2 |
+| IP4 | Submission store operations | #76 | `lib/src/QsoRecordStore.cpp` | IP3 |
 | IP5 | QSL record model and store | #77 | `QslRecordStore.h`, `.cpp` | IP2 |
 | IP6 | Client `submission` integration | #78 | `client/src/dqvn-client.cpp` | IP1, IP4 |
 | IP7 | Client QSL ingestion | #79 | `client/src/dqvn-client.cpp` | IP1, IP5 |
@@ -617,10 +649,10 @@ cheap QSO/QSL record IDs, never Argon2id.
 
 ### IP3: Submission record model and codec
 
-Public data types in `SubmissionRecordStore.h` mirroring section 4:
+Public data types in `QsoRecordStore.h` mirroring section 4:
 
 - `QsoIdentifier` (network and normalized QSO fields, `qsoTimestamp`, `utcDate`)
-- `QslRef` (`qslRecordId`, `recordedAt`, `ambiguous`)
+- `QslRef` (`qslRecordId`, `recordedAt`, `ambiguous`, `superseded`)
 - `SubmissionBucket` (`bucketTimestamp`, `matchHash`)
 - `SubmissionAck` (all ACK/NACK fields with `nodeId` and optional `highestRevision`),
   `SubmissionError` (with `nodeId`)
@@ -629,7 +661,7 @@ Public data types in `SubmissionRecordStore.h` mirroring section 4:
 - `SubmissionRevision` (revision, awards, `callsignSigningKeyFingerprint`, submission
   timestamps, frames)
 - `SubmissionRecord` (`recordVersion`, `qsoRecordId`, `QsoIdentifier`, created/updated,
-  buckets, revisions, `qslRefs`)
+  buckets, revisions, `qslRefs`, optional `revisionNeeded`)
 
 Functions and behavior:
 
@@ -650,7 +682,7 @@ Functions and behavior:
 
 ### IP4: Submission store operations
 
-`SubmissionRecordStore(const std::string& dir)` folded into `libdqvn.so` (add the sources to
+`QsoRecordStore(const std::string& dir)` folded into `libdqvn.so` (add the sources to
 `lib/src/Makefile`) provides the section 6 operations: `qso_record_id`/`path_for`, `exists`,
 `load`, `create`, `update`, `scan`, `remove`, `upsert_qsl_ref`, `remove_qsl_ref`, and the
 higher-level helpers:
@@ -701,12 +733,20 @@ into `libdqvn.so`) implements section 5:
   UTF-8 JSON; omit null/missing/empty `sat`; reject present false cross flags and float awards),
   compute the domain-tagged SHA-256, return the lowercase hex QSL record ID and nibble path
   under `qslsDir`; the wire URL-safe base64 `qsl_v1.id` is the same 32-byte digest.
-- Public types `QslRecord`, `QslSignedByEntry {nodeId, signature,
-  nodePublicKeyFingerprint}`, `QslNotice {msgId, sourceNodeId, issuedAt, receivedAt}`.
+- Public types `QslRecord` (including `firstSeenAt`, `updatedAt` and `advisories`),
+  `QslSignedByEntry {nodeId, signature, nodePublicKeyFingerprint}` (with node-only
+  `local`/`published` flags), `QslNotice {msgId, sourceNodeId, issuedAt, updatedAt,
+  receivedAt}`, and `QslAdvisoryRecord`.
   `upsert_notice(payload, msgMeta)` loads or creates the file under the store lock, merges
-  `signedBy` entries deduplicated by `(nodeId, signature, nodePublicKeyFingerprint)`, appends
-  notice metadata, preserves the exact `qsl` serialization (raw text kept if the
-  parse/dump round-trip is not byte-identical), and writes atomically.
+  verified `signedBy` entries deduplicated by `(nodeId, signature,
+  nodePublicKeyFingerprint)`, merges advisories by canonical advisory identity and retains
+  them forever, appends notice metadata including the optional payload `updatedAt`, advances
+  `updatedAt` through the persisted monotonic `<qslsDir>/qsl-clock` for a new record or new
+  verified signature/advisory, preserves the exact `qsl` serialization (raw text kept if the
+  parse/dump round-trip is not byte-identical), and writes atomically.  `add_signature`,
+  `add_advisory_signature` and the pending-signature resolution helpers maintain the same
+  merge rules; legacy pending fields remain readable but the receiver does not populate
+  them.
 - `load`, `exists`, `scan`, `remove`; malformed input throws with the path.
 - The public API has no parameter or field for a callsign signing key fingerprint,
   `matchHash`, QSO record ID, or `qslRefs`; those types do not exist in this header. The
@@ -719,7 +759,7 @@ into `libdqvn.so`) implements section 5:
 In `client/src/dqvn-client.cpp`:
 
 1. Keep the existing option parsing and callsign signing key selection. Construct
-   `SubmissionRecordStore` from `cfg.client_submissions_dir()`.
+   `QsoRecordStore` from `cfg.client_qsos_dir()`.
 2. Normalize and validate the QSO before the store lookup, compute the QSO record ID, and load
    the record. Run the `should_skip` decision before `Qso::create_submissions()` so a skipped
    QSO never pays Argon2id.
@@ -748,13 +788,16 @@ In `client/src/dqvn-client.cpp`:
 
 Replace the log-only `handle_qsl` body with: decode the `QslPayload` (already validated by the
 connection), obtain the `QslRecordStore` from the configured `qslsDir`, and
-`upsert_notice(payload, {msgId, src, issuedAt, now})`. The `src` is stored as
-`sourceNodeId` (node ID). The handler passes only the payload and message metadata; it never
-passes the callsign signing key, its fingerprint, a QSO record ID, or a submission record.
-After the QSL is stored, invoke the IP8 linking step. Storage errors are logged as errors and
-do not tear down the connection. `handle_qsl`'s log line remains. Multiple notices for the
-same `qsl` merge in the file; a different `qsl` (awards changed in a later revision) creates a
-separate file and can add another reference.
+`upsert_notice(payload, {msgId, sourceNodeId: src, issuedAt, updatedAt: payload.updatedAt,
+receivedAt: now})`. A client local-envelope frame must carry a positive payload `updatedAt`
+and verify at least one top-level QSL signature; otherwise it is rejected and not stored.
+The handler passes only the payload and message metadata; it never passes the callsign
+signing key, its fingerprint, a QSO record ID, or a submission record. After the QSL is
+stored, invoke the IP8 linking step and advance the per-node cursor from the payload
+`updatedAt`. Storage errors are logged as errors and do not tear down the connection.
+`handle_qsl`'s log line remains. Multiple notices for the same `qsl` merge in the file; a
+different `qsl` (awards changed in a later revision) creates a separate file and can add
+another reference.
 
 ### IP8: One-way QSO-to-QSL references and linking
 

@@ -1397,12 +1397,16 @@ remains of T30 is the acknowledgement wait (`client.submitAckTimeout`) and the
 DQ11 local submission record, both of which need the node's ack (T26) to have
 something to wait for; they stay with gh issue #26.
 
-T30 implementation status (gh issues #73-#76, #78): `client.qsosDir` and
+T30 implementation status (gh issues #73-#76, #78, #100): `client.qsosDir` and
 `client.qslsDir` config keys, `ClientRecordFile` helpers, `QsoRecord` /
 `QsoRecordStore` model and operations, and the client `submission` record
 integration (skip before hashing, `--force-send`, resume, ACK/NACK/error
-recording, `--debug` diagnostics) are in place.  QSL ingestion and linking
-(IP5, IP7, IP8) are M6.
+recording, `--debug` diagnostics) are in place.  The M6 follow-on work in
+`docs/client-persistence.md` -- QSL record store and shared QSL id/raw bytes/
+advisories/revisions (IP5), client QSL ingestion (IP7), one-way `qslRefs`
+linking with per-link supersession and `revisionNeeded` (IP8), and per-node
+payload-`updatedAt` cursors with `subscribe --since` (T60) -- is also
+implemented.
 
 T31 -- `client/tests/test_client_submit.cpp` with a fake node socket, in the
 style the existing client tests use (`test_client.cpp` already stands up a fake
@@ -1431,7 +1435,11 @@ changed award object is a candidate new revision rather than a silent duplicate.
 T31 implementation status: `lib/tests/test_config.cpp`,
 `test_client_record_file.cpp`, `test_qso_record_store.cpp`,
 `test_qso_record_store_ops.cpp` and `client/tests/test_client_persistence.cpp`
-cover the completed M5 persistence work.
+cover the completed M5 persistence work.  The M6 client-persistence coverage is
+in `lib/tests/test_qsl_record_store.cpp`, `test_qsl_linking.cpp`,
+`test_qsl_cursor.cpp` and `client/tests/test_client_qsl_ingestion.cpp` /
+`test_client_qsl_subscribe.cpp` (with the QSL model and ledger suites beside
+them).
 
 ### Phase 5: Node-to-node synchronization
 

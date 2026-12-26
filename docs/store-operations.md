@@ -218,18 +218,17 @@ dqvn-node-store --config "$CONFIG" restore /var/backups/dqvn/2026-12-20
 
 ## 4. Configuration keys
 
-The new M5 keys are defined in `lib/src/config/config-default.jsonc`, which is
-the source of truth for defaults.  The node reads them at startup; restart a
-node to apply a changed key.
+The M5 and M6 keys are defined in `lib/src/config/config-default.jsonc`, which
+is the source of truth for defaults.  The node and client read them at startup
+(or per client command); restart a process to apply a changed key.  The M6 QSL
+keys are covered operationally in `docs/qsl-operations.md`; the client
+persistence keys are specified in `docs/client-persistence.md`.
 
-Store and checkpoint:
+Submission store and checkpoint (M5):
 
 | Key | Default | Meaning |
 |---|---:|---|
 | `node.submissionsDir` | `%%CONFIGDIR%%/submissions` | Root of the submission store |
-| `node.qslStateDir` | `%%CONFIGDIR%%/qsl-state` | Root of node-local QSL verification state (production/verification ledger) |
-| `node.qslsDir` | `%%CONFIGDIR%%/qsls` | Root of the node's stored QSL records |
-| `node.maxQslSignatures` | 256 | Maximum signatures (QSL plus advisory) in one outgoing `qsl_v1` frame; client delivery splits larger records across frames |
 | `node.treeCacheMiB` | 8 | Validated tree-cache reserve; M5 holds the whole 4 MiB table |
 | `node.bucketIndexCacheMiB` | 64 | Validated reserve for the bucket index cache; not built in M5 |
 | `node.maxEntriesPerBucket` | 1000000 | Refuse more entries to one bucket with `ERR_BUCKET_FULL` |
@@ -241,8 +240,6 @@ Store and checkpoint:
 | `node.storeMaxMiB` | 10240 | Store on-disk cap (10 GiB); fatal at start, pauses while running |
 | `node.quiesceTimeoutSec` | 600 | Safety net that resumes a store left quiesced for an export |
 | `node.callsignPubKeyCacheSize` | 128 | Callsign signing keys cached in memory (0 disables) |
-| `node.pendingMessageMax` | 256 | Maximum pending messages waiting for missing key material |
-| `node.pendingMessageTimeoutSec` | 30 | Seconds a pending message waits before its final processing attempt |
 
 Sync and transport:
 
@@ -254,20 +251,30 @@ Sync and transport:
 | `node.syncMaxBuckets` | 512 | Most bucket ranges one sync request may ask for |
 | `node.maxTtl`, `node.maxNodes`, `node.maxClients` | | Other transport limits; see `config-default.jsonc` |
 
-Client keys added with the M5 submission and persistence work:
+QSL, catch-up and key query (M6):
+
+| Key | Default | Meaning |
+|---|---:|---|
+| `node.qslStateDir` | `%%CONFIGDIR%%/qsl-state` | Root of node-local QSL verification state (production/verification ledger) |
+| `node.qslsDir` | `%%CONFIGDIR%%/qsls` | Root of the node's stored QSL records and `qsl-clock` |
+| `node.maxQslSignatures` | 256 | Maximum signatures (QSL plus advisory) in one outgoing `qsl_v1` frame; client delivery splits larger records across frames |
+| `node.pendingMessageMax` | 256 | Maximum pending messages waiting for missing key material |
+| `node.pendingMessageTimeoutSec` | 30 | Seconds a pending message waits before its final processing attempt |
+| `client.qslsDir` | `%%CONFIGDIR%%/client/qsls` | Received QSL records, `qsl-clock` and per-node catch-up cursors |
+| `client.qslCursorSkewSec` | 86400 | Skew overlap subtracted from a node's saved payload-`updatedAt` QSL cursor |
+| `client.catchupTimeoutSec` | 30 | Seconds the subscription command waits for `subscribeResp_v1` |
+| `client.catchupIdleTimeoutSec` | 2 | Quiet period after the response or last accepted `qsl_v1` frame before closing |
+| `client.pendingMessageMax` | 256 | Maximum pending messages waiting for missing key material |
+| `client.pendingMessageTimeoutSec` | 30 | Seconds a pending message waits before its final processing attempt |
+
+Client submission and persistence (M5):
 
 | Key | Default | Meaning |
 |---|---:|---|
 | `client.callsignKeyDir` | `%%CONFIGDIR%%/callsignKeys` | Per-callsign private PEM keys, 0700/0600 |
-| `client.qsosDir` | `%%CONFIGDIR%%/client/qsos` | Local QSO submission records (skip/resume) |
-| `client.qslsDir` | `%%CONFIGDIR%%/client/qsls` | Received QSL records and per-node catch-up cursors |
-| `client.qslCursorSkewSec` | 86400 | Skew overlap subtracted from a saved QSL catch-up cursor |
-| `client.catchupTimeoutSec` | 30 | Seconds the subscription command waits for `subscribeResp_v1` |
-| `client.catchupIdleTimeoutSec` | 2 | Quiet period after the response or last `qsl_v1` frame before closing |
+| `client.qsosDir` | `%%CONFIGDIR%%/client/qsos` | Local QSO submission records (skip/resume), one-way `qslRefs` links and `revisionNeeded` |
 | `client.submitAckTimeout` | 25 | Seconds the client listens for submission acknowledgements after sending |
 | `client.initialTtlMultihop` | 30 | TTL of the client's outbound broadcasts |
-| `client.pendingMessageMax` | 256 | Maximum pending messages waiting for missing key material |
-| `client.pendingMessageTimeoutSec` | 30 | Seconds a pending message waits before its final processing attempt |
 
 `client.submitAckTimeout` (with `--ack-timeout` overriding it for one run) sets
 how long the client keeps the connection open after sending to listen for
@@ -327,9 +334,11 @@ Notes and failure handling:
   you.
 - Do not run a deep `verify` against the same root while an export is copying.
 - A backup is not a backup of the node's configuration, identity key, client
-  callsign keys, QSL record store (`node.qslsDir`), QSL verification ledger
+  callsign keys, client QSO/QSL stores (`client.qsosDir`, `client.qslsDir`),
+  QSL record store (`node.qslsDir`), QSL verification ledger
   (`node.qslStateDir`) or peer cache; archive those separately with the
-  appropriate permissions.  See `docs/qsl-operations.md` section 9.
+  appropriate permissions.  See `docs/qsl-operations.md` section 9 and
+  `docs/client-persistence.md` for client backup guidance.
 
 ## 6. Restore runbook
 

@@ -166,8 +166,16 @@ Revised 2026-12-19, per gh issues #73-#76 and #78: the M5 local submission
 record is implemented per `docs/client-persistence.md` (IP1-IP4, IP6):
 `client.qsosDir` holds one nibble-sharded JSON record per QSO, the client skips
 held QSOs before Argon2id (`--force-send` overrides), resumes unheld buckets,
-and records frames, acks and errors.  The QSL store (`client.qslsDir`), client
-QSL ingestion and one-way `qslRefs` linking remain M6 work.
+and records frames, acks and errors.
+
+Revised 2026-12-26, per gh issues #77, #79, #80, #100 and #101: the M6 client
+persistence work is implemented per `docs/client-persistence.md` (IP5, IP7,
+IP8): `client.qslsDir` holds the shared QSL record store (canonical QSL id,
+raw signed qsl bytes, advisories and revisions, monotonic `qsl-clock`),
+client QSL ingestion verifies and merges notices and advisories, one-way
+`qslRefs` linking tracks ambiguity, per-link supersession and `revisionNeeded`
+without writing back to QSL files, and `qsl-cursors` tracks the greatest
+processed payload `updatedAt` per node for catch-up with `subscribe --since`.
 
 ## DQ12: Should synced records be re-flooded or acknowledged?
 
