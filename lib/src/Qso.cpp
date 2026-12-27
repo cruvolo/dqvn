@@ -391,7 +391,13 @@ namespace dqvn
     bool
     is_valid_canonical_callsign(const std::string& callsign)
     {
-        if (callsign.empty() || normalize_callsign(callsign) != callsign)
+        // Bound the input before normalize() and std::regex_match().  The
+        // regex executor recurses per repeated segment/character in libstdc++,
+        // so an unbounded string can exhaust the stack; a callsign is never
+        // longer than kMaxCallsignLength (gh issue #119).
+        if (callsign.empty() || callsign.size() > kMaxCallsignLength)
+            return false;
+        if (normalize_callsign(callsign) != callsign)
             return false;
         // The normalized callsign is uppercase ASCII with '/' separators.  The
         // grammar is the adapted form of the callsign regex from T49a:
@@ -400,9 +406,14 @@ namespace dqvn
         // letters, and zero or more portable/qualifier suffixes (for example
         // "K2CR/7" or "W1AW/7/M").  Non-ASCII characters (including the
         // slashed O in the source regex) cannot appear after normalize().
-        static const std::regex pattern(
-            "^([A-Z0-9]+/)*[0-9]?[A-Z]{1,2}[0-9]{1,4}[A-Z]+(/[A-Z0-9]+)*$");
-        return std::regex_match(callsign, pattern);
+        try {
+            static const std::regex pattern(
+                "^([A-Z0-9]+/)*[0-9]?[A-Z]{1,2}[0-9]{1,4}[A-Z]+(/[A-Z0-9]+)*$");
+            return std::regex_match(callsign, pattern);
+        } catch (const std::regex_error& e) {
+            Log::error() << "is_valid_canonical_callsign: regex failure: " << e.what();
+            return false;
+        }
     }
 
     bool

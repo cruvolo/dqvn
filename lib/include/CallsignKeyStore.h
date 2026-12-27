@@ -79,7 +79,8 @@ namespace dqvn
         // normalized callsign with each '/' replaced by '_', and the ".pem"
         // extension.  Throws std::invalid_argument when `callsign` holds no
         // callsign character at all (an empty argument, or punctuation only),
-        // since there is no name such a callsign could be stored under.
+        // since there is no name such a callsign could be stored under, or
+        // when the normalized callsign is longer than kMaxCallsignLength.
         static std::string key_file_name(const std::string& callsign);
 
         // The full path of `callsign`'s key file.  Throws as key_file_name()

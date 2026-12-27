@@ -77,6 +77,7 @@ class MessageFramingSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testPayloadParseErrorStaysPayloadError);
     CPPUNIT_TEST(testNonObjectPayloadDocumentIsRecognized);
     CPPUNIT_TEST(testTypedPayloadFieldErrors);
+    CPPUNIT_TEST(testOverlongCallsignPayloadRejected);
     CPPUNIT_TEST(testValidFrameIsAccepted);
     CPPUNIT_TEST_SUITE_END();
 
@@ -90,6 +91,7 @@ public:
     void testPayloadParseErrorStaysPayloadError();
     void testNonObjectPayloadDocumentIsRecognized();
     void testTypedPayloadFieldErrors();
+    void testOverlongCallsignPayloadRejected();
     void testValidFrameIsAccepted();
 };
 
@@ -298,6 +300,41 @@ MessageFramingSuite::testTypedPayloadFieldErrors()
                                           "nodeHello_v1"),
                        ERR_BAD_FIELD,
                        "nodeHello payload \"id\" is a number");
+}
+
+void
+MessageFramingSuite::testOverlongCallsignPayloadRejected()
+{
+    using namespace dqvn;
+
+    // The gh issue #119 reproduction: a qsl_v1 payload whose call1.callsign is
+    // 12,000 repeated "A/" segments (about 32 KiB in the frame) must fail
+    // with a normal payload error rather than crashing in std::regex_match().
+    const ComponentState state = make_test_state("N_overlongcall");
+    std::string overlong;
+    overlong.reserve(24002);
+    for (int i = 0; i < 12000; ++i)
+        overlong += "A/";
+    overlong += "1";
+    const std::string id =
+        dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(32, 0));
+    const std::string payload =
+        "{\"id\":\"" + id + "\",\"qsl\":{\"qsoDateUtc\":\"2026-04-10\","
+        "\"call1\":{\"callsign\":\"" + overlong + "\","
+        "\"band\":\"40m\",\"mode\":\"FT8\",\"revision\":0,"
+        "\"awards\":{}},\"call2\":{\"callsign\":\"K1ABC\","
+        "\"band\":\"40m\",\"mode\":\"FT8\",\"revision\":0,"
+        "\"awards\":{}}},\"signedBy\":[]}";
+    const std::string frame =
+        frame_with_payload(state, "overlong-call", payload, "qsl_v1");
+    try {
+        Message::deserialize(frame);
+        CPPUNIT_FAIL("overlong callsign payload was accepted");
+    } catch (const ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(int(ERR_BAD_PAYLOAD_JSON), e.error_num());
+        CPPUNIT_ASSERT(std::string(e.what()).find("invalid_callsign") != std::string::npos);
+        CPPUNIT_ASSERT(std::string(e.what()).find("qsl.call1.callsign") != std::string::npos);
+    }
 }
 
 void

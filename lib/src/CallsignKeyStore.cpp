@@ -128,6 +128,11 @@ namespace dqvn
                 "CallsignKeyStore: \"" + callsign + "\" holds no callsign character, so "
                 "there is no name to store a key under");
         }
+        if (name.size() > kMaxCallsignLength) {
+            throw std::invalid_argument(
+                "CallsignKeyStore: callsign is longer than "
+                + std::to_string(kMaxCallsignLength) + " characters");
+        }
 
         // '/' is the only character a normalized callsign can hold that a path
         // component cannot, so it is the only one that needs a substitute.

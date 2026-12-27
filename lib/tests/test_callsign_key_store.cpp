@@ -153,6 +153,19 @@ CallsignKeyStoreSuite::testKeyFileNameRejectsUnusableCallsign()
                          std::invalid_argument);
     CPPUNIT_ASSERT_THROW(dqvn::CallsignKeyStore::key_file_name("\xc3\xa9"),
                          std::invalid_argument);
+
+    // The normalized callsign may not exceed the protocol callsign length;
+    // otherwise an overlong wire or CLI value would become an overlong file
+    // name (gh issue #119).
+    const std::string at_limit = "K1" + std::string(62, 'A');
+    const std::string over_limit = "K1" + std::string(63, 'A');
+    CPPUNIT_ASSERT_EQUAL(at_limit + ".pem",
+                         dqvn::CallsignKeyStore::key_file_name(at_limit));
+    CPPUNIT_ASSERT_THROW(dqvn::CallsignKeyStore::key_file_name(over_limit),
+                         std::invalid_argument);
+    const std::string slashed = std::string(20000, 'A') + "/1";
+    CPPUNIT_ASSERT_THROW(dqvn::CallsignKeyStore::key_file_name(slashed),
+                         std::invalid_argument);
 }
 
 void

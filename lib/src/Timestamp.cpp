@@ -28,6 +28,14 @@ namespace dqvn
         // beyond any real QSO, so anything larger is a mistake.
         constexpr unsigned int kMaxBuckets = 1001;
 
+        // Maximum lengths of the timestamp shapes accepted below.  These bound
+        // the input before the std::regex shape check (gh issue #119): the
+        // regex executor recurses and must never see an unbounded string.
+        // ISO 8601: "YYYY-MM-DDTHH:MM:SSZ" is 20 characters.
+        // ADIF: "YYYYMMDD HHMMSS" is 15 characters.
+        constexpr std::size_t kMaxIsoTimestampLength = 20;
+        constexpr std::size_t kMaxAdifTimestampLength = 15;
+
         // Shared parse-and-convert step, mirroring the POC's
         // parse_iso_timestamp(): empty input, input of the wrong shape, and
         // input matching no format throw std::invalid_argument; an instant
@@ -55,6 +63,7 @@ namespace dqvn
         int64_t
         parse_with_formats(const std::string& timestamp,
                            const std::regex& shape,
+                           std::size_t max_length,
                            const char* const* formats,
                            size_t nformats,
                            const char* method)
@@ -63,9 +72,19 @@ namespace dqvn
                 throw std::invalid_argument(std::string("Timestamp::") + method +
                                             ": timestamp is empty");
 
-            if (!std::regex_match(timestamp, shape))
+            if (timestamp.size() > max_length) {
                 throw std::invalid_argument(std::string("Timestamp::") + method +
                                             ": malformed timestamp '" + timestamp + "'");
+            }
+
+            try {
+                if (!std::regex_match(timestamp, shape))
+                    throw std::invalid_argument(std::string("Timestamp::") + method +
+                                                ": malformed timestamp '" + timestamp + "'");
+            } catch (const std::regex_error& e) {
+                throw std::runtime_error(std::string("Timestamp::") + method +
+                                         ": regex failure: " + e.what());
+            }
 
             Platform& platform = Platform::instance();
             struct tm tm = {};
@@ -106,15 +125,21 @@ namespace dqvn
         // check pins every field to the two-digit width the formats document,
         // so the run-together forms strptime() would otherwise accept are
         // rejected before it runs.
-        static const std::regex kIsoShape(
-            "^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}Z?$");
-        static const char* const kIsoFormats[] = {
-            "%Y-%m-%dT%H:%M:%SZ",
-            "%Y-%m-%dT%H:%M:%S",
-            "%Y-%m-%d %H:%M:%SZ",
-            "%Y-%m-%d %H:%M:%S",
-        };
-        return parse_with_formats(timestamp, kIsoShape, kIsoFormats, 4, "parse_iso");
+        try {
+            static const std::regex kIsoShape(
+                "^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}Z?$");
+            static const char* const kIsoFormats[] = {
+                "%Y-%m-%dT%H:%M:%SZ",
+                "%Y-%m-%dT%H:%M:%S",
+                "%Y-%m-%d %H:%M:%SZ",
+                "%Y-%m-%d %H:%M:%S",
+            };
+            return parse_with_formats(timestamp, kIsoShape, kMaxIsoTimestampLength,
+                                      kIsoFormats, 4, "parse_iso");
+        } catch (const std::regex_error& e) {
+            throw std::runtime_error(std::string("Timestamp::parse_iso: regex failure: ")
+                                     + e.what());
+        }
     }
 
     int64_t
@@ -126,14 +151,20 @@ namespace dqvn
         // digits to their field widths and the separator to at most one space,
         // so "20260810 143" -- which strptime reads as 14:03 -- is rejected
         // rather than accepted.
-        static const std::regex kAdifShape("^[0-9]{8} ?[0-9]{4}([0-9]{2})?$");
-        // The seconds format must be tried first: with the HHMM format alone,
-        // an HHMMSS input would parse with its seconds silently ignored.
-        static const char* const kAdifFormats[] = {
-            "%Y%m%d %H%M%S",
-            "%Y%m%d %H%M",
-        };
-        return parse_with_formats(timestamp, kAdifShape, kAdifFormats, 2, "parse_adif");
+        try {
+            static const std::regex kAdifShape("^[0-9]{8} ?[0-9]{4}([0-9]{2})?$");
+            // The seconds format must be tried first: with the HHMM format alone,
+            // an HHMMSS input would parse with its seconds silently ignored.
+            static const char* const kAdifFormats[] = {
+                "%Y%m%d %H%M%S",
+                "%Y%m%d %H%M",
+            };
+            return parse_with_formats(timestamp, kAdifShape, kMaxAdifTimestampLength,
+                                      kAdifFormats, 2, "parse_adif");
+        } catch (const std::regex_error& e) {
+            throw std::runtime_error(std::string("Timestamp::parse_adif: regex failure: ")
+                                     + e.what());
+        }
     }
 
     std::vector<int64_t>

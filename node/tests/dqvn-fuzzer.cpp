@@ -1715,7 +1715,7 @@ test_established_attack(const ParsedTarget& target)
 static TestResult
 test_json_toxicity(const ParsedTarget& target)
 {
-    std::uniform_int_distribution<int> variant(0, 15);
+    std::uniform_int_distribution<int> variant(0, 16);
     const int v = variant(rng);
 
     std::string json;
@@ -1872,6 +1872,25 @@ test_json_toxicity(const ParsedTarget& target)
                 "{\"x\":" + fuzz_nested_arrays(63) + "}";
             json = fuzz_frame_with_payload("ping_v1", payload);
             desc = "decoded payload at default depth limit (64)";
+            break;
+        }
+        case 16: { // qsl_v1 payload with an overlong callsign (gh issue #119)
+            std::string call1;
+            call1.reserve(24002);
+            for (int i = 0; i < 12000; ++i)
+                call1 += "A/";
+            call1 += "1";
+            const std::string id = dqvn::Base64::encode_urlsafe(
+                std::vector<uint8_t>(32, 0));
+            const std::string payload =
+                "{\"id\":\"" + id + "\",\"qsl\":{\"qsoDateUtc\":\"2026-04-10\","
+                "\"call1\":{\"callsign\":\"" + call1 + "\","
+                "\"band\":\"40m\",\"mode\":\"FT8\",\"revision\":0,"
+                "\"awards\":{}},\"call2\":{\"callsign\":\"K1ABC\","
+                "\"band\":\"40m\",\"mode\":\"FT8\",\"revision\":0,"
+                "\"awards\":{}}},\"signedBy\":[]}";
+            json = fuzz_frame_with_payload("qsl_v1", payload);
+            desc = "qsl_v1 payload with overlong callsign (24002 chars)";
             break;
         }
     }

@@ -315,6 +315,18 @@ QslValidationSuite::testCallsignValidation()
     expect_payload_failure(p, dqvn::QslValidationReason::invalid_callsign,
                            "qsl.call1.callsign");
 
+    // 64 characters is the callsign limit (gh issue #119); the 64-character
+    // grammar-valid form is accepted and the 65-character form is refused.
+    p = dqvn_test::qsl_fixture_same_band_payload();
+    p["qsl"]["call1"]["callsign"] = "K1" + std::string(62, 'A');
+    refresh_payload_id(p);
+    CPPUNIT_ASSERT(dqvn::validate_qsl_payload_json(p).ok());
+
+    p = dqvn_test::qsl_fixture_same_band_payload();
+    p["qsl"]["call1"]["callsign"] = "K1" + std::string(63, 'A');
+    expect_payload_failure(p, dqvn::QslValidationReason::invalid_callsign,
+                           "qsl.call1.callsign");
+
     p = dqvn_test::qsl_fixture_same_band_payload();
     p["qsl"]["call2"]["callsign"] = "K1ABC";
     expect_payload_failure(p, dqvn::QslValidationReason::callsign_order,
@@ -335,6 +347,11 @@ QslValidationSuite::testCallsignValidation()
 
     p = dqvn_test::qsl_fixture_advisory_payload();
     p["advisories"][0]["advisory"]["resubmit"][0] = "k1abc";
+    expect_payload_failure(p, dqvn::QslValidationReason::invalid_callsign,
+                           "advisories[0].advisory.resubmit[0]");
+
+    p = dqvn_test::qsl_fixture_advisory_payload();
+    p["advisories"][0]["advisory"]["resubmit"][0] = "K1" + std::string(63, 'A');
     expect_payload_failure(p, dqvn::QslValidationReason::invalid_callsign,
                            "advisories[0].advisory.resubmit[0]");
 }
@@ -1242,6 +1259,20 @@ QslPairValidatorSuite::testPlaintextSchemaAndValues()
     {
         nlohmann::json bad = p1;
         bad["their_call"] = "K1";
+        expect_pair_failure(make_pair_data(bad, p2),
+                            dqvn::QslPairValidationReason::invalid_callsign,
+                            "first.their_call");
+    }
+    {
+        nlohmann::json bad = p1;
+        bad["my_call"] = "K1" + std::string(63, 'A');
+        expect_pair_failure(make_pair_data(bad, p2),
+                            dqvn::QslPairValidationReason::invalid_callsign,
+                            "first.my_call");
+    }
+    {
+        nlohmann::json bad = p1;
+        bad["their_call"] = "W2" + std::string(63, 'A');
         expect_pair_failure(make_pair_data(bad, p2),
                             dqvn::QslPairValidationReason::invalid_callsign,
                             "first.their_call");

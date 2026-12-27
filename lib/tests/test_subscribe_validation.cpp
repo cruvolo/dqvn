@@ -18,6 +18,7 @@
 #include "ComponentState.h"
 #include "Message.h"
 #include "ProtocolErrors.h"
+#include "Qso.h"
 #include "Subscription.h"
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -86,6 +87,7 @@ class SubscriptionPatternSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testValidPatternsAccepted);
     CPPUNIT_TEST(testInvalidPatternsRefused);
     CPPUNIT_TEST(testLengthAndCountBounds);
+    CPPUNIT_TEST(testCallsignLengthBound);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -94,6 +96,7 @@ public:
     void testValidPatternsAccepted();
     void testInvalidPatternsRefused();
     void testLengthAndCountBounds();
+    void testCallsignLengthBound();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(SubscriptionPatternSuite);
@@ -199,6 +202,37 @@ SubscriptionPatternSuite::testInvalidPatternsRefused()
         CPPUNIT_ASSERT_MESSAGE("pattern \"" + pattern + "\"",
                                !dqvn::is_valid_callsign_pattern(pattern));
     }
+}
+
+void
+SubscriptionPatternSuite::testCallsignLengthBound()
+{
+    // A callsign is at most kMaxCallsignLength characters.  The 64-character
+    // form below is grammatically valid (K, digit 1, then suffix letters); the
+    // 65-character form differs only by length and must be refused.  A long
+    // repeated-segment input is also refused before std::regex_match() runs
+    // (gh issue #119).
+    CPPUNIT_ASSERT_EQUAL(std::size_t(64), dqvn::kMaxCallsignLength);
+    const std::string at_limit = "K1" + std::string(62, 'A');
+    const std::string over_limit = "K1" + std::string(63, 'A');
+    CPPUNIT_ASSERT_EQUAL(std::size_t(64), at_limit.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(65), over_limit.size());
+    CPPUNIT_ASSERT(dqvn::is_valid_canonical_callsign(at_limit));
+    CPPUNIT_ASSERT(!dqvn::is_valid_canonical_callsign(over_limit));
+    CPPUNIT_ASSERT(dqvn::is_valid_callsign(at_limit));
+    CPPUNIT_ASSERT(!dqvn::is_valid_callsign(over_limit));
+    CPPUNIT_ASSERT(dqvn::is_valid_callsign_pattern(at_limit));
+    CPPUNIT_ASSERT(!dqvn::is_valid_callsign_pattern(over_limit));
+
+    const std::string repeated = std::string(12000, 'A');
+    std::string slashed;
+    slashed.reserve(12000 * 2 + 1);
+    for (int i = 0; i < 12000; ++i)
+        slashed += "A/";
+    slashed += "1";
+    CPPUNIT_ASSERT(!dqvn::is_valid_canonical_callsign(std::string(64, 'A')));
+    CPPUNIT_ASSERT(!dqvn::is_valid_canonical_callsign(repeated));
+    CPPUNIT_ASSERT(!dqvn::is_valid_canonical_callsign(slashed));
 }
 
 void

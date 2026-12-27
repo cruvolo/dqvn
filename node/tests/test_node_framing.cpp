@@ -60,6 +60,7 @@ class TcpFramingSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testUnparseableFrameSendsErrorV1);
     CPPUNIT_TEST(testNonObjectFrameSendsErrorV1);
     CPPUNIT_TEST(testOverDepthQslPayloadInHelloWaitRejected);
+    CPPUNIT_TEST(testOverlongCallsignQslPayloadInHelloWaitRejected);
     CPPUNIT_TEST(testConfiguredMaxJsonDepthEnforced);
     CPPUNIT_TEST_SUITE_END();
 
@@ -69,6 +70,7 @@ public:
     void testUnparseableFrameSendsErrorV1();
     void testNonObjectFrameSendsErrorV1();
     void testOverDepthQslPayloadInHelloWaitRejected();
+    void testOverlongCallsignQslPayloadInHelloWaitRejected();
     void testConfiguredMaxJsonDepthEnforced();
 
 private:
@@ -76,6 +78,11 @@ private:
     // arrays inside call1.awards.  No signature is needed: the parse fails
     // before validation.
     std::string deep_qsl_frame(std::size_t array_depth) const;
+
+    // Build a qsl_v1 frame whose decoded payload has `call1` as the first
+    // callsign.  No signature is needed: validation refuses the callsign
+    // before any signature check.
+    std::string qsl_frame_with_call1(const std::string& call1) const;
 
     // Drive one oversized-frame case.  `tail` is what follows the oversized
     // run: empty (no terminator at all) or a single LF (a terminator the node
@@ -323,6 +330,93 @@ TcpFramingSuite::testOverDepthQslPayloadInHelloWaitRejected()
         again.send_line(make_hello_frame("clientHello_v1"));
         CPPUNIT_ASSERT(proc.wait_for_output(
             "hello_wait -> established (clientHello_v1, id=" + std::string(kTestClientId) + ")",
+            3000));
+        again.close();
+        client.close();
+    } catch (const std::exception&) {
+        dump_failure(test_name, proc);
+        throw;
+    } catch (...) {
+        dump_failure(test_name, proc);
+        throw;
+    }
+    proc.stop(2000);
+}
+
+std::string
+TcpFramingSuite::qsl_frame_with_call1(const std::string& call1) const
+{
+    const std::string id = dqvn::Base64::encode_urlsafe(
+        std::vector<uint8_t>(32, 0));
+    const std::string payload =
+        "{\"id\":\"" + id + "\",\"qsl\":{\"qsoDateUtc\":\"2026-04-10\","
+        "\"call1\":{\"callsign\":\"" + call1 + "\","
+        "\"band\":\"40m\",\"mode\":\"FT8\",\"revision\":0,"
+        "\"awards\":{}},"
+        "\"call2\":{\"callsign\":\"K1ABC\",\"band\":\"40m\","
+        "\"mode\":\"FT8\",\"revision\":0,\"awards\":{}}},"
+        "\"signedBy\":[]}";
+
+    nlohmann::json frame;
+    frame["msgId"] = "overlong-callsign-qsl";
+    frame["msgType"] = "qsl_v1";
+    frame["src"] = kTestNodeId;
+    frame["dest"] = "*";
+    frame["seenBy"] = nlohmann::json::array({ kTestNodeId });
+    frame["issuedAt"] = dqvn::now();
+    frame["nonce"] = dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(16, 0x5b));
+    frame["ttl"] = 1;
+    frame["payload"] = dqvn::Base64::encode_urlsafe(
+        std::vector<uint8_t>(payload.begin(), payload.end()));
+    frame["signature"] = "e30=";
+    return frame.dump();
+}
+
+void
+TcpFramingSuite::testOverlongCallsignQslPayloadInHelloWaitRejected()
+{
+    // An unauthenticated peer in hello_wait sends a qsl_v1 frame whose
+    // call1.callsign is 12,000 repeated "A/" segments.  Before the bound
+    // (gh issue #119) std::regex_match() overflowed the stack and killed the
+    // node; it must now fail validation through the normal bad-frame path and
+    // keep serving.
+    const std::string test_name =
+        "TcpFramingSuite::testOverlongCallsignQslPayloadInHelloWaitRejected";
+    TempConfigHome home;
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--foreground", "--logstderr", "--debug", "--no-discovery",
+         "--listenPort", std::to_string(kTestPort)},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        " port " + std::to_string(kTestPort), 3000));
+
+    try {
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+        CPPUNIT_ASSERT(contains(client.recv_line(3000), "nodeHello_v1"));
+
+        std::string overlong;
+        overlong.reserve(24002);
+        for (int i = 0; i < 12000; ++i)
+            overlong += "A/";
+        overlong += "1";
+
+        client.send_line(qsl_frame_with_call1(overlong));
+        CPPUNIT_ASSERT(proc.wait_for_output("bad frame from hello_wait", 3000));
+        CPPUNIT_ASSERT(proc.wait_for_output("invalid_callsign", 3000));
+        CPPUNIT_ASSERT(proc.wait_for_output("closed", 3000));
+        CPPUNIT_ASSERT(!client.try_recv_line(1000));
+        CPPUNIT_ASSERT_MESSAGE("the node died on an overlong callsign",
+                               proc.running());
+
+        // The node still accepts a fresh connection and completes a handshake.
+        TcpClient again(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+        CPPUNIT_ASSERT(contains(again.recv_line(3000), "nodeHello_v1"));
+        again.send_line(make_hello_frame("clientHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established (clientHello_v1, id="
+                + std::string(kTestClientId) + ")",
             3000));
         again.close();
         client.close();

@@ -5,6 +5,7 @@
 #ifndef DQVN_QSO_H
 #define DQVN_QSO_H
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -16,6 +17,13 @@
 
 namespace dqvn
 {
+    // Maximum length of a callsign in protocol and stored data.  A real
+    // amateur callsign with portable prefixes and qualifiers is far shorter;
+    // this bound is small enough that validating it with std::regex cannot
+    // exhaust the stack (gh issue #119), and matches the subscription pattern
+    // limit.
+    constexpr std::size_t kMaxCallsignLength = 64;
+
     // Normalize a callsign the way Qso::normalize() does: keep only A-Z, 0-9,
     // '/' and '-', uppercasing ASCII letters, and drop everything else
     // (whitespace, punctuation, non-ASCII bytes).  The result is empty when
@@ -37,7 +45,8 @@ namespace dqvn
     // or two prefix letters, one to four call-area digits, one or more suffix
     // letters, and zero or more portable/qualifier suffixes (for example
     // "K2CR/7" or "W1AW/7/M").  Lowercase letters, spaces, and characters
-    // outside the normalized A-Z/0-9/'/' set are refused.
+    // outside the normalized A-Z/0-9/'/' set are refused.  Input longer than
+    // kMaxCallsignLength is refused before normalization or regex matching.
     bool is_valid_canonical_callsign(const std::string& callsign);
 
     // True when `band` is one of the canonical ADIF band values.

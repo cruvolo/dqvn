@@ -47,6 +47,7 @@ class TimestampSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testParseAdifInvalidThrows);
     CPPUNIT_TEST(testParseAdifRejectsShortFields);
     CPPUNIT_TEST(testParseAdifRejectsTrailingText);
+    CPPUNIT_TEST(testParseRejectsOverlongInput);
     CPPUNIT_TEST(testIsoAdifAgree);
     CPPUNIT_TEST(testGetTimestampBuckets);
     CPPUNIT_TEST(testGetTimestampBucketsPreEpoch);
@@ -71,6 +72,7 @@ public:
     void testParseAdifInvalidThrows();
     void testParseAdifRejectsShortFields();
     void testParseAdifRejectsTrailingText();
+    void testParseRejectsOverlongInput();
     void testIsoAdifAgree();
     void testGetTimestampBuckets();
     void testGetTimestampBucketsPreEpoch();
@@ -276,6 +278,29 @@ TimestampSuite::testParseAdifRejectsTrailingText()
     // eight characters are digits.
     CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif("2026-08-10 14:30:59"),
                          std::invalid_argument);
+}
+
+void
+TimestampSuite::testParseRejectsOverlongInput()
+{
+    // The timestamp shapes have fixed widths (20 for ISO with Z, 15 for ADIF
+    // with a space and seconds).  Inputs past those widths are refused before
+    // std::regex_match() runs, so a long string cannot exhaust the regex
+    // executor's stack (gh issue #119).
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso(std::string(64, '0')),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso(std::string(100000, '0')),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(
+        dqvn::Timestamp::parse_iso("2026-08-10T14:30:59Z" + std::string(64, '0')),
+        std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif(std::string(64, '0')),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif(std::string(100000, '0')),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(
+        dqvn::Timestamp::parse_adif("20260810 143059" + std::string(64, '0')),
+        std::invalid_argument);
 }
 
 void

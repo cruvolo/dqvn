@@ -13,6 +13,9 @@
 namespace dqvn
 {
 
+static_assert(kMaxSubscriptionPatternLength == kMaxCallsignLength,
+              "subscription pattern limit must cover a maximum-length callsign");
+
 namespace
 {
 

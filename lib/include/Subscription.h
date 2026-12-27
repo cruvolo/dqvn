@@ -67,7 +67,8 @@ std::string join_patterns(const std::vector<std::string>& patterns);
 // "*/*", "A*B" are all legal).  A pattern without any '*' must itself be a
 // valid callsign.  Whitespace, control characters, lowercase letters, other
 // punctuation and empty segments ("/", "CALL/", "/CALL", "CALL//7") are
-// refused.  Each pattern is at most kMaxSubscriptionPatternLength characters.
+// refused.  Each pattern is at most kMaxSubscriptionPatternLength characters
+// (64, matching kMaxCallsignLength).
 constexpr std::size_t kMaxSubscriptionPatterns = 256;
 constexpr std::size_t kMaxSubscriptionPatternLength = 64;
 
