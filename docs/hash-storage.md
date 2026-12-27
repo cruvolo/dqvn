@@ -1230,13 +1230,11 @@ cutoff.
 the differing node, level by level, until they reach the leaves. `span` is the number of levels
 reported at once. It is chosen so that one message carries at most 64 child references
 (4 KiB of hash at 64 bytes each when an interior hash is sent): `span = 2` compares four
-grandchildren per node, `span = 6` reaches the leaves six levels down. The requester proposes
-`span = min(6, max(0, floor(log2(max(treeSizeRecords, 1) / 65536))))`, clamped at both ends
-so a store smaller than one bucket per leaf still gets 0 and a very large store is capped at 6;
-the responder recomputes it from its own count and refuses a mismatch with
-`ERR_SYNC_RANGE_INVALID`, because the span is a function of the store, not of the request. A
-sharded node uses the smaller of the two counts, i.e. records in its own subtree, not the
-network's.
+grandchildren per node, `span = 6` reaches the leaves six levels down. The requester uses the
+maximum safe span for the node `span = min(6, 16 - level)` and sends it in the request; the
+responder uses the requested span. The span does not depend on either side's record count, so
+the two peers always agree on it, and a sharded node's deeper root naturally caps the span by
+the remaining depth.
 
 - The requester names the node to compare by its `level` and `pos`, and sends the indexes of
   its non-empty children within the span (at most 64 numbers, each 0..63). The responder
@@ -1373,12 +1371,12 @@ has not negotiated the feature is answered with `ERR_BAD_FIELD`.
 | `syncType` | yes | Which body is present and what the responder does. |
 | `rootEpoch` | yes | The requester's checkpoint epoch; used for logs and loop detection, never for correctness. |
 | `rootHash` | probe/compare | The requester's root over its shard. |
-| `treeSizeRecords` | yes | Used to derive and check `span` and to size limits; not compared for equality. |
+| `treeSizeRecords` | yes | Used for limits and logs; not compared and not used to derive `span`. |
 | `cutoff` | M8/M14 | The requester's fully applied eviction cutoff. |
 | `policyDigest` | M8/M14 | Digest of the requester's effective policy set. |
 | `compare.level` | compare | The depth of the node whose `2^span` descendants are compared; `popcount(shardBitmask)..16`. |
 | `compare.pos` | compare | The position of that node at `compare.level`, within the requester's shard. |
-| `compare.span` | compare | Levels reported at once; capped by the responder at `16 - level`. |
+| `compare.span` | compare | Levels per compare, chosen in `0..min(6, 16 - level)`; responder uses it. |
 | `compare.children` | compare | Ascending indexes of the requester's non-empty children under that node. |
 | `fetch.bucketStart` / `bucketEnd` | fetch | Half-open range of bucket ids to stream, inclusive of both ends. |
 | `fetch.cursor` | fetch | Opaque continuation from a previous `nextCursor`; absent on the first call. |
@@ -1389,10 +1387,10 @@ has not negotiated the feature is answered with `ERR_BAD_FIELD`.
 - `probe` is the cheap check: the responder compares `rootHash`, `cutoff` and `policyDigest`
   and answers `inSync`. It is sent after a local commit that changes the root, and on
   reconnect, so a quiet store costs nothing.
-- `compare` is the descent: the requester names the node by `level` and `pos`, and the
+- `compare` is the descent: the requester names the node by `level`, `pos` and `span`, and the
   responder answers with all its non-empty descendants at `level + span` under that node, as
-  `childHashes`. It does not trust `span` and recomputes it; a mismatch is
-  `ERR_SYNC_RANGE_INVALID`.
+  `childHashes`. The payload validator bounds `span` to `0..min(6, 16 - level)`, and the
+  responder uses the requested span.
 - `fetch` streams entries in bucket order, then entry id order, so a dropped connection resumes
   from `cursor` without a repeat or a gap.
 - `summary` reports per-bucket `count` and `leafDigest`; it is what tells "the peer has a newer

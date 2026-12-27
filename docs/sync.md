@@ -49,32 +49,29 @@ depth 16 the path takes the final bit as the two children of that node: child 0
 is bucket `0x12a0` (`0x0950 << 1`) and child 1 is bucket `0x12a1`
 (`(0x0950 << 1) | 1`).
 
-Both nodes serve the whole tree and have one record, so the span of section 12.2 is:
+Both nodes serve the whole tree and have one record each, so the compare span at
+each level is the maximum safe span of section 12.2:
 
 ```
-span = min(6, max(0, floor(log2(max(records, 1) / 65536)))) = 0
+span = min(6, 16 - level)
 ```
 
-The pieces of that formula are:
+`6` is the protocol's limit, not a store setting: a compare with span `s`
+reports up to `2^s` descendants, and the protocol caps one compare response at
+64 child references (`2^6 = 64`, about 4 KiB at 64 bytes per encoded child
+reference).  The request validator also caps `compare.span` at
+`min(6, 16 - compare.level)` so a compare near the leaves cannot reach past
+depth 16.  The span does not depend on either side's record count, so both peers
+agree on it, and the responder uses the requested span.
 
-- `65536` is the number of leaves (buckets) in the depth-16 tree, `2^16`, so
-  `records / 65536` is the average number of records per bucket.  `floor(log2(...))`
-  turns that ratio into a number of levels: at 65,536 records the ratio is 1 and
-  `span` is 0; at 131,072 records it is 2 and `span` is 1; and so on.
-- `max(0, ...)` clamps small stores -- anything below 65,536 records has a ratio
-  below 1 (a negative logarithm), and this example has one record, so `span` is 0.
-- `min(6, ...)` caps the span at 6 levels.  `6` is the protocol's limit, not a
-  store setting: a compare with span `s` reports up to `2^s` descendants, and the
-  protocol caps one compare response at 64 child references (`2^6 = 64`, about
-  4 KiB at 64 bytes per encoded child reference).  The request validator also caps
-  `compare.span` at `min(6, 16 - compare.level)` so a compare near the leaves
-  cannot reach past depth 16; the responder recomputes the same expected span
-  from its own record count and refuses a mismatch with `ERR_SYNC_RANGE_INVALID`.
-
-With `span = 0` a compare reports the named node itself (index 0), and the driver
-descends one level at a time.  With larger stores `span` rises to at most 6 and a
-compare reports up to 64 descendants per request; the rest of the exchange is the
-same shape.
+In this example the descent takes three compares: at the root (level 0, span 6),
+at level 6 (span 6) and at level 12 (span 4, since only four levels remain).  A
+compare at level 0 with span 6 reports descendants at level 6; the single
+record's level-6 node is at position `0x12a0 >> 10 = 4`, so its index within the
+span is 4.  The next compare at level 6 position 4 with span 6 reports the
+level-12 node at position `4 << 6 = 0x100` plus index 42 (`0x12a0 >> 4 = 0x12a`),
+and the final compare at level 12 position `0x12a` with span 4 reaches the
+leaves at depth 16.
 
 The tree before the exchange:
 
@@ -192,15 +189,15 @@ and `policyDigest` fields are absent; a request carrying either is refused with
 ## 3. Compare descent (A pulling B's missing record)
 
 A compares its root against B's by descending the nodes that differ.  The first
-compare names the root at level 0, position 0, span 0, with the indexes of A's
-non-empty descendants (index 0 means the node itself at span 0):
+compare names the root at level 0, position 0, span 6, with the index of A's
+non-empty descendant at level 6:
 
 ```
 A -> B: submissionsSyncReq_v1
 {
   "shardBitmask": 0, "shardValue": 0, "syncType": "compare",
   "rootEpoch": 41, "rootHash": "<R_A>", "treeSizeRecords": 1,
-  "compare": { "level": 0, "pos": 0, "span": 0, "children": [0] }
+  "compare": { "level": 0, "pos": 0, "span": 6, "children": [4] }
 }
 
 B -> A: submissionsSyncResp_v1
@@ -208,43 +205,32 @@ B -> A: submissionsSyncResp_v1
   "syncType": "compare",
   "shardBitmask": 0, "shardValue": 0,
   "rootHash": "<R_B>", "rootEpoch": 40,
-  "childHashes": [ { "index": 0, "hash": "<R_B>" } ]
+  "childHashes": [ { "index": 4, "hash": "<N6_B>" } ]
 }
 ```
 
-A's value for that node is `R_A`, which differs from `R_B`.  Because span 0
-reported the node itself and the node is not a leaf, A splits it into its two
-children at level 1 and asks about each.  Along the shared prefix only one child
-is non-empty on either side; the sibling returns an empty `childHashes` array and
-is skipped.  This repeats down the path through depth 15.  A's compare requests at
-each level repeat the same shape with the new `level` and `pos`, and A's `children`
-is `[0]` when its node is non-empty or `[]` when it is empty.
-
-At depth 15 the named node is the parent `0x0950`:
+A's value for that descendant is `N6_A`, which differs from `N6_B`.  Because
+span 6 reported the node at level 6 (not a leaf), A asks about that node's
+descendants at level 12:
 
 ```
-A: compare { "level": 15, "pos": 0x0950, "span": 0, "children": [0] }
-B: childHashes [ { "index": 0, "hash": "<N15_B>" } ]
+A: compare { "level": 6, "pos": 4, "span": 6, "children": [42] }
+B: childHashes [ { "index": 42, "hash": "<N12_B>" } ]
 ```
 
-A's local value is `N15_A`, which differs from `N15_B`, so A splits into the two
-leaves at depth 16:
+A's level-12 value `N12_A` differs from `N12_B`, so A asks about that node's
+descendants at the leaves (level 12 plus the remaining span 4):
 
 ```
-A: compare { "level": 16, "pos": 0x12a0, "span": 0, "children": [0] }
-B: childHashes []                       // B's bucket 0x12a0 is empty
+A: compare { "level": 12, "pos": 0x12a, "span": 4, "children": [0] }
+B: childHashes [ { "index": 1, "hash": "<L_B>" } ]
 ```
 
-A skips that leaf: the peer has nothing there (A is the one with extra data).
-
-```
-A: compare { "level": 16, "pos": 0x12a1, "span": 0, "children": [] }
-B: childHashes [ { "index": 0, "hash": "<L_B>" } ]
-```
-
-A's local leaf for `0x12a1` is empty, while B's is `L_B`, so A records bucket
-`0x12a1` as a bucket to fetch.  The compare queue is now empty and the fetchable
-set is not, so A starts a fetch wave.
+B reports only its non-empty leaf, index 1 for bucket `0x12a1`.  A's local leaf
+for `0x12a1` is empty, while B's is `L_B`, so A records bucket `0x12a1` as a
+bucket to fetch.  A's local child index 0 (`0x12a0`, which B lacks) is not fetched
+in this direction.  The compare queue is now empty and the fetchable set is not,
+so A starts a fetch wave.
 
 ## 4. Fetch and the first change to A
 
@@ -435,15 +421,12 @@ A                                       B
 |<-- probe (R_B, E_B, count 1) ---------|
 |<-- probe resp (inSync:false, R_B) ----|
 |--- probe resp (inSync:false, R_A) ---->|
-|--- compare L0 P0 span0 [0] ---------->|
-|<-- compare resp childHashes {0,R_B} --|
-|          ... repeat down common prefix to level 15 ...             |
-|--- compare L15 P0x0950 span0 [0] ---->|
-|<-- compare resp childHashes {0,N15_B}-|
-|--- compare L16 P0x12a0 span0 [0] ---->|
-|<-- compare resp childHashes [] -------|   (peer empty; skip)
-|--- compare L16 P0x12a1 span0 [] ----->|
-|<-- compare resp childHashes {0,L_B} --|   (bucket 0x12a1 to fetch)
+|--- compare L0 P0 span6 [4] ---------->|
+|<-- compare resp childHashes {4,N6_B} -|
+|--- compare L6 P4 span6 [42] --------->|
+|<-- compare resp childHashes {42,N12_B}|
+|--- compare L12 P0x12a span4 [0] ----->|
+|<-- compare resp childHashes {1,L_B} --|   (bucket 0x12a1 to fetch)
 |--- fetch 0x12a1..0x12a1 ------------->|
 |<-- fetch resp records [e2] -----------|
 |  A inserts e2: leaf(0x12a1)=L_B, root R_AB; re-compare finds no fetch  |

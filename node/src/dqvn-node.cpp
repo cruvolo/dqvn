@@ -2159,18 +2159,6 @@ sync_payload_budget_for_frame(std::size_t frame_budget)
     return (encoded_budget * 3) / 4;
 }
 
-// The span of 12.2 as a function of the responder's record count: min(6,
-// max(0, floor(log2(max(records, 1) / 65536)))).
-unsigned
-sync_span_for_records(uint64_t records)
-{
-    const uint64_t scaled = std::max<uint64_t>(records, 1) / (uint64_t(1) << 16);
-    unsigned span = 0;
-    while (span < 6 && (uint64_t(1) << (span + 1)) <= scaled)
-        ++span;
-    return span;
-}
-
 std::string
 encode_sync_cursor(uint16_t bucket, const dqvn::Hash256& entry_id)
 {
@@ -2389,7 +2377,7 @@ notify_sync_peer(dqvn::node::NodeSyncDriver* sync_driver,
 // connection has already validated the payload's shape (including the shard
 // encoding, compare level/pos/span and bucket range order); what remains here
 // is the responder's own rules: the same-shard rule, the M5 policy fields, the
-// span recomputation, the configured limits and the store reads.
+// requested span, the configured limits and the store reads.
 void
 handle_submissions_sync_req(dqvn::node::NodeState& node,
                             dqvn::HashTree& store,
@@ -2449,24 +2437,12 @@ handle_submissions_sync_req(dqvn::node::NodeState& node,
             return;
         }
         const unsigned level = req.compare->level;
-        unsigned expected_span = sync_span_for_records(store.stats().records);
-        const unsigned max_span = 16u - level;
-        if (expected_span > max_span)
-            expected_span = max_span;
-        if (req.compare->span != expected_span) {
-            send_sync_error(conn_id,
-                            msg,
-                            reply,
-                            dqvn::ERR_SYNC_RANGE_INVALID,
-                            "compare span " + std::to_string(req.compare->span)
-                                + " does not match the responder's span "
-                                + std::to_string(expected_span) + " at level "
-                                + std::to_string(level));
-            return;
-        }
+        // The payload validator has already bounded the span to
+        // 0..min(6, 16 - level); the responder uses the requester's span.
+        const unsigned span = req.compare->span;
         std::vector<dqvn::HashTree::ChildValue> values;
         try {
-            store.child_values(level, req.compare->pos, expected_span, values);
+            store.child_values(level, req.compare->pos, span, values);
         } catch (const std::exception& e) {
             send_sync_error(conn_id, msg, reply, dqvn::ERR_SYNC_RANGE_INVALID,
                             std::string("compare node is out of range: ") + e.what());
@@ -2486,7 +2462,7 @@ handle_submissions_sync_req(dqvn::node::NodeState& node,
         Log::debug() << "connection " << conn_id << ": submissionsSyncReq_v1 "
                      << msg.header().msgId << " compare from " << msg.header().src
                      << " at level " << level << " pos " << req.compare->pos << " span "
-                     << expected_span << ": " << values.size() << " non-empty child(ren)";
+                     << span << ": " << values.size() << " non-empty child(ren)";
         const bool disagreed =
             (dqvn::Hash256::from_base64(req.rootHash) != store.shard_root());
         send_sync_response(node, conn_id, msg, reply, std::move(resp));

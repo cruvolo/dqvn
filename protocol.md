@@ -897,11 +897,10 @@ is a stream of small frames.  Both messages name the sender's shard with
     `inSync`.  It is sent after a local commit that changes the root, and on
     reconnect, so a quiet store costs nothing.
   * `compare` is the descent: the requester names the node at `compare.level`
-    and `compare.pos`; the responder returns all its non-empty descendants at
-    `level + span` under that node as `childHashes`, and recomputes `span` from
-    its own record count rather than trusting the request, refusing a mismatch
-    with `ERR_SYNC_RANGE_INVALID`.  The requester compares the returned values
-    with its own and descends where they differ.
+    and `compare.pos` and chooses `compare.span` in `0..min(6, 16 - level)`;
+    the responder returns all its non-empty descendants at `level + span` under
+    that node as `childHashes` using the requested span.  The requester compares
+    the returned values with its own and descends where they differ.
   * `fetch` streams entries in bucket order and then entry id order, so a
     dropped connection resumes from `cursor` without a repeat or a gap.
   * `summary` reports a count and a leaf digest per bucket
@@ -945,10 +944,10 @@ is a stream of small frames.  Both messages name the sender's shard with
 | `syncType`        | yes | Which body is present and what the responder does. |
 | `rootEpoch`       | yes | The requester's checkpoint epoch; used for logs and loop detection, never for correctness. |
 | `rootHash`        | probe/compare | The requester's root over its shard. |
-| `treeSizeRecords` | yes | Used to derive and check `span` and to size limits; not compared for equality. |
+| `treeSizeRecords` | yes | Used for limits and logs; not compared and not used to derive `span`. |
 | `compare.level`   | compare | The depth of the node whose `2^span` descendants are compared; `popcount(shardBitmask)..16`. |
 | `compare.pos`     | compare | The position of that node at `compare.level`, within the requester's shard. |
-| `compare.span`    | compare | Levels reported at once; capped by the responder at `16 - level`. |
+| `compare.span`    | compare | Levels per compare, chosen in `0..min(6, 16 - level)`; responder uses it. |
 | `compare.children`| compare | Ascending indexes of the requester's non-empty children under that node. |
 | `fetch.bucketStart` / `bucketEnd` | fetch | Range of bucket ids to stream, inclusive of both ends. |
 | `fetch.cursor`    | fetch | Opaque continuation from a previous `nextCursor`; absent on the first call. |

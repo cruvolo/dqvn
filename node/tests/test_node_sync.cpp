@@ -469,15 +469,26 @@ namespace
     std::vector<dqvn::SyncChildHash>
     compare_child_hashes(unsigned level,
                          uint32_t pos,
+                         unsigned span,
                          uint16_t target_bucket,
                          const std::string& leaf_b64)
     {
         std::vector<dqvn::SyncChildHash> children;
         if (!subtree_contains_bucket(level, pos, target_bucket))
             return children;
+        const unsigned descendant_level = level + span;
+        const uint32_t base = pos << span;
+        uint32_t descendant_pos = 0;
+        if (descendant_level >= 16)
+            descendant_pos = target_bucket;
+        else
+            descendant_pos =
+                static_cast<uint32_t>(target_bucket) >> (16 - descendant_level);
+        if (descendant_pos < base || descendant_pos - base >= (uint32_t(1) << span))
+            return children;
         dqvn::SyncChildHash child;
-        child.index = 0;
-        child.hash = level >= 16 ? leaf_b64 : interior_value_b64();
+        child.index = static_cast<uint16_t>(descendant_pos - base);
+        child.hash = descendant_level >= 16 ? leaf_b64 : interior_value_b64();
         children.push_back(child);
         return children;
     }
@@ -687,7 +698,7 @@ class NodeSyncSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testProbeComparesRoots);
     CPPUNIT_TEST(testProbeRefusesOtherShardAndM5PolicyFields);
     CPPUNIT_TEST(testCompareReturnsChildValues);
-    CPPUNIT_TEST(testCompareRefusesSpanMismatchAndBadNode);
+    CPPUNIT_TEST(testCompareRefusesOutOfRangeSpanAndBadNode);
     CPPUNIT_TEST(testFetchPaginatesWithCursor);
     CPPUNIT_TEST(testFetchBudgetClampingAndOversizeRecord);
     CPPUNIT_TEST(testFetchSendsStoredCopyWithGreatestIssuedAt);
@@ -699,7 +710,7 @@ public:
     void testProbeComparesRoots();
     void testProbeRefusesOtherShardAndM5PolicyFields();
     void testCompareReturnsChildValues();
-    void testCompareRefusesSpanMismatchAndBadNode();
+    void testCompareRefusesOutOfRangeSpanAndBadNode();
     void testFetchPaginatesWithCursor();
     void testFetchBudgetClampingAndOversizeRecord();
     void testFetchSendsStoredCopyWithGreatestIssuedAt();
@@ -805,6 +816,8 @@ NodeSyncSuite::testCompareReturnsChildValues()
     const uint32_t pos = bucket >> (16 - level);
     std::string expected_node_value;
     std::string expected_leaf_digest;
+    uint16_t expected_level6_index = 0;
+    std::string expected_level6_value;
     {
         dqvn::config::Config cfg(config_path);
         std::unique_ptr<dqvn::HashTree> tree = dqvn::HashTree::open(root, cfg);
@@ -818,6 +831,11 @@ NodeSyncSuite::testCompareReturnsChildValues()
         tree->child_values(16, bucket, 0, children);
         CPPUNIT_ASSERT_EQUAL(std::size_t(1), children.size());
         expected_leaf_digest = children[0].value.to_base64();
+        children.clear();
+        tree->child_values(0, 0, 6, children);
+        CPPUNIT_ASSERT_EQUAL(std::size_t(1), children.size());
+        expected_level6_index = children[0].index;
+        expected_level6_value = children[0].value.to_base64();
         tree->flush();
         tree->checkpoint();
     }
@@ -865,12 +883,28 @@ NodeSyncSuite::testCompareReturnsChildValues()
     CPPUNIT_ASSERT_EQUAL(std::string("submissionsSyncResp_v1"), reply.msg_type);
     CPPUNIT_ASSERT_EQUAL(std::size_t(0), reply.payload.at("childHashes").size());
 
+    // A span of 6 is honored even with one record in the store, reporting the
+    // non-empty descendant at level 6 and its index within the span.
+    req.compare->level = 0;
+    req.compare->pos = 0;
+    req.compare->span = 6;
+    req.compare->children = {expected_level6_index};
+    peer.send_line(make_sync_request(kPeerId, test_keypair(), node_id, req));
+    reply = recv_sync_reply(peer);
+    CPPUNIT_ASSERT_EQUAL(std::string("submissionsSyncResp_v1"), reply.msg_type);
+    const nlohmann::json& wide = reply.payload.at("childHashes");
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), wide.size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(expected_level6_index),
+                         wide.at(0).at("index").get<int>());
+    CPPUNIT_ASSERT_EQUAL(expected_level6_value,
+                         wide.at(0).at("hash").get<std::string>());
+
     peer.close();
     proc.stop(2000);
 }
 
 void
-NodeSyncSuite::testCompareRefusesSpanMismatchAndBadNode()
+NodeSyncSuite::testCompareRefusesOutOfRangeSpanAndBadNode()
 {
     TempConfigHome home;
     const std::string config_path = write_sync_config(home, 250, 972800, 512);
@@ -880,14 +914,28 @@ NodeSyncSuite::testCompareRefusesSpanMismatchAndBadNode()
     TcpClient peer(AF_INET, kTestPort);
     const std::string node_id = join_node_peer(peer, proc, kPeerId, test_keypair());
 
-    // With one record the responder derives span 0; a span of 1 is refused.
+    // A valid span is honored regardless of the store's record count.  The
+    // bucket 0x1234 is under level-7 position 9 (base 8, index 1 of span 1).
     dqvn::SubmissionsSyncReqPayload req = base_request("compare");
     req.compare = dqvn::SyncCompareRequest{};
     req.compare->level = 6;
     req.compare->pos = 4;
     req.compare->span = 1;
+    req.compare->children = {1};
     peer.send_line(make_sync_request(kPeerId, test_keypair(), node_id, req));
-    assert_sync_error(recv_sync_reply(peer), dqvn::ERR_SYNC_RANGE_INVALID);
+    SyncReply reply = recv_sync_reply(peer);
+    CPPUNIT_ASSERT_EQUAL(std::string("submissionsSyncResp_v1"), reply.msg_type);
+    const nlohmann::json& hashes = reply.payload.at("childHashes");
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), hashes.size());
+    CPPUNIT_ASSERT_EQUAL(1, hashes.at(0).at("index").get<int>());
+
+    // A span past min(6, 16 - level) is refused at validation.
+    req.compare->span = 7;
+    req.compare->level = 6;
+    req.compare->pos = 4;
+    req.compare->children = {};
+    peer.send_line(make_sync_request(kPeerId, test_keypair(), node_id, req));
+    assert_sync_error(recv_sync_reply(peer), dqvn::ERR_PAYLOAD_INVALID);
 
     // A pos past its level is refused at validation, before the handler.
     req.compare->span = 0;
@@ -1219,12 +1267,13 @@ NodeSyncDriverSuite::testProbeOnConnectAndFetchConverges()
             const nlohmann::json& body = req.at("compare");
             const unsigned level = body.at("level").get<unsigned>();
             const uint32_t pos = body.at("pos").get<uint32_t>();
-            CPPUNIT_ASSERT_EQUAL(0, body.at("span").get<int>());
+            const unsigned span = body.at("span").get<unsigned>();
+            CPPUNIT_ASSERT_EQUAL(std::min<unsigned>(6, 16 - level), span);
             dqvn::SubmissionsSyncRespPayload resp =
                 sync_response_base(facts.root_b64, 2);
             resp.syncType = "compare";
             resp.childHashes = compare_child_hashes(
-                level, pos, bucket, facts.leaf_digest_b64);
+                level, pos, span, bucket, facts.leaf_digest_b64);
             peer.send_line(make_sync_response(
                 kPeerId, test_keypair(), node_id, resp));
             continue;
@@ -1446,6 +1495,7 @@ NodeSyncDriverSuite::testFetchMergeReplacesOlderCopy()
             resp.childHashes = compare_child_hashes(
                 body.at("level").get<unsigned>(),
                 body.at("pos").get<uint32_t>(),
+                body.at("span").get<unsigned>(),
                 bucket,
                 facts.leaf_digest_b64);
             peer.send_line(make_sync_response(
@@ -1626,6 +1676,15 @@ NodeSyncT34Suite::testLargeNewNodeSync()
 
     proc_b.stop(2000);
     proc_a.stop(2000);
+
+    // Span 6 makes the empty node's descent proportional to differing subtrees
+    // at six-level steps, not to every non-empty internal node.
+    const std::size_t compares_a = count_substring(proc_a.err(), "sending compare");
+    const std::size_t compares_b = count_substring(proc_b.err(), "sending compare");
+    CPPUNIT_ASSERT_MESSAGE(
+        "empty-node sync used too many compare requests: "
+            + std::to_string(compares_a) + " + " + std::to_string(compares_b),
+        compares_a + compares_b <= 12);
 }
 
 // T34: the two pre-populated stores model nodes that accepted different
@@ -1787,9 +1846,8 @@ NodeSyncT34Suite::testDifferenceLocalizedToOneSubtree()
     proc_b.stop(2000);
     proc_a.stop(2000);
 
-    // Each pass descends the single differing path: one compare at the root and
-    // two child compares for each of the 16 levels, so about 33 compares per
-    // side.  A walk over the 100 records would be far larger.
+    // With span 6 each pass descends the single differing path in three
+    // compares (levels 0, 6 and 12 to the leaves), so about six in total.
     const std::size_t compares_a = count_substring(proc_a.err(), "sending compare");
     const std::size_t compares_b = count_substring(proc_b.err(), "sending compare");
     CPPUNIT_ASSERT_MESSAGE("localized sync sent no compare requests",
@@ -1797,7 +1855,7 @@ NodeSyncT34Suite::testDifferenceLocalizedToOneSubtree()
     CPPUNIT_ASSERT_MESSAGE(
         "a one-record difference walked too much of the tree: "
             + std::to_string(compares_a) + " + " + std::to_string(compares_b),
-        compares_a + compares_b <= 100);
+        compares_a + compares_b <= 10);
 }
 
 // T34: two nodes holding the same entry id with different issuedAt values

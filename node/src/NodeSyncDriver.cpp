@@ -40,16 +40,15 @@ namespace
 // complete" without adding a session-end message.
 constexpr int kReverseSyncDebounceMs = 500;
 
-// The span of docs/hash-storage.md 12.2 as a function of the local record
-// count: min(6, max(0, floor(log2(max(records, 1) / 65536)))).
+// The compare span for a node at `level`: at most six levels (64 child
+// references per response) and never past the leaves.  The span does not depend
+// on record counts, so both peers agree on it for a given level.
 unsigned
-sync_span_for_records(uint64_t records)
+compare_span_for_level(unsigned level)
 {
-    const uint64_t scaled = std::max<uint64_t>(records, 1) / (uint64_t(1) << 16);
-    unsigned span = 0;
-    while (span < 6 && (uint64_t(1) << (span + 1)) <= scaled)
-        ++span;
-    return span;
+    if (level >= dqvn::HashTree::kDepth)
+        return 0;
+    return std::min<unsigned>(6, dqvn::HashTree::kDepth - level);
 }
 
 // The position of the shard root at its own level (the same shift
@@ -542,10 +541,7 @@ NodeSyncDriver::send_compare_next(PeerState& peer)
         const unsigned level = node.first;
         const uint32_t pos = node.second;
 
-        unsigned span = sync_span_for_records(store_.stats().records);
-        const unsigned max_span = level <= 16 ? 16u - level : 0u;
-        if (span > max_span)
-            span = max_span;
+        const unsigned span = compare_span_for_level(level);
 
         std::vector<dqvn::HashTree::ChildValue> local;
         store_.child_values(level, pos, span, local);
