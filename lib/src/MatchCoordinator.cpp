@@ -539,8 +539,19 @@ MatchCoordinator::Impl::record_attempt_results(const Hash256& match_hash,
             }
         }
         try {
-            if (ledger_.lookup_result(match_hash, first, second))
-                continue;
+            const std::optional<QslLedgerResult> existing =
+                ledger_.lookup_result(match_hash, first, second);
+            if (existing) {
+                // A final result is never replaced.  A key_unavailable result
+                // is replaced once the keys are present and a final outcome
+                // (such as invalid) is known; repeating key_unavailable adds
+                // nothing.
+                if (existing->final_outcome())
+                    continue;
+                if (attempt.outcome == QslBuildAttemptOutcome::key_unavailable
+                    && existing->outcome == QslLedgerOutcome::key_unavailable)
+                    continue;
+            }
             QslLedgerResult result;
             result.input_a = first;
             result.input_b = second;
