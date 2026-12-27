@@ -208,18 +208,6 @@ build_advisories(const PreparedSide& side_a,
 } // namespace
 
 const char*
-qsl_build_attempt_outcome_name(QslBuildAttemptOutcome outcome)
-{
-    switch (outcome) {
-        case QslBuildAttemptOutcome::invalid: return "invalid";
-        case QslBuildAttemptOutcome::key_unavailable: return "key_unavailable";
-        case QslBuildAttemptOutcome::stale: return "stale";
-        case QslBuildAttemptOutcome::selected: return "selected";
-    }
-    return "unknown";
-}
-
-const char*
 qsl_build_reason_name(QslBuildReason reason)
 {
     switch (reason) {

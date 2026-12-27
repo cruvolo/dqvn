@@ -75,9 +75,6 @@ namespace dqvn
         selected            // pair validated and was selected for the QSL
     };
 
-    // Stable lowercase token for an attempt outcome, for logs and tests.
-    const char* qsl_build_attempt_outcome_name(QslBuildAttemptOutcome outcome);
-
     // One combination tried by build_qsl().  `input_a` and `input_b` are in the
     // builder's canonical fingerprint order.  For `stale` and `selected`, the
     // callsigns are filled from the validated plaintexts; for failures that did

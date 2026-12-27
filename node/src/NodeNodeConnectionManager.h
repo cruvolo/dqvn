@@ -129,14 +129,9 @@ namespace dqvn::node
             const dqvn::Message& msg,
             const dqvn::EstablishedMessageHandler::Reply& reply)>;
 
-        // One-argument compatibility form for handlers that never reply.
-        using SimpleMessageHandler = std::function<void(
-            uint64_t conn_id, const dqvn::Message& msg)>;
-
         // Set the callback invoked for the application messages arriving on
         // dialed connections (see MessageHandler).
         void set_message_handler(MessageHandler cb);
-        void set_message_handler(SimpleMessageHandler cb);
 
         // Callbacks for established outbound node-to-node connections: the
         // established callback fires once the hello has identified the peer,

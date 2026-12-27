@@ -41,8 +41,7 @@ fingerprint_of_public_key(const std::string& pem)
     }
 }
 
-// Deserialize one client entry from JSON.  Missing fields default to
-// zero/empty for backward compatibility.
+// Deserialize one client entry from JSON.  Missing fields default to zero/empty.
 ClientInfo
 client_info_from_json(const nlohmann::json& j)
 {

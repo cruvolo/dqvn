@@ -1293,19 +1293,6 @@ PeerConnection::set_message_handler(MessageHandler cb)
 }
 
 void
-PeerConnection::set_message_handler(SimpleMessageHandler cb)
-{
-    if (!cb) {
-        message_handler_ = nullptr;
-        return;
-    }
-    message_handler_ = [cb](const Message& msg,
-                            const dqvn::EstablishedMessageHandler::Reply&) {
-        cb(msg);
-    };
-}
-
-void
 PeerConnection::set_identified_handler(IdentifiedHandler cb)
 {
     identified_handler_ = std::move(cb);

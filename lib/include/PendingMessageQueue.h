@@ -91,9 +91,6 @@ namespace dqvn
     class PendingMessageQueue
     {
     public:
-        static constexpr std::size_t kDefaultMaxMessages = 256;
-        static constexpr int kDefaultTimeoutSec = 30;
-
         enum class EnqueueResult
         {
             kQueued,

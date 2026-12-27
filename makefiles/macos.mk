@@ -6,7 +6,6 @@
 #
 # use to build on Darwin/MacOSX
 #
-# TODO FIXME UNTESTED
 # NEEDS MAINTAINER
 #
 

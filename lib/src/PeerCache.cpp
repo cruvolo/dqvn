@@ -82,8 +82,7 @@ peer_from_json(const nlohmann::json& j)
 }
 
 // Deserialize the full peer entry including optional connectivity and identity
-// fields.  Absent fields default to zero/empty for backward compatibility with
-// old-format cache files.
+// fields.  Absent fields default to zero/empty.
 std::pair<Peer, PeerInfo>
 peer_entry_from_json(const nlohmann::json& j)
 {
@@ -123,7 +122,7 @@ peer_to_json(const Peer& peer)
 
 // Serialize a peer entry including all non-default PeerInfo fields.  Fields
 // are omitted when they hold their default value so the on-disk format stays
-// compact and old-format files remain backward compatible.
+// compact.
 nlohmann::json
 peer_entry_to_json(const Peer& peer, const PeerInfo& info)
 {
@@ -210,9 +209,7 @@ boost::asio::ip::address
 normalize_address(boost::asio::ip::address address)
 {
     if (address.is_v6() && address.to_v6().is_v4_mapped())
-        //return address.to_v6().make_address_v4();
-        return boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped,
-                                                address.to_v6());
+        return boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped, address.to_v6());
     return address;
 }
 

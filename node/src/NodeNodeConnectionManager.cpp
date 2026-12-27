@@ -702,19 +702,6 @@ NodeNodeConnectionManager::set_node_connection_callbacks(
 }
 
 void
-NodeNodeConnectionManager::set_message_handler(SimpleMessageHandler cb)
-{
-    if (!cb) {
-        message_handler_ = nullptr;
-        return;
-    }
-    message_handler_ = [cb](uint64_t conn_id, const dqvn::Message& msg,
-                            const dqvn::EstablishedMessageHandler::Reply&) {
-        cb(conn_id, msg);
-    };
-}
-
-void
 NodeNodeConnectionManager::forward_application_message(
     const dqvn::Peer& peer,
     const dqvn::Message& msg,

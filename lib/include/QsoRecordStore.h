@@ -264,8 +264,6 @@ namespace dqvn
         std::string detail;
     };
 
-    using ShouldSkipResult = SubmissionDecision;
-
     // The client's local store of QSO submission records: one JSON file per
     // QSO record under a nibble-sharded directory tree, written atomically and
     // owner-only (docs/client-persistence.md, section 6 and IP4).
