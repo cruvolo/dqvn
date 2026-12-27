@@ -51,6 +51,15 @@ namespace dqvn
         // logged and contained.
         using QslReadyCallback = std::function<void(const QslRecord& record)>;
 
+        // Called with a callsign signing key fingerprint (wire form) when a
+        // candidate pair cannot be validated because that key is not held.  A
+        // node uses this to originate a keyReq_v1 for a key referenced by
+        // stored submissions that arrived without a triggering wire message
+        // (sync, import, startup reconciliation).  Exceptions are logged and
+        // contained.
+        using MissingCallsignKeyCallback =
+            std::function<void(const std::string& fingerprint_wire)>;
+
         // Diagnostic counters for logs and tests.
         struct Stats
         {
@@ -76,6 +85,15 @@ namespace dqvn
 
         // Install the publication hook; an empty function clears it.
         void set_qsl_ready_callback(QslReadyCallback callback);
+
+        // Install the missing-callsign-key hook; an empty function clears it.
+        void set_missing_callsign_key_callback(MissingCallsignKeyCallback callback);
+
+        // Ask the missing-callsign-key hook for every fingerprint still
+        // waiting in the retry queue.  A node calls this when a node peer
+        // connection becomes available so requests deferred while no peer was
+        // connected are sent.
+        void request_pending_keys();
 
         // Full startup reconciliation before network traffic (DQ24, T55): drain
         // pending ledger work, visit every stored match hash through the

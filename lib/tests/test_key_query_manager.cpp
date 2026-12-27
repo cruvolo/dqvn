@@ -114,6 +114,7 @@ class KeyQueryManagerSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testKeyIdentifierMatch);
     CPPUNIT_TEST(testRouteTargetsOriginAndSeenByOwner);
     CPPUNIT_TEST(testRouteRejectsInvalidPaths);
+    CPPUNIT_TEST(testDirectRouteRequestSendsCallsignKeyReq);
     CPPUNIT_TEST(testRequestSendsKeyReqAndCoalesces);
     CPPUNIT_TEST(testCallsignAndFingerprintRequests);
     CPPUNIT_TEST(testResponseNotifiesAllWaiters);
@@ -129,6 +130,7 @@ public:
     void testKeyIdentifierMatch();
     void testRouteTargetsOriginAndSeenByOwner();
     void testRouteRejectsInvalidPaths();
+    void testDirectRouteRequestSendsCallsignKeyReq();
     void testRequestSendsKeyReqAndCoalesces();
     void testCallsignAndFingerprintRequests();
     void testResponseNotifiesAllWaiters();
@@ -263,6 +265,63 @@ KeyQueryManagerSuite::testRouteRejectsInvalidPaths()
         dqvn::build_key_request_route(too_long, "", local);
     CPPUNIT_ASSERT(!too_long_route.ok());
     CPPUNIT_ASSERT(too_long_route.error.find("ttl") != std::string::npos);
+}
+
+void
+KeyQueryManagerSuite::testDirectRouteRequestSendsCallsignKeyReq()
+{
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    const dqvn::ComponentState self = make_test_state("N_local1");
+    SendSink sink;
+    dqvn::KeyQueryManager manager(
+        io, self, std::bind(&SendSink::send, &sink, std::placeholders::_1),
+        std::chrono::seconds(60));
+
+    const dqvn::KeyRequestRoute direct =
+        dqvn::build_direct_key_request_route("N_peer1", self.id());
+    CPPUNIT_ASSERT(direct.ok());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_peer1"), direct.dest);
+    CPPUNIT_ASSERT(direct.hops
+                   == (std::vector<std::string>{"N_peer1"}));
+    CPPUNIT_ASSERT(!dqvn::build_direct_key_request_route("bad", self.id()).ok());
+    CPPUNIT_ASSERT(
+        !dqvn::build_direct_key_request_route(self.id(), self.id()).ok());
+
+    const dqvn::KeyIdentifier key = callsign_key();
+    const std::string msg_id = manager.request_key_via(0, key, direct);
+    CPPUNIT_ASSERT(!msg_id.empty());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), sink.sent.size());
+    const dqvn::Message& req = sink.sent[0];
+    CPPUNIT_ASSERT_EQUAL(std::string("keyReq_v1"), req.header().msgType);
+    CPPUNIT_ASSERT_EQUAL(std::string("N_local1"), req.header().src);
+    CPPUNIT_ASSERT_EQUAL(std::string("N_peer1"), req.header().dest);
+    CPPUNIT_ASSERT(req.header().sourceRoute
+                   == (std::vector<std::string>{"N_peer1"}));
+    const auto& payload = key_req_payload(req);
+    CPPUNIT_ASSERT_EQUAL(std::string("callsign"), payload.type);
+    CPPUNIT_ASSERT_EQUAL(test_public_key_fingerprint(),
+                         payload.reqFingerprint);
+    CPPUNIT_ASSERT(payload.reqId.empty());
+    CPPUNIT_ASSERT_NO_THROW(
+        req.validate_outgoing(self.id(), self.keypair().get(), 3600));
+
+    const std::string again = manager.request_key_via(0, key, direct);
+    CPPUNIT_ASSERT_EQUAL(msg_id, again);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), sink.sent.size());
+
+    dqvn::KeyRequestRoute bad_dest;
+    bad_dest.dest = "N_peer2";
+    bad_dest.hops = {"N_peer1", "N_peer3"};
+    CPPUNIT_ASSERT(manager.request_key_via(0, key, bad_dest).empty());
+    dqvn::KeyRequestRoute local_hop;
+    local_hop.dest = "N_peer1";
+    local_hop.hops = {self.id(), "N_peer1"};
+    CPPUNIT_ASSERT(manager.request_key_via(0, key, local_hop).empty());
+    dqvn::KeyRequestRoute empty_hops;
+    empty_hops.dest = "N_peer1";
+    CPPUNIT_ASSERT(manager.request_key_via(0, key, empty_hops).empty());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), sink.sent.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), manager.outstanding_count());
 }
 
 void

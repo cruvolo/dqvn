@@ -168,9 +168,16 @@ public:
         ready_callback_ = std::move(callback);
     }
 
+    void set_missing_key_callback(
+        MatchCoordinator::MissingCallsignKeyCallback callback)
+    {
+        missing_key_callback_ = std::move(callback);
+    }
+
     void on_store_changes(const std::vector<HashTree::MatchHashChange>& changes);
     void run_startup_reconciliation();
     void on_callsign_key_added(const std::string& fingerprint_wire);
+    void request_pending_keys();
     void retry_pending();
     std::size_t pending_retry_count() const;
 
@@ -193,6 +200,7 @@ private:
     void record_attempt_results(const Hash256& match_hash, const QslBuildResult& built);
     void queue_key_retry(const Hash256& match_hash,
                          const std::string& fingerprint_wire);
+    void notify_missing_key(const std::string& fingerprint_wire);
     void queue_later(const Hash256& match_hash);
 
     PersistOutcome ensure_qsl_attestations(
@@ -219,6 +227,7 @@ private:
     const crypto::KeyPair& node_key_;
 
     MatchCoordinator::QslReadyCallback ready_callback_;
+    MatchCoordinator::MissingCallsignKeyCallback missing_key_callback_;
     std::map<std::string, std::shared_ptr<const crypto::KeyPair>> parsed_keys_;
     // Navigation fingerprint (wire) -> match hashes waiting for that key.
     std::map<std::string, std::set<Hash256>> key_retry_;
@@ -367,6 +376,25 @@ MatchCoordinator::Impl::queue_key_retry(const Hash256& match_hash,
     std::set<Hash256>& hashes = key_retry_[fingerprint_wire];
     if (hashes.insert(match_hash).second)
         stats_.retry_queued++;
+    notify_missing_key(fingerprint_wire);
+}
+
+void
+MatchCoordinator::Impl::notify_missing_key(const std::string& fingerprint_wire)
+{
+    if (!missing_key_callback_)
+        return;
+    try {
+        missing_key_callback_(fingerprint_wire);
+    } catch (const std::exception& e) {
+        Log::warn() << "MatchCoordinator: missing-key callback for "
+                    << fingerprint_wire << " failed: " << e.what();
+        stats_.errors++;
+    } catch (...) {
+        Log::warn() << "MatchCoordinator: missing-key callback for "
+                    << fingerprint_wire << " failed with an unknown exception";
+        stats_.errors++;
+    }
 }
 
 void
@@ -1002,6 +1030,19 @@ MatchCoordinator::Impl::on_callsign_key_added(const std::string& fingerprint_wir
 }
 
 void
+MatchCoordinator::Impl::request_pending_keys()
+{
+    std::vector<std::string> fingerprints;
+    fingerprints.reserve(key_retry_.size());
+    for (const auto& entry : key_retry_)
+        fingerprints.push_back(entry.first);
+    for (const std::string& fingerprint : fingerprints) {
+        if (!resolve_callsign_key(fingerprint))
+            notify_missing_key(fingerprint);
+    }
+}
+
+void
 MatchCoordinator::Impl::retry_pending()
 {
     std::set<Hash256> hashes;
@@ -1042,6 +1083,19 @@ void
 MatchCoordinator::set_qsl_ready_callback(QslReadyCallback callback)
 {
     impl_->set_ready_callback(std::move(callback));
+}
+
+void
+MatchCoordinator::set_missing_callsign_key_callback(
+    MissingCallsignKeyCallback callback)
+{
+    impl_->set_missing_key_callback(std::move(callback));
+}
+
+void
+MatchCoordinator::request_pending_keys()
+{
+    impl_->request_pending_keys();
 }
 
 void

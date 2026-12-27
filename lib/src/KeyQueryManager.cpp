@@ -44,6 +44,35 @@ is_valid_key_fingerprint(const std::string& fingerprint)
     return true;
 }
 
+std::string
+validate_key_request_route(const KeyRequestRoute& route,
+                           const std::string& local_id)
+{
+    if (!route.error.empty())
+        return route.error;
+    if (!is_valid_id(route.dest))
+        return "key request route dest is not a valid id";
+    if (route.hops.empty())
+        return "key request route has no hops";
+    if (route.hops.back() != route.dest)
+        return "key request route does not end at the target";
+    std::set<std::string> seen;
+    for (const std::string& hop : route.hops) {
+        if (!is_valid_id(hop))
+            return "key request route hop is not a valid id";
+        if (!local_id.empty() && hop == local_id)
+            return "key request route would return through the local component";
+        if (!seen.insert(hop).second)
+            return "key request route repeats a component id";
+    }
+    if (route.hops.size() > static_cast<std::size_t>(Message::kMultihopTtl)) {
+        return "key request route of " + std::to_string(route.hops.size())
+            + " hop(s) exceeds the " + std::to_string(Message::kMultihopTtl)
+            + "-hop ttl budget";
+    }
+    return std::string();
+}
+
 } // namespace
 
 const char*
@@ -208,6 +237,24 @@ build_key_request_route(const Message& original,
     return route;
 }
 
+KeyRequestRoute
+build_direct_key_request_route(const std::string& peer_id,
+                               const std::string& local_id)
+{
+    KeyRequestRoute route;
+    if (!is_valid_id(peer_id)) {
+        route.error = "key request peer id is not a valid id";
+        return route;
+    }
+    if (!local_id.empty() && peer_id == local_id) {
+        route.error = "key request peer is the local component";
+        return route;
+    }
+    route.dest = peer_id;
+    route.hops.push_back(peer_id);
+    return route;
+}
+
 KeyQueryManager::KeyQueryManager(boost::asio::io_context& io,
                                  const ComponentState& self,
                                  SendFunction send,
@@ -262,6 +309,31 @@ KeyQueryManager::request_key(uint64_t waiter_id,
         Log::warn() << "key query " << self_->id() << ": cannot request "
                     << key.type_token() << " key " << key.key_string()
                     << ": " << route.error;
+        return std::string();
+    }
+    return request_key_via(waiter_id, key, route);
+}
+
+std::string
+KeyQueryManager::request_key_via(uint64_t waiter_id,
+                                 const KeyIdentifier& key,
+                                 const KeyRequestRoute& route)
+{
+    expire_due();
+    if (!key.is_valid()) {
+        Log::warn() << "key query " << (self_ ? self_->id() : std::string())
+                    << ": invalid key identifier " << key.key_string();
+        return std::string();
+    }
+    if (!self_ || !self_->keypair()) {
+        Log::error() << "key query: cannot request key: no local identity keypair";
+        return std::string();
+    }
+    const std::string route_error = validate_key_request_route(route, self_->id());
+    if (!route_error.empty()) {
+        Log::warn() << "key query " << self_->id() << ": cannot request "
+                    << key.type_token() << " key " << key.key_string()
+                    << ": " << route_error;
         return std::string();
     }
 

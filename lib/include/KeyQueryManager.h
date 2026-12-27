@@ -91,6 +91,14 @@ namespace dqvn
                                             const std::string& owner_id,
                                             const std::string& local_id);
 
+    // Build a direct one-hop source route to the connected peer `peer_id`,
+    // used when a key is needed without an originating wire message (for
+    // example a submission learnt during sync, import or startup
+    // reconciliation).  Fails when peer_id is not a valid id or names the local
+    // component.
+    KeyRequestRoute build_direct_key_request_route(const std::string& peer_id,
+                                                   const std::string& local_id);
+
     // Sends keyReq_v1 messages and tracks the outstanding requests by msgId.
     // The component state supplies the request's src and signing key; it must
     // outlive this object.  All methods run on the component's io_context
@@ -134,6 +142,18 @@ namespace dqvn
         std::string request_key(uint64_t waiter_id,
                                 const KeyIdentifier& key,
                                 const Message& original);
+
+        // Request `key` over an explicit source route, without an originating
+        // Message.  The route is validated like one built by
+        // build_key_request_route(): non-empty hops ending at dest, valid
+        // unique ids, excluding the local component, within the multihop ttl
+        // budget.  Requests for the same key and route are coalesced with any
+        // outstanding request, including one started from an original message.
+        // Returns the outstanding request's msgId, or "" when the request could
+        // not be constructed or the route is invalid.
+        std::string request_key_via(uint64_t waiter_id,
+                                    const KeyIdentifier& key,
+                                    const KeyRequestRoute& route);
 
         // Stop notifying `waiter_id` for any outstanding request; the request
         // itself remains outstanding until a response or its timeout.

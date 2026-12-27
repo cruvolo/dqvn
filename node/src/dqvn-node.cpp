@@ -1415,6 +1415,83 @@ struct DirectionalSender
     }
 };
 
+// Requests a callsign signing key the match coordinator found missing while
+// validating stored submissions that arrived without a triggering wire message
+// (sync, import or startup reconciliation).  The request is a direct one-hop
+// source-routed keyReq_v1 to a connected node peer; the peer answers from its
+// CallsignPubKeyStore, and the accepted keyResp_v1 caches the key and wakes
+// the coordinator through the key-added callback.  Coalescing per key and
+// route is provided by KeyQueryManager.  With no connected node peer the
+// request is left unsent and the match stays pending in the coordinator.
+struct CallsignKeyRequester
+{
+    const dqvn::node::NodeState* node = nullptr;
+    dqvn::PendingMessageQueue* pending = nullptr;
+
+    std::string connected_node_peer() const
+    {
+        if (!node)
+            return std::string();
+        std::string chosen;
+        uint64_t latest_conn_id = 0;
+        for (const dqvn::Connection& conn : node->connections()) {
+            if (conn.state != dqvn::ConnectionState::established)
+                continue;
+            if (conn.type != dqvn::ConnectionType::node)
+                continue;
+            if (!conn.peer_info || conn.peer_info->id.empty())
+                continue;
+            if (conn.peer_info->id == node->id())
+                continue;
+            if (chosen.empty() || conn.conn_id >= latest_conn_id) {
+                chosen = conn.peer_info->id;
+                latest_conn_id = conn.conn_id;
+            }
+        }
+        return chosen;
+    }
+
+    void request(const std::string& fingerprint) const
+    {
+        if (!node || !pending) {
+            Log::warn() << "callsign key request " << fingerprint
+                        << ": key query runtime is not configured";
+            return;
+        }
+        dqvn::KeyIdentifier key;
+        key.type = dqvn::KeyIdentifier::Type::callsign;
+        key.fingerprint = fingerprint;
+        if (!key.is_valid()) {
+            Log::warn() << "callsign key request: invalid fingerprint \""
+                        << fingerprint << "\"";
+            return;
+        }
+        const std::string peer_id = connected_node_peer();
+        if (peer_id.empty()) {
+            Log::info() << "callsign key request " << fingerprint
+                        << ": no connected node peer; leaving match pending";
+            return;
+        }
+        const dqvn::KeyRequestRoute route =
+            dqvn::build_direct_key_request_route(peer_id, node->id());
+        if (!route.ok()) {
+            Log::warn() << "callsign key request " << fingerprint
+                        << ": cannot route to " << peer_id << ": " << route.error;
+            return;
+        }
+        const std::string request_id =
+            pending->key_query_manager().request_key_via(0, key, route);
+        if (request_id.empty()) {
+            Log::warn() << "callsign key request " << fingerprint
+                        << ": keyReq_v1 not sent to " << peer_id;
+        } else {
+            Log::info() << "callsign key request " << fingerprint
+                        << ": requesting key from " << peer_id
+                        << " (keyReq_v1 " << request_id << ")";
+        }
+    }
+};
+
 std::shared_ptr<const dqvn::crypto::KeyPair>
 resolve_identity_key(const NodeMessageContext& ctx, const std::string& id)
 {
@@ -2028,6 +2105,7 @@ on_callsign_key_added(dqvn::MatchCoordinator& coordinator,
 void
 on_node_peer_established(dqvn::node::NodeSyncDriver& sync,
                          dqvn::QslPublisher& publisher,
+                         dqvn::MatchCoordinator& coordinator,
                          uint64_t conn_id,
                          const std::string& peer_id,
                          uint16_t shard_bitmask,
@@ -2035,6 +2113,7 @@ on_node_peer_established(dqvn::node::NodeSyncDriver& sync,
 {
     sync.on_peer_established(conn_id, peer_id, shard_bitmask, shard_value);
     publisher.publish_pending();
+    coordinator.request_pending_keys();
 }
 
 // ---------------------------------------------------------------------------
@@ -3023,10 +3102,12 @@ main(int argc, char* argv[])
         std::vector<std::unique_ptr<dqvn::IrcClient>>* irc_clients_ptr = nullptr;
         dqvn::node::TcpServer* server_ptr = nullptr;
         dqvn::node::NodeNodeConnectionManager* outbound_mgr_ptr = nullptr;
+        dqvn::PendingMessageQueue* pending_messages_ptr = nullptr;
         // `reason` names what asked for the shutdown: "SIGINT" or "SIGTERM" on
         // POSIX, "shutdown event" on Windows.
         const auto on_shutdown =
-            [&io, &irc_clients_ptr, &server_ptr, &outbound_mgr_ptr]
+            [&io, &irc_clients_ptr, &server_ptr, &outbound_mgr_ptr,
+             &pending_messages_ptr]
             (const std::string& reason) {
                 Log::info() << "shutdown requested by " << reason
                             << "; shutting down";
@@ -3067,6 +3148,14 @@ main(int argc, char* argv[])
                 } catch (const std::exception& e) {
                     Log::error() << "error stopping the outbound connection "
                                     "manager during shutdown: " << e.what();
+                }
+                try {
+                    if (pending_messages_ptr) {
+                        pending_messages_ptr->key_query_manager().cancel_all();
+                    }
+                } catch (const std::exception& e) {
+                    Log::error() << "error cancelling key queries during "
+                                    "shutdown: " << e.what();
                 }
                 // The goodbyes those queued are written asynchronously, and a
                 // connection may still have had a frame in flight when the
@@ -3418,6 +3507,7 @@ main(int argc, char* argv[])
         std::unique_ptr<dqvn::QslReceiver> qsl_receiver;
         std::unique_ptr<dqvn::QslDelivery> qsl_delivery;
         std::unique_ptr<dqvn::QslPublisher> qsl_publisher;
+        CallsignKeyRequester callsign_key_requester;
         std::unique_ptr<dqvn::MatchCoordinator> match_coordinator;
         try {
             qsl_store = std::make_unique<dqvn::QslRecordStore>(qsls_dir);
@@ -3558,17 +3648,17 @@ main(int argc, char* argv[])
         // sends queued notices as soon as a node peer is available.
         server.set_node_connection_callbacks(
             std::bind(&on_node_peer_established, std::ref(sync_driver),
-                      std::ref(*qsl_publisher), std::placeholders::_1,
-                      std::placeholders::_2, std::placeholders::_3,
-                      std::placeholders::_4),
+                      std::ref(*qsl_publisher), std::ref(*match_coordinator),
+                      std::placeholders::_1, std::placeholders::_2,
+                      std::placeholders::_3, std::placeholders::_4),
             std::bind(&dqvn::node::NodeSyncDriver::on_peer_closed,
                       &sync_driver, std::placeholders::_1,
                       std::placeholders::_2));
         outbound_mgr.set_node_connection_callbacks(
             std::bind(&on_node_peer_established, std::ref(sync_driver),
-                      std::ref(*qsl_publisher), std::placeholders::_1,
-                      std::placeholders::_2, std::placeholders::_3,
-                      std::placeholders::_4),
+                      std::ref(*qsl_publisher), std::ref(*match_coordinator),
+                      std::placeholders::_1, std::placeholders::_2,
+                      std::placeholders::_3, std::placeholders::_4),
             std::bind(&dqvn::node::NodeSyncDriver::on_peer_closed,
                       &sync_driver, std::placeholders::_1,
                       std::placeholders::_2));
@@ -3722,6 +3812,12 @@ main(int argc, char* argv[])
         message_ctx.pending = &pending_messages;
         message_ctx.qsl_delivery = qsl_delivery.get();
         store_key_notifier.pending = &pending_messages;
+        pending_messages_ptr = &pending_messages;
+        callsign_key_requester.node = node_state.get();
+        callsign_key_requester.pending = &pending_messages;
+        match_coordinator->set_missing_callsign_key_callback(
+            std::bind(&CallsignKeyRequester::request, &callsign_key_requester,
+                      std::placeholders::_1));
 
         peer_cache.set_key_added_callback(
             std::bind(&StoreKeyNotifier::on_node_key_added, &store_key_notifier,

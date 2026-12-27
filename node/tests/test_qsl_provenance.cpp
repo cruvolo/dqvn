@@ -296,6 +296,7 @@ class MatchCoordinatorSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testMissingQslRecordRegenerates);
     CPPUNIT_TEST(testMissingLedgerRevalidatesIdempotently);
     CPPUNIT_TEST(testKeyUnavailableRetryWakesOnKeyArrival);
+    CPPUNIT_TEST(testKeyUnavailableCallbackAndPendingKeyReplay);
     CPPUNIT_TEST(testAdvisoryOnlyUpdateSignsOnlyAdvisory);
     CPPUNIT_TEST(testLaterConflictAddsAdvisoryWithoutRevalidation);
     CPPUNIT_TEST(testStartupReconcilesStoredEntries);
@@ -317,6 +318,7 @@ public:
     void testMissingQslRecordRegenerates();
     void testMissingLedgerRevalidatesIdempotently();
     void testKeyUnavailableRetryWakesOnKeyArrival();
+    void testKeyUnavailableCallbackAndPendingKeyReplay();
     void testAdvisoryOnlyUpdateSignsOnlyAdvisory();
     void testLaterConflictAddsAdvisoryWithoutRevalidation();
     void testStartupReconcilesStoredEntries();
@@ -930,6 +932,57 @@ MatchCoordinatorSuite::testKeyUnavailableRetryWakesOnKeyArrival()
                              ledger_input_of(e2));
     CPPUNIT_ASSERT(result.has_value());
     CPPUNIT_ASSERT(result->outcome == dqvn::QslLedgerOutcome::qsl);
+}
+
+void
+MatchCoordinatorSuite::testKeyUnavailableCallbackAndPendingKeyReplay()
+{
+    const PairFixture f = make_fixture(12);
+    const nlohmann::json p1 =
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "CT"}});
+    const nlohmann::json p2 =
+        qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}});
+    const dqvn::Entry e1 = make_side_entry(f, 1, 0, p1, 100, "msg-1");
+    const dqvn::Entry e2 = make_side_entry(f, 2, 0, p2, 100, "msg-2");
+
+    std::unique_ptr<dqvn::HashTree> store = open_store();
+    dqvn::CallsignPubKeyStore keys(keys_dir().string(), 64);
+    add_key(keys, f.key1);
+    dqvn::QslRecordStore qsls(qsls_dir().string());
+    dqvn::QslLedger ledger(state_dir().string());
+    const dqvn::crypto::Ed25519KeyPair node_key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::MatchCoordinator coord(*store, keys, qsls, ledger,
+                                 "N_testnode1", node_key);
+    RecordingPublisher publisher;
+    coord.set_qsl_ready_callback(std::ref(publisher));
+    std::vector<std::string> requested;
+    coord.set_missing_callsign_key_callback(
+        [&requested](const std::string& fingerprint) {
+            requested.push_back(fingerprint);
+        });
+
+    std::vector<dqvn::HashTree::InsertOutcome> outcomes;
+    store->insert_batch({e1, e2}, outcomes);
+    CPPUNIT_ASSERT(publisher.records.empty());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), requested.size());
+    CPPUNIT_ASSERT_EQUAL(f.key2->fingerprint_wire(), requested[0]);
+    const std::size_t first_count = requested.size();
+
+    // A node with no connected peer asks again once a peer becomes available.
+    coord.request_pending_keys();
+    CPPUNIT_ASSERT_EQUAL(first_count + 1, requested.size());
+    CPPUNIT_ASSERT_EQUAL(f.key2->fingerprint_wire(), requested.back());
+
+    add_key(keys, f.key2);
+    coord.on_callsign_key_added(f.key2->fingerprint_wire());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), publisher.records.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(0), coord.pending_retry_count());
+
+    // Once the key is held there is nothing left to request.
+    const std::size_t before_done = requested.size();
+    coord.request_pending_keys();
+    CPPUNIT_ASSERT_EQUAL(before_done, requested.size());
 }
 
 void

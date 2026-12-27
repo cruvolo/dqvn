@@ -24,14 +24,11 @@
 #include <cppunit/extensions/HelperMacros.h>
 
 #include <algorithm>
-#include <filesystem>
 #include <map>
 #include <memory>
 #include <set>
 #include <string>
 #include <vector>
-
-namespace fs = std::filesystem;
 
 using namespace dqvn_e2e_test;
 using dqvn_node_test::contains;
@@ -70,28 +67,6 @@ std::string
 node_qsl_state_dir(const std::string& home)
 {
     return home + "/qsl-state";
-}
-
-// Workaround for gh issue #113: a node that learns submissions by sync or
-// import does not yet send keyReq_v1 for missing callsign signing keys, so a
-// fresh node cannot validate the pair without these keys.  Copy node A's
-// cached callsign public keys into node B's config home until #113 is fixed;
-// the tests must then obtain the keys through the normal key query path.
-void
-copy_node_callsign_keys_workaround_113(const std::string& from_home,
-                                       const std::string& to_home)
-{
-    const fs::path keys_src =
-        fs::path(from_home) / "dqvn" / "node-callsignPubKeys";
-    const fs::path keys_dst =
-        fs::path(to_home) / "dqvn" / "node-callsignPubKeys";
-    CPPUNIT_ASSERT(fs::exists(keys_src));
-    fs::create_directories(keys_dst.parent_path());
-    std::error_code ec;
-    fs::copy(keys_src, keys_dst,
-             fs::copy_options::recursive | fs::copy_options::overwrite_existing,
-             ec);
-    CPPUNIT_ASSERT_MESSAGE(ec.message(), !ec);
 }
 
 struct HasSignedByCount
@@ -668,9 +643,8 @@ QslEndToEndSuite::testRestartBetweenSubmissionAndMatch()
     first_a.stop(2000);
 
     NodeProcess proc_a = start_node(path_a, cfg_a, port_a);
-    // Submissions themselves arrive only by sync; the key copy is the #113
-    // workaround described on copy_node_callsign_keys_workaround_113().
-    copy_node_callsign_keys_workaround_113(path_a, path_b);
+    // Submissions arrive only by sync; node B requests the missing callsign
+    // signing key from node A through the key query path.
     write_peer_cache(path_b, port_a);
     NodeProcess proc_b = start_node(path_b, cfg_b, port_b);
     CPPUNIT_ASSERT_MESSAGE(
@@ -762,10 +736,8 @@ QslEndToEndSuite::testSyncImportNewNodeRegeneratesQsl()
     CPPUNIT_ASSERT_MESSAGE(proc_a.err(), published_frame.has_value());
     peer.close();
 
-    // Node B receives only the submissions (by sync) and the #113 callsign
-    // key workaround; it does not receive A's QSL record.
-    copy_node_callsign_keys_workaround_113(path_a, path_b);
-
+    // Node B receives only the submissions (by sync); it does not receive A's
+    // QSL record and requests the missing callsign keys from A.
     write_peer_cache(path_b, port_a);
     NodeProcess proc_b = start_node(path_b, cfg_b, port_b);
     CPPUNIT_ASSERT_MESSAGE(
