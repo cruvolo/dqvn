@@ -1214,18 +1214,13 @@ OutboundConnectionManager::on_message_read(uint64_t gen,
                  << line.size() << " bytes)";
 
     // Parse and validate the peer's hello message.
+    const std::string peer_str = current_candidate_
+        ? dqvn::format_address_port(
+              current_candidate_->first.address.to_string(),
+              current_candidate_->first.port)
+        : std::string();
     try {
-        // Trace-log the incoming message header and decoded payload.
-        {
-            const std::string peer_str = current_candidate_
-                ? dqvn::format_address_port(
-                      current_candidate_->first.address.to_string(),
-                      current_candidate_->first.port)
-                : std::string();
-            dqvn::trace_incoming(peer_str, line);
-        }
-
-        remote_id_ = parse_hello_response(line);
+        remote_id_ = parse_hello_response(line, peer_str);
     } catch (const ProtocolException& e) {
         // A semantic hello failure is reported to the peer when the hello
         // named an id this component can address.  A dialer, unlike a
@@ -1946,19 +1941,24 @@ OutboundConnectionManager::send_message(const Message& msg,
         std::string wire = msg.serialize();
 
         if (msg_type == "ping_v1") {
-            const auto& ping = static_cast<const PingPayload&>(msg.payload());
-            Log::trace() << "outbound connection manager: sending ping id=" << ping.id
-                << " to " << peer_str << " (" << remote_id_ << ")";
+            if (Log::is_enabled(Severity::trace)) {
+                const auto& ping = static_cast<const PingPayload&>(msg.payload());
+                Log::trace() << "outbound connection manager: sending ping id=" << ping.id
+                    << " to " << peer_str << " (" << remote_id_ << ")";
+            }
         } else if (msg_type == "pong_v1") {
-            const auto& pong = static_cast<const PongPayload&>(msg.payload());
-            Log::trace() << "outbound connection manager: sending pong id=" << pong.id
-                << " to " << peer_str << " (" << remote_id_ << ")";
+            if (Log::is_enabled(Severity::trace)) {
+                const auto& pong = static_cast<const PongPayload&>(msg.payload());
+                Log::trace() << "outbound connection manager: sending pong id=" << pong.id
+                    << " to " << peer_str << " (" << remote_id_ << ")";
+            }
         } else {
             Log::debug() << "outbound connection manager: sending " << msg_type << " to " << peer_str
                          << " (" << remote_id_ << ")";
         }
 
-        dqvn::trace_outgoing(peer_str + " (" + remote_id_ + ")", msg);
+        if (Log::is_enabled(Severity::trace))
+            dqvn::trace_outgoing(peer_str + " (" + remote_id_ + ")", msg);
 
         // Frames go through the write queue: it writes one at a time, in order,
         // and holds each frame until its write completes.  The manager sends from
@@ -1985,13 +1985,18 @@ OutboundConnectionManager::send_message(const Message& msg,
 }
 
 std::string
-OutboundConnectionManager::parse_hello_response(const std::string& line)
+OutboundConnectionManager::parse_hello_response(const std::string& line,
+                                                const std::string& peer_label)
 {
     // Parse the incoming Message frame.  A frame that does not parse has no
     // id to answer, and Message::deserialize() already named the framing or
     // decode error with a ProtocolException; it propagates to the caller,
     // which logs it and closes the attempt without a frame.
     const Message msg = Message::deserialize(line);
+
+    // Trace the already-parsed hello rather than re-parsing the raw line; the
+    // call is a no-op when trace logging is disabled.
+    trace_incoming(peer_label, msg);
 
     // From here on the frame is well formed, so its msgId can correlate the
     // error_v1 a refused hello is answered with (see on_message_read).

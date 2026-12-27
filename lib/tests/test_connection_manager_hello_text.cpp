@@ -12,6 +12,9 @@
 #include <cppunit/extensions/HelperMacros.h>
 
 #include <chrono>
+#include <fstream>
+#include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -58,11 +61,13 @@ class OutboundHelloTextSuite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE(OutboundHelloTextSuite);
     CPPUNIT_TEST(testNodeHelloTextLoggedAndStoredSanitized);
     CPPUNIT_TEST(testPeerTextLogSanitizationAndBound);
+    CPPUNIT_TEST(testHelloTraceUsesParsedMessage);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testNodeHelloTextLoggedAndStoredSanitized();
     void testPeerTextLogSanitizationAndBound();
+    void testHelloTraceUsesParsedMessage();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundHelloTextSuite);
@@ -175,4 +180,119 @@ OutboundHelloTextSuite::testPeerTextLogSanitizationAndBound()
                          bounded.size());
     CPPUNIT_ASSERT_EQUAL(std::string(kMaxPeerTextLength, 'x') + "...",
                          bounded);
+}
+
+// A handshake frame is traced from the Message the dialer already parsed, not
+// by re-parsing the raw line, and while trace logging is disabled the trace
+// path does no formatting at all (gh issue #121).  The hello carries a large
+// comment field so a disabled path that formatted would be doing real work.
+void
+OutboundHelloTextSuite::testHelloTraceUsesParsedMessage()
+{
+    using namespace dqvn;
+
+    dqvn_test::TempDir log_dir("dqvn-ocm-hello-trace-");
+    const std::string log_path = (log_dir.path() / "hello.log").string();
+    const std::string large_comment(65536, 'c');
+
+    // Run one complete handshake with the log configured by `init_log`.
+    auto run_handshake = [&](std::function<void()> init_log) {
+        LoopbackListener listener;
+        ComponentState server_state = make_state("N_tracenode1");
+        JoiningThread server_thread([&]() {
+            boost::asio::ip::tcp::socket sock(listener.io());
+            if (!accept_with_deadline(listener.acceptor(), sock, 10000))
+                return;
+            send_node_hello_with_text(sock, server_state, "trace-node",
+                                      large_comment, {listener.address()});
+        });
+
+        ScratchPeerCache scratch("dqvn-ocm-hello-trace-test");
+        scratch.cache().add("test", listener.peer());
+        ComponentState state = make_state("C_traceclient1");
+
+        boost::asio::io_context& io = dqvn_test::io_context_for_test();
+        auto mgr = std::make_shared<OutboundConnectionManager>(
+            io, scratch.cache(), "test");
+        ConnectionTestGuard guard;
+        guard.add(*mgr);
+        guard.add(listener.acceptor());
+
+        init_log();
+        dqvn::reset_trace_counters_for_test();
+
+        bool handler_called = false;
+        std::string handler_error;
+        mgr->start(state,
+                   ConnectionType::client,
+                   "dqvn-ocm-hello-trace-client",
+                   nlohmann::json::object(),
+                   0,
+                   0,
+                   60,
+                   10,
+                   0,
+                   0,
+                   0,
+                   [&handler_called, &handler_error](
+                       std::shared_ptr<boost::asio::ip::tcp::socket>,
+                       std::string,
+                       std::string error) {
+                       handler_called = true;
+                       handler_error = std::move(error);
+                   });
+        io.run_for(std::chrono::seconds(20));
+        server_thread.join();
+        mgr->stop();
+        listener.acceptor().close();
+
+        CPPUNIT_ASSERT_MESSAGE("handler should have been called", handler_called);
+        CPPUNIT_ASSERT_MESSAGE("handshake failed: " + handler_error,
+                               handler_error.empty());
+    };
+
+    // With trace disabled (info floor), neither the incoming hello nor the
+    // outgoing frames are formatted or raw-parsed.
+    run_handshake([&log_path]() {
+        Log::Config config;
+        config.iso_timestamps = false;
+        config.min_severity = Severity::info;
+        Log::FileSinkConfig file;
+        file.path = log_path;
+        config.file = file;
+        Log::init(config);
+    });
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::uint64_t>(0),
+                         dqvn::trace_format_count_for_test());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::uint64_t>(0),
+                         dqvn::trace_raw_parse_count_for_test());
+    Log::reset();
+
+    // With trace enabled, the incoming hello is traced from the parsed Message
+    // (no raw re-parse) and its header and payload appear in the log.
+    run_handshake([&log_path]() {
+        Log::Config config;
+        config.iso_timestamps = false;
+        config.min_severity = Severity::trace;
+        Log::FileSinkConfig file;
+        file.path = log_path;
+        config.file = file;
+        Log::init(config);
+    });
+    const std::uint64_t formats = dqvn::trace_format_count_for_test();
+    const std::uint64_t raw_parses = dqvn::trace_raw_parse_count_for_test();
+    Log::reset();
+    CPPUNIT_ASSERT(formats >= 1);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::uint64_t>(0), raw_parses);
+
+    std::ifstream in(log_path, std::ios::binary);
+    const std::string contents((std::istreambuf_iterator<char>(in)),
+                               std::istreambuf_iterator<char>());
+    CPPUNIT_ASSERT_MESSAGE("incoming hello trace missing",
+                           contents.find("Incoming message from") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("incoming hello header missing",
+                           contents.find("\"msgType\": \"nodeHello_v1\"")
+                           != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("outgoing frame trace missing",
+                           contents.find("Outgoing message to") != std::string::npos);
 }

@@ -99,6 +99,20 @@ namespace dqvn
         // std::runtime_error if the file sink's directory cannot be created.
         static void init(const Config& config);
 
+        // True when a record of severity `sev` would be passed to the
+        // configured sinks right now.  This is a cheap check (a relaxed atomic
+        // load of the effective minimum severity) for callers that would
+        // otherwise do expensive work -- parsing, serializing, pretty-printing
+        // -- just to hand the result to a log record the sinks will drop.
+        //
+        // The effective minimum is the configured sink min_severity while
+        // init()'s sinks are installed, and the pre-init floor (see
+        // set_preinit_min_severity) before init() and after reset() -- or when
+        // init() configured no sinks, in which case the guard sink stays in
+        // place.  A test sink added directly to Boost.Log outside this facade
+        // is not consulted.
+        static bool is_enabled(Severity sev);
+
         // Remove all sinks and attributes installed by init(), returning to
         // the pre-init state: records go to standard error at or above the
         // pre-init floor (see set_preinit_min_severity).  Used at shutdown and

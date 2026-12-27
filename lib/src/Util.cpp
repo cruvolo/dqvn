@@ -12,6 +12,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -129,9 +130,37 @@ namespace dqvn
     // peer cannot open a line of its own.  Everything else in the record is
     // still made log-safe by Log (see sanitize_log_text()).
 
+    namespace
+    {
+        std::atomic<std::uint64_t> trace_format_count{0};
+        std::atomic<std::uint64_t> trace_raw_parse_count{0};
+    }
+
+    std::uint64_t
+    trace_format_count_for_test()
+    {
+        return trace_format_count.load(std::memory_order_relaxed);
+    }
+
+    std::uint64_t
+    trace_raw_parse_count_for_test()
+    {
+        return trace_raw_parse_count.load(std::memory_order_relaxed);
+    }
+
+    void
+    reset_trace_counters_for_test()
+    {
+        trace_format_count.store(0, std::memory_order_relaxed);
+        trace_raw_parse_count.store(0, std::memory_order_relaxed);
+    }
+
     void
     trace_incoming(const std::string& peer, const Message& msg)
     {
+        if (!Log::is_enabled(Severity::trace))
+            return;
+        trace_format_count.fetch_add(1, std::memory_order_relaxed);
         nlohmann::json hdr = msg.header().to_json();
         hdr.erase("payload");
         Log::trace_multiline("Incoming message from " + peer + ":\n"
@@ -142,6 +171,10 @@ namespace dqvn
     void
     trace_incoming(const std::string& peer, const std::string& raw_frame)
     {
+        if (!Log::is_enabled(Severity::trace))
+            return;
+        trace_format_count.fetch_add(1, std::memory_order_relaxed);
+        trace_raw_parse_count.fetch_add(1, std::memory_order_relaxed);
         try {
             nlohmann::json frame = parse_json_bounded(raw_frame);
             std::string payload_pretty = "{}";
@@ -166,6 +199,9 @@ namespace dqvn
     void
     trace_outgoing(const std::string& peer, const Message& msg)
     {
+        if (!Log::is_enabled(Severity::trace))
+            return;
+        trace_format_count.fetch_add(1, std::memory_order_relaxed);
         nlohmann::json hdr = msg.header().to_json();
         hdr.erase("payload");
         Log::trace_multiline("Outgoing message to " + peer + ":\n"

@@ -23,6 +23,7 @@
 #include "Platform.h"
 #include "Util.h"
 
+#include <atomic>
 #include <filesystem>
 #include <iostream>
 #include <limits>
@@ -96,7 +97,22 @@ make_formatter(bool iso_timestamps)
 // --quiet; the default of info surfaces the startup diagnostics (e.g. which
 // configuration file was loaded) a fresh process emits before it can set up
 // its real sinks.
-Severity preinit_min_severity = Severity::info;
+std::atomic<Severity> preinit_min_severity{Severity::info};
+
+// True while the guard sink is the active record path: before init(), after
+// reset(), and after an init() that configured no console or file sink (in
+// which case the guard sink is kept).  While false, configured_min_severity
+// holds the min_severity init() gave its real sinks.
+std::atomic<bool> guard_sink_active{true};
+
+// The effective minimum severity for Log::is_enabled().  It mirrors what the
+// currently active sink filters enforce, so a trace formatting call can skip
+// its work at normal log levels without consulting Boost.Log.
+std::atomic<Severity> effective_min_severity{Severity::info};
+
+// Kept alongside effective_min_severity so init() can install its real sinks
+// and switch the effective floor in one place.
+std::atomic<Severity> configured_min_severity{Severity::info};
 
 // A sink that keeps the core's sink list non-empty and gives records emitted
 // outside init() a home.  With an empty sink list, Boost.Log routes records
@@ -126,7 +142,7 @@ guard_sink()
                 // attribute is present and holds a Severity) and dereferences
                 // to the value itself.
                 const auto sev = avs["Severity"].extract<Severity>();
-                return sev && *sev >= preinit_min_severity;
+                return sev && *sev >= preinit_min_severity.load();
             });
             // No timestamp in the pre-init window: the "TimeStamp" attribute
             // is only installed by init(), so use the plain console format.
@@ -236,12 +252,22 @@ Log::reset()
         boost::log::core::get()->remove_global_attribute(timestamp_attr);
         have_timestamp_attr = false;
     }
+    guard_sink_active.store(true);
+    effective_min_severity.store(preinit_min_severity.load());
 }
 
 void
 Log::set_preinit_min_severity(Severity sev)
 {
-    preinit_min_severity = sev;
+    preinit_min_severity.store(sev);
+    if (guard_sink_active.load())
+        effective_min_severity.store(sev);
+}
+
+bool
+Log::is_enabled(Severity sev)
+{
+    return sev >= effective_min_severity.load(std::memory_order_relaxed);
 }
 
 void
@@ -261,6 +287,7 @@ Log::init(const Config& config)
     have_timestamp_attr = true;
 
     const Severity min_level = config.min_severity;
+    configured_min_severity.store(min_level);
     bool added_sink = false;
 
     if (config.console != Console::none) {
@@ -342,8 +369,11 @@ Log::init(const Config& config)
     // on standard error.  When no real sink is configured (console none and
     // no file), keep the guard so the sink list never empties and records
     // keep flowing to standard error.
-    if (added_sink)
+    if (added_sink) {
         boost::log::core::get()->remove_sink(guard_sink());
+        guard_sink_active.store(false);
+        effective_min_severity.store(configured_min_severity.load());
+    }
 }
 
 Log::Stream

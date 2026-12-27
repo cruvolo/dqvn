@@ -580,9 +580,12 @@ private:
     // without one.  The identity checks are the id the hello presents against
     // the key the cache holds for that id (TOFU, mirroring the node's inbound
     // path) and, when the candidate peer is cached, the id and key cached for
-    // the address that was dialed.  Returns the remote id on success; throws
-    // on parse, validation, or identity-mismatch failure.
-    std::string parse_hello_response(const std::string& line);
+    // the address that was dialed.  `peer_label` is the peer identifier used
+    // in the trace log; the already-parsed Message is traced after deserialize
+    // rather than re-parsing the raw line.  Returns the remote id on success;
+    // throws on parse, validation, or identity-mismatch failure.
+    std::string parse_hello_response(const std::string& line,
+                                     const std::string& peer_label);
 
     // Update the ConnectionState for the current candidate peer in the
     // caller's ComponentState connections vector.  Creates a Connection entry

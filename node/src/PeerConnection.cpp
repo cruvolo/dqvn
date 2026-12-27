@@ -393,8 +393,9 @@ PeerConnection::on_read(const boost::system::error_code& ec, std::size_t n)
     }
 
     total_bytes_ += n;
-    Log::trace() << "connection " << origin_ << ": received " << n
-                 << " bytes (total " << total_bytes_ << ")";
+    if (Log::is_enabled(Severity::trace))
+        Log::trace() << "connection " << origin_ << ": received " << n
+                     << " bytes (total " << total_bytes_ << ")";
 
     // Extract one complete line (delimited by '\n') from the streambuf.
     std::istream is(&read_buf_);
@@ -1944,21 +1945,26 @@ PeerConnection::send_message(const Message& msg,
     // fatal, not something to swallow.
     try {
         if (msg_type == "ping_v1") {
-            const auto& ping =
-                static_cast<const PingPayload&>(msg.payload());
-            Log::trace() << "connection " << origin_
-                         << ": sending ping id=" << ping.id;
+            if (Log::is_enabled(Severity::trace)) {
+                const auto& ping =
+                    static_cast<const PingPayload&>(msg.payload());
+                Log::trace() << "connection " << origin_
+                             << ": sending ping id=" << ping.id;
+            }
         } else if (msg_type == "pong_v1") {
-            const auto& pong =
-                static_cast<const PongPayload&>(msg.payload());
-            Log::trace() << "connection " << origin_
-                         << ": sending pong id=" << pong.id;
+            if (Log::is_enabled(Severity::trace)) {
+                const auto& pong =
+                    static_cast<const PongPayload&>(msg.payload());
+                Log::trace() << "connection " << origin_
+                             << ": sending pong id=" << pong.id;
+            }
         } else {
             Log::debug() << "connection " << origin_
                          << ": sending " << msg_type;
         }
 
-        dqvn::trace_outgoing(origin_, msg);
+        if (Log::is_enabled(Severity::trace))
+            dqvn::trace_outgoing(origin_, msg);
 
         // Frames go through the write queue: it writes one at a time, in order,
         // and holds each frame until its write completes.  A connection sends from

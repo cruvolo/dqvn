@@ -36,16 +36,32 @@ namespace dqvn
     // header (without the base64 payload field) and the decoded payload
     // JSON at trace level.  `peer` is a human-readable peer identifier
     // such as "127.0.0.1:12345" or "[::1]:16230 (peer-id)".
+    //
+    // All three trace helpers return immediately without parsing, copying, or
+    // formatting when trace logging is not enabled (Log::is_enabled()); callers
+    // on the receive and send paths therefore pay nothing at normal log levels.
     void trace_incoming(const std::string& peer, const class Message& msg);
 
     // Overload for when only the raw wire-format frame string is available
-    // (e.g. before deserialization).  Parses the frame as JSON, base64-
-    // decodes the payload field, and formats for trace-level logging.
+    // (e.g. a frame that failed deserialization).  Parses the frame as JSON,
+    // base64-decodes the payload field, and formats for trace-level logging.
+    // Prefer the Message overload whenever a Message has already been parsed.
     void trace_incoming(const std::string& peer, const std::string& raw_frame);
 
     // Trace an outgoing message to a peer.  Same formatting as
     // trace_incoming but labeled "Outgoing".
-    void trace_outgoing(const std::string& peer, const Message& msg);
+    void trace_outgoing(const std::string& peer, const class Message& msg);
+
+    // TEST SEAM: counters for the trace helpers, used by the tests to prove
+    // that no formatting (and no raw-frame parsing) happens while trace logging
+    // is disabled, and that message paths use the already-parsed Message rather
+    // than re-parsing the frame.  `formatted` counts each trace_incoming() or
+    // trace_outgoing() call that passed the enabled check and produced output;
+    // `raw_parsed` counts the raw-frame overload's parsing attempts.  The
+    // counters are process-wide and relaxed atomics, for tests only.
+    std::uint64_t trace_format_count_for_test();
+    std::uint64_t trace_raw_parse_count_for_test();
+    void reset_trace_counters_for_test();
 
     // Replace any invalid UTF-8 byte sequence in `s` with '?' so the result
     // is safe for nlohmann::json::dump() (which throws on non-UTF-8 input).

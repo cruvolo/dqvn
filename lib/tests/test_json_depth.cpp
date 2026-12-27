@@ -29,11 +29,13 @@
 #include "Config.h"
 #include "HashTree.h"
 #include "JsonParse.h"
+#include "Log.h"
 #include "Message.h"
 #include "ProtocolErrors.h"
 #include "Qsl.h"
 #include "QslValidator.h"
 #include "Qso.h"
+#include "Util.h"
 #include "crypto/AesGcm.h"
 #include "crypto/Ed25519KeyPair.h"
 
@@ -625,15 +627,37 @@ void
 JsonDepthSuite::testTraceIncomingDeepFrame()
 {
     // The raw-frame trace path parses before validation; bounded parsing must
-    // turn deep input into a logged parse error rather than a crash.
+    // turn deep input into a logged parse error rather than a crash.  Trace
+    // logging has to be enabled or the early guard skips the parsing entirely,
+    // so the two calls go to a scratch file sink at trace severity.
+    dqvn_test::TempDir dir("dqvn-json-depth-trace-");
+    dqvn::Log::Config config;
+    config.iso_timestamps = false;
+    config.min_severity = dqvn::Severity::trace;
+    dqvn::Log::FileSinkConfig file;
+    file.path = (dir.path() / "trace.log").string();
+    config.file = file;
+    dqvn::Log::init(config);
+    dqvn::reset_trace_counters_for_test();
+
     const std::string deep_frame =
         "{\"extra\":" + nested_arrays_text(2000) + "}";
-    CPPUNIT_ASSERT_NO_THROW(dqvn::trace_incoming("127.0.0.1:1", deep_frame));
+    try {
+        CPPUNIT_ASSERT_NO_THROW(dqvn::trace_incoming("127.0.0.1:1", deep_frame));
 
-    const std::string deep_payload = nested_arrays_text(2000);
-    nlohmann::json frame;
-    frame["payload"] = dqvn::Base64::encode_urlsafe(
-        dqvn::Bytes::from_string(deep_payload));
-    CPPUNIT_ASSERT_NO_THROW(
-        dqvn::trace_incoming("127.0.0.1:1", frame.dump()));
+        const std::string deep_payload = nested_arrays_text(2000);
+        nlohmann::json frame;
+        frame["payload"] = dqvn::Base64::encode_urlsafe(
+            dqvn::Bytes::from_string(deep_payload));
+        CPPUNIT_ASSERT_NO_THROW(
+            dqvn::trace_incoming("127.0.0.1:1", frame.dump()));
+    } catch (...) {
+        dqvn::Log::reset();
+        throw;
+    }
+    dqvn::Log::reset();
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::uint64_t>(2),
+                         dqvn::trace_format_count_for_test());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::uint64_t>(2),
+                         dqvn::trace_raw_parse_count_for_test());
 }

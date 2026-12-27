@@ -423,12 +423,11 @@ EstablishedMessageHandler::validation_failure(const std::string& msg_type,
 FrameDisposition
 EstablishedMessageHandler::handle_frame(const std::string& frame)
 {
-    trace_incoming(context_, frame);
-
     // An empty frame is a framing violation (protocol.md, "Framing"): there is
     // no message and no msgId, so the peer gets ERR_BAD_FRAME with an empty
     // inResponseTo, a goodbye, and a close (task 11).
     if (frame.empty()) {
+        trace_incoming(context_, frame);
         return frame_failure("", "", ERR_BAD_FRAME,
                              "empty frame is not a valid message", false);
     }
@@ -437,7 +436,10 @@ EstablishedMessageHandler::handle_frame(const std::string& frame)
     try {
         msg = std::make_unique<Message>(Message::deserialize(frame));
     } catch (const ProtocolException& e) {
-        // The frame did not decode.  Recover the msgId and msgType from the
+        // The frame did not decode, so there is no Message to trace; the raw
+        // fallback only runs when trace logging is enabled.
+        trace_incoming(context_, frame);
+        // Recover the msgId and msgType from the
         // raw JSON when it parses far enough: the msgId correlates the reply,
         // and the msgType is what tells us the offending frame was itself a
         // reply and must not be answered with one (task 7).
@@ -467,15 +469,21 @@ EstablishedMessageHandler::handle_frame(const std::string& frame)
         // Defense in depth: deserialize() reports every failure as a
         // ProtocolException, so this is an internal fault rather than a bad
         // frame.  Report it and keep the link.
+        trace_incoming(context_, frame);
         Log::error() << context_ << ": unexpected exception decoding frame: "
                      << sanitize_utf8(e.what());
         reply_error("", "", ERR_INTERNAL, e.what());
         return FrameDisposition::keep_open;
     } catch (...) {
+        trace_incoming(context_, frame);
         Log::error() << context_ << ": unknown exception decoding frame";
         reply_error("", "", ERR_INTERNAL, "unknown exception decoding frame");
         return FrameDisposition::keep_open;
     }
+
+    // The message is already parsed, so trace it as a Message rather than
+    // re-parsing the raw frame; the call is a no-op when trace is disabled.
+    trace_incoming(context_, *msg);
 
     const std::string& msg_type = msg->header().msgType;
     const std::string& msg_id = msg->header().msgId;

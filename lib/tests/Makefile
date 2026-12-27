@@ -111,6 +111,7 @@ dqvn-lib-test$E_CXXFILES = \
 	test_subscribe_validation.cpp \
 	test_subscription.cpp \
 	test_timestamp_qso.cpp \
+	test_trace_logging.cpp \
 	test_util_files.cpp \
 	test_util_utf8.cpp \
 	test_write_queue.cpp
