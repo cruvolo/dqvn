@@ -42,6 +42,14 @@
     "lruIdCacheSize": 128,  // cache this many node/client id keys: map is ID->KeyPair
 
     "maxTtl": 30,           // maximum TTL of frames to accept
+
+    // Maximum JSON nesting depth accepted in any frame, decoded payload,
+    // stored record, or synced entry.  Each object or array counts as one
+    // level (a JSON object at the root is depth 1).  This bounds the stack
+    // used by JSON validation and serialization; normal protocol objects use
+    // far fewer than 64 levels.
+    "maxJsonDepth": 64,
+
     "numMessageIdsTracked": 8192, // the number of message Ids to keep in memory to avoid duplicates
     "numNoncesTracked": 8192,     // the number of nonces to keep in memory to avoid duplicates
 
@@ -182,6 +190,14 @@
     "maxClockSkew": 60,     // seconds - maximum clock skew to accept
     "peerDiscoveryInterval": 300, // seconds - the time between node discovery requests on client-to-node connections
     "initialTtlMultihop": 30,     // number of hops for outgoing multihop messages
+
+    // Maximum JSON nesting depth accepted in any frame, decoded payload,
+    // stored record, or synced entry.  Each object or array counts as one
+    // level (a JSON object at the root is depth 1).  This bounds the stack
+    // used by JSON validation and serialization; normal protocol objects use
+    // far fewer than 64 levels.
+    "maxJsonDepth": 64,
+
     "numMessageIdsTracked": 8192, // the number of message Ids to keep in memory to avoid duplicates
     "numNoncesTracked": 8192,     // the number of nonces to keep in memory to avoid duplicates
     "lruIdCacheSize": 128,  // cache this many node/client id keys: map is ID->KeyPair

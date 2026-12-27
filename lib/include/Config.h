@@ -221,6 +221,13 @@ namespace dqvn::config
         int node_max_ttl() const;
         void set_node_max_ttl(int ttl);
 
+        // Maximum JSON nesting depth accepted in frames, decoded payloads,
+        // stored records, and synced entries.  Must be at least 1.  Defaults
+        // from config-default.jsonc (64).  Applied to the library's bounded
+        // JSON parser at node startup.
+        int node_max_json_depth() const;
+        void set_node_max_json_depth(int depth);
+
         // Number of recently seen message IDs retained in memory for duplicate
         // detection.  Defaults from config-default.jsonc.
         int node_num_message_ids_tracked() const;
@@ -457,6 +464,13 @@ namespace dqvn::config
         // A message with |now - issuedAt| exceeding this value is rejected.
         int client_max_clock_skew() const;
         void set_client_max_clock_skew(int seconds);
+
+        // Maximum JSON nesting depth accepted in frames, decoded payloads,
+        // stored records, and synced entries.  Must be at least 1.  Defaults
+        // from config-default.jsonc (64).  Applied to the library's bounded
+        // JSON parser at client startup.
+        int client_max_json_depth() const;
+        void set_client_max_json_depth(int depth);
 
         // --- client: QSO submissions (M5) ---
 

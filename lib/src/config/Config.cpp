@@ -1192,6 +1192,19 @@ Config::set_node_max_ttl(int ttl)
 }
 
 int
+Config::node_max_json_depth() const
+{
+    return document_["node"].value(
+        "maxJsonDepth", default_document()["node"].value("maxJsonDepth", 64));
+}
+
+void
+Config::set_node_max_json_depth(int depth)
+{
+    document_["node"]["maxJsonDepth"] = depth;
+}
+
+int
 Config::node_num_message_ids_tracked() const
 {
     return document_["node"].value(
@@ -1800,6 +1813,19 @@ void
 Config::set_client_max_clock_skew(int seconds)
 {
     document_["client"]["maxClockSkew"] = seconds;
+}
+
+int
+Config::client_max_json_depth() const
+{
+    return document_["client"].value(
+        "maxJsonDepth", default_document()["client"].value("maxJsonDepth", 64));
+}
+
+void
+Config::set_client_max_json_depth(int depth)
+{
+    document_["client"]["maxJsonDepth"] = depth;
 }
 
 std::string
@@ -2452,6 +2478,8 @@ Config::validate() const
     if (node.contains("maxTtl") &&
             (!node["maxTtl"].is_number_integer() || node["maxTtl"].get<int>() < 0))
         throw std::runtime_error("\"node.maxTtl\" must be a non-negative integer");
+    require_integer_at_least(node, "maxJsonDepth", 1, "node.maxJsonDepth",
+                             "must be at least 1");
     if (node.contains("numMessageIdsTracked") &&
             (!node["numMessageIdsTracked"].is_number_integer()
                 || node["numMessageIdsTracked"].get<int>() < 0))
@@ -2582,6 +2610,8 @@ Config::validate() const
             && (!client["maxClockSkew"].is_number_integer()
                 || client["maxClockSkew"].get<int>() < 0))
         throw std::runtime_error("\"client.maxClockSkew\" must be non-negative");
+    require_integer_at_least(client, "maxJsonDepth", 1, "client.maxJsonDepth",
+                             "must be at least 1");
     if (client.contains("peerDiscoveryInterval")
             && (!client["peerDiscoveryInterval"].is_number_integer()
                 || client["peerDiscoveryInterval"].get<int>() <= 0))
