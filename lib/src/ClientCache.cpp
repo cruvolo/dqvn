@@ -4,6 +4,7 @@
 
 #include "ClientCache.h"
 
+#include "JsonParse.h"
 #include "KeyCache.h"
 #include "Log.h"
 #include "Platform.h"
@@ -146,7 +147,7 @@ ClientCache::load()
 
     nlohmann::json doc;
     try {
-        doc = nlohmann::json::parse(dqvn::read_file(path_));
+        doc = parse_json_bounded(dqvn::read_file(path_));
     } catch (const std::exception& e) {
         Log::warn() << "ClientCache: cannot parse " << path_ << ": "
                     << e.what()

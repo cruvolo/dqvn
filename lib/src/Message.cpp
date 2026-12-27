@@ -20,6 +20,7 @@
 #include "Base64.h"
 #include "Bytes.h"
 #include "Identity.h"
+#include "JsonParse.h"
 #include "Log.h"
 #include "ProtocolErrors.h"
 #include "Subscription.h"
@@ -572,8 +573,11 @@ public:
         std::string key_;
     };
 
-    bool operator()(int /*depth*/, nlohmann::json::parse_event_t event, nlohmann::json& parsed)
+    explicit DuplicateKeyRejector(std::size_t max_depth) : max_depth_(max_depth) {}
+
+    bool operator()(int depth, nlohmann::json::parse_event_t event, nlohmann::json& parsed)
     {
+        check_json_depth(depth, event, max_depth_);
         switch (event) {
         case nlohmann::json::parse_event_t::object_start:
             keys_by_depth_.emplace_back();
@@ -603,16 +607,21 @@ public:
 private:
     // One set of keys per open object, the innermost last.
     std::vector<std::set<std::string>> keys_by_depth_;
+
+    // Maximum nesting depth enforced during the parse.
+    std::size_t max_depth_;
 };
 
-// Parse `text` as a JSON document, rejecting any object that repeats a key.
-// `what` names the text for the error detail ("frame", "payload").  Throws the
-// same nlohmann exception a plain parse() throws for malformed input, and
-// ProtocolException(ERR_DUPE_JSON_KEY) for a repeated key.
+// Parse `text` as a JSON document, rejecting any object that repeats a key and
+// refusing nesting deeper than the configured maximum.  `what` names the text
+// for the error detail ("frame", "payload").  Throws the same nlohmann
+// exception a plain parse() throws for malformed input (JsonDepthExceeded
+// derives from nlohmann::json::exception), and ProtocolException
+// (ERR_DUPE_JSON_KEY) for a repeated key.
 nlohmann::json
 parse_rejecting_duplicate_keys(const std::string& text, const char* what)
 {
-    DuplicateKeyRejector rejector;
+    DuplicateKeyRejector rejector(max_json_depth());
     try {
         return nlohmann::json::parse(text, std::ref(rejector));
     } catch (const DuplicateKeyRejector::Duplicate& e) {

@@ -71,6 +71,7 @@ dqvn-lib-test$E_CXXFILES = \
 	test_irc_client.cpp \
 	test_irc_tls.cpp \
 	test_keepalive_controller.cpp \
+	test_json_depth.cpp \
 	test_key_cache.cpp \
 	test_key_query_handler.cpp \
 	test_key_query_manager.cpp \

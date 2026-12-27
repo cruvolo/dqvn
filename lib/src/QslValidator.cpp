@@ -6,6 +6,7 @@
 
 #include "Base64.h"
 #include "Bytes.h"
+#include "JsonParse.h"
 #include "Log.h"
 #include "Qso.h"
 #include "crypto/AesGcm.h"
@@ -77,31 +78,6 @@ is_valid_utc_date(const std::string& date)
     return month >= 1 && month <= 12 && day >= 1 && day <= 31;
 }
 
-// True when any floating-point value appears anywhere in an awards value;
-// `bad_path` receives the path of the first offending value.
-bool
-find_float(const nlohmann::json& value, const std::string& path, std::string& bad_path)
-{
-    if (value.is_number_float()) {
-        bad_path = path;
-        return true;
-    }
-    if (value.is_object()) {
-        for (auto it = value.begin(); it != value.end(); ++it) {
-            const std::string child = path.empty() ? it.key() : path + "." + it.key();
-            if (find_float(it.value(), child, bad_path))
-                return true;
-        }
-    } else if (value.is_array()) {
-        for (std::size_t i = 0; i < value.size(); ++i) {
-            const std::string child = path + "[" + std::to_string(i) + "]";
-            if (find_float(value[i], child, bad_path))
-                return true;
-        }
-    }
-    return false;
-}
-
 // Copy a Hash256 into the byte-vector form the crypto helpers use.
 std::vector<uint8_t>
 hash_bytes(const Hash256& value)
@@ -140,7 +116,7 @@ extract_encrypted_payload(const Entry& entry,
 
     nlohmann::json payload_json;
     try {
-        payload_json = nlohmann::json::parse(Bytes::to_string(payload_bytes));
+        payload_json = parse_json_bounded(Bytes::to_string(payload_bytes));
     } catch (const nlohmann::json::exception& e) {
         return fail(result, QslPairValidationReason::invalid_entry_payload,
                     side + ".signed_core.payload",
@@ -299,7 +275,7 @@ parse_plaintext(const std::vector<uint8_t>& bytes,
 
     nlohmann::json json;
     try {
-        json = nlohmann::json::parse(Bytes::to_string(bytes));
+        json = parse_json_bounded(Bytes::to_string(bytes));
     } catch (const nlohmann::json::exception& e) {
         return fail(result, QslPairValidationReason::malformed_plaintext_json,
                     side + ".plaintext", e.what());
@@ -348,7 +324,7 @@ parse_plaintext(const std::vector<uint8_t>& bytes,
                     "awards must be a JSON object");
     }
     std::string bad_path;
-    if (find_float(*awards_it, side + ".awards", bad_path)) {
+    if (find_float_in_json(*awards_it, side + ".awards", bad_path)) {
         return fail(result, QslPairValidationReason::invalid_awards, bad_path,
                     "awards must not contain floating-point values; use a string");
     }

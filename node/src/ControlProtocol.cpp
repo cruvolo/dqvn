@@ -7,6 +7,7 @@
 
 #include "ControlProtocol.h"
 
+#include <JsonParse.h>
 #include <Util.h>
 
 #include <cstdint>
@@ -130,7 +131,7 @@ namespace dqvn::node
     {
         nlohmann::json request_json;
         try {
-            request_json = nlohmann::json::parse(line);
+            request_json = parse_json_bounded(line);
         } catch (const nlohmann::json::exception& e) {
             throw ProtocolException(ERR_BAD_FRAME,
                                     std::string("the request is not valid JSON: ")
@@ -269,7 +270,7 @@ namespace dqvn::node
         ControlResponse response;
         nlohmann::json response_json;
         try {
-            response_json = nlohmann::json::parse(line);
+            response_json = parse_json_bounded(line);
         } catch (const nlohmann::json::exception& e) {
             response.error_num = ERR_BAD_FRAME;
             response.error_msg =

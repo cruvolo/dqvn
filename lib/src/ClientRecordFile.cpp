@@ -5,6 +5,7 @@
 #include "ClientRecordFile.h"
 
 #include "Bytes.h"
+#include "JsonParse.h"
 #include "Log.h"
 #include "Platform.h"
 #include "crypto/Sha256.h"
@@ -232,7 +233,7 @@ namespace dqvn
         parse_json(const std::string& text, const std::string& path)
         {
             try {
-                return nlohmann::json::parse(text);
+                return parse_json_bounded(text);
             } catch (const nlohmann::json::exception& e) {
                 throw std::runtime_error(path + ": invalid JSON: " + e.what());
             }

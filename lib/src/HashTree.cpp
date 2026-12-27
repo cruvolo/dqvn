@@ -7,6 +7,7 @@
 #include "Base64.h"
 #include "Bytes.h"
 #include "Config.h"
+#include "JsonParse.h"
 #include "Log.h"
 #include "Message.h"
 #include "Platform.h"
@@ -273,7 +274,7 @@ namespace
             required_string(stored_msg, "payloadStr", "stored entry's signed core");
         nlohmann::json payload;
         try {
-            payload = nlohmann::json::parse(text);
+            payload = dqvn::parse_json_bounded(text);
         } catch (const nlohmann::json::exception& e) {
             throw std::invalid_argument(std::string("stored entry's signed core: \"payloadStr\" "
                                                     "does not decode to JSON: ") + e.what());
@@ -2012,7 +2013,7 @@ HashTree::read_bucket_at(const std::string& store_root, uint16_t bucket, const c
         if (!header_read) {
             header_read = true;
             try {
-                const nlohmann::json header = nlohmann::json::parse(line);
+                const nlohmann::json header = dqvn::parse_json_bounded(line);
                 if (!header.is_object())
                     throw std::invalid_argument("the header is not a JSON object");
                 const std::string bk = required_string(header, "bk", "bucket header");
@@ -2048,7 +2049,7 @@ HashTree::read_bucket_at(const std::string& store_root, uint16_t bucket, const c
         }
 
         try {
-            result.entries.push_back(Entry::from_line(nlohmann::json::parse(line)));
+            result.entries.push_back(Entry::from_line(dqvn::parse_json_bounded(line)));
         } catch (const std::exception& e) {
             result.damaged = true;
             result.why_damaged = "line " + std::to_string(result.entries.size() + 1) + ": " +

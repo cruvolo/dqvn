@@ -4,6 +4,7 @@
 
 #include "QslLedger.h"
 
+#include "JsonParse.h"
 #include "Log.h"
 #include "Platform.h"
 #include "Qsl.h"
@@ -731,7 +732,7 @@ public:
         bool header_ok = true;
         std::string header_problem;
         try {
-            const nlohmann::json j = nlohmann::json::parse(header);
+            const nlohmann::json j = parse_json_bounded(header);
             require_known_fields(j, path + " header", {"format", "version", "bucket"});
             if (require_string(j, "format", path + " header") != kLedgerFormat)
                 throw std::runtime_error("unexpected format");
@@ -773,7 +774,7 @@ public:
                 continue;
             }
             try {
-                const nlohmann::json j = nlohmann::json::parse(line);
+                const nlohmann::json j = parse_json_bounded(line);
                 require_object(j, path + ": line " + std::to_string(line_number));
                 const std::string type = require_string(
                     j, "type", path + ": line " + std::to_string(line_number));

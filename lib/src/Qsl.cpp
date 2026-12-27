@@ -14,6 +14,7 @@
 #include "Base64.h"
 #include "Bytes.h"
 #include "Identity.h"
+#include "JsonParse.h"
 #include "ProtocolErrors.h"
 #include "Qso.h"
 #include "crypto/KeyPair.h"
@@ -47,31 +48,6 @@ key_allowed(const std::string& key, std::initializer_list<const char*> allowed)
     for (const char* name : allowed) {
         if (key == name)
             return true;
-    }
-    return false;
-}
-
-// Reject any floating-point value anywhere in an awards object.  Awards are
-// extensible: keys and values are otherwise unrestricted.
-bool
-find_float(const nlohmann::json& value, const std::string& path, std::string& bad_path)
-{
-    if (value.is_number_float()) {
-        bad_path = path;
-        return true;
-    }
-    if (value.is_object()) {
-        for (auto it = value.begin(); it != value.end(); ++it) {
-            const std::string child = path.empty() ? it.key() : path + "." + it.key();
-            if (find_float(it.value(), child, bad_path))
-                return true;
-        }
-    } else if (value.is_array()) {
-        for (std::size_t i = 0; i < value.size(); ++i) {
-            const std::string child = path + "[" + std::to_string(i) + "]";
-            if (find_float(value[i], child, bad_path))
-                return true;
-        }
     }
     return false;
 }
@@ -154,7 +130,7 @@ validate_call(const nlohmann::json& call,
                     "awards must be a JSON object");
     }
     std::string bad_path;
-    if (find_float(awards_value, path + ".awards", bad_path)) {
+    if (find_float_in_json(awards_value, path + ".awards", bad_path)) {
         return fail(QslValidationReason::invalid_awards, bad_path,
                     "awards must not contain floating-point values; use a string");
     }
@@ -853,14 +829,13 @@ scan_json_string(const std::string& text, std::size_t& pos)
 
 // Scan one complete JSON value starting at `pos`, leaving `pos` just after the
 // value.  Handles strings, objects, arrays, true/false/null and numbers, and
-// rejects nesting deeper than 512 levels.  The input has normally already been
-// parsed by nlohmann; this scanner exists only to recover the exact byte span
-// of the value without re-serializing it.  Returns false on malformed input.
+// rejects nesting deeper than the configured maximum JSON depth.  The input
+// has normally already been parsed by nlohmann; this scanner exists only to
+// recover the exact byte span of the value without re-serializing it.  Returns
+// false on malformed input.
 bool
 scan_json_value(const std::string& text, std::size_t& pos, int depth)
 {
-    if (depth > 512)
-        return false;
     skip_json_whitespace(text, pos);
     if (pos >= text.size())
         return false;
@@ -868,6 +843,8 @@ scan_json_value(const std::string& text, std::size_t& pos, int depth)
     if (c == '"')
         return scan_json_string(text, pos);
     if (c == '{' || c == '[') {
+        if (static_cast<std::size_t>(depth) >= max_json_depth())
+            return false;
         const char close = (c == '{') ? '}' : ']';
         const bool is_object = (c == '{');
         ++pos;
@@ -1217,7 +1194,7 @@ extract_qsl_raw_json(const std::string& payload_json)
         const std::size_t key_end = pos;
         std::string key;
         try {
-            key = nlohmann::json::parse(
+            key = parse_json_bounded(
                 payload_json.substr(key_start, key_end - key_start)).get<std::string>();
         } catch (const std::exception& e) {
             throw std::invalid_argument(std::string("payload member name is invalid: ") + e.what());
@@ -1228,7 +1205,10 @@ extract_qsl_raw_json(const std::string& payload_json)
         ++pos;
         skip_json_whitespace(payload_json, pos);
         const std::size_t value_start = pos;
-        if (!scan_json_value(payload_json, pos, 0))
+        // The member's value sits inside the payload's top-level object, so
+        // start its container count at 1 to match parse_json_bounded()'s root
+        // being depth 1.
+        if (!scan_json_value(payload_json, pos, 1))
             throw std::invalid_argument("payload object member value is malformed");
         const std::size_t value_end = pos;
         if (key == "qsl")

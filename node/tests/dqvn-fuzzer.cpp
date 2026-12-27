@@ -1404,13 +1404,46 @@ test_almost_valid_hello(const ParsedTarget& target)
     return r;
 }
 
+// A JSON value of `depth` nested arrays around a scalar, built without
+// recursion.
+static std::string
+fuzz_nested_arrays(int depth)
+{
+    return std::string(static_cast<std::size_t>(depth), '[') + "0"
+           + std::string(static_cast<std::size_t>(depth), ']');
+}
+
+// URL-safe base64 of `text`, for embedding a decoded payload in a frame.
+static std::string
+fuzz_base64_text(const std::string& text)
+{
+    return dqvn::Base64::encode_urlsafe(
+        std::vector<uint8_t>(text.begin(), text.end()));
+}
+
+// A frame with a fresh header carrying `payload` as its decoded payload.
+static std::string
+fuzz_frame_with_payload(const std::string& msg_type,
+                        const std::string& payload)
+{
+    const std::string nonce = dqvn::Base64::encode_urlsafe(
+        std::vector<uint8_t>(16, 0));
+    return "{\"msgId\":\"f-" + rand_alphanum(12) + "\","
+           "\"msgType\":\"" + msg_type + "\","
+           "\"src\":\"fuzzer-src\",\"dest\":\"*\","
+           "\"issuedAt\":" + std::to_string(dqvn::now()) + ",\"ttl\":10,"
+           "\"nonce\":\"" + nonce + "\","
+           "\"payload\":\"" + fuzz_base64_text(payload) + "\","
+           "\"signature\":\"e30=\"}";
+}
+
 // ---------------------------------------------------------------------------
 // Category 4: Established-state attacks
 // ---------------------------------------------------------------------------
 static TestResult
 test_established_attack(const ParsedTarget& target)
 {
-    std::uniform_int_distribution<int> variant(0, 14);
+    std::uniform_int_distribution<int> variant(0, 15);
     const int v = variant(rng);
 
     const std::string now = std::to_string(dqvn::now());
@@ -1628,6 +1661,23 @@ test_established_attack(const ParsedTarget& target)
                    + " bytes) after establishment";
             break;
         }
+        case 15: { // Over-depth frame in established state, exercising the
+                   // raw-frame trace path before deserialization
+            const int depth = rand_int(65, 500);
+            const std::string nonce = dqvn::Base64::encode_urlsafe(
+                std::vector<uint8_t>(16, 0));
+            frame = "{\"msgId\":\"f-" + rand_alphanum(12) + "\","
+                    "\"msgType\":\"nodeDiscoveryReq_v1\","
+                    "\"src\":\"" + who.id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + nonce + "\","
+                    "\"payload\":\"eyJxZXFDbnVudENRb2VudENRYW50iOjIxMDALCg==\","
+                    "\"signature\":\"" + nonce + "\","
+                    "\"extra\":" + fuzz_nested_arrays(depth) + "}";
+            desc = "established frame unknown field nested depth="
+                   + std::to_string(depth);
+            break;
+        }
     }
 
     TestResult r;
@@ -1661,10 +1711,11 @@ test_established_attack(const ParsedTarget& target)
 // ---------------------------------------------------------------------------
 // Category 5: JSON toxicity
 // ---------------------------------------------------------------------------
+
 static TestResult
 test_json_toxicity(const ParsedTarget& target)
 {
-    std::uniform_int_distribution<int> variant(0, 9);
+    std::uniform_int_distribution<int> variant(0, 15);
     const int v = variant(rng);
 
     std::string json;
@@ -1753,6 +1804,74 @@ test_json_toxicity(const ParsedTarget& target)
             desc = "very long field names (" + std::to_string(n_fields)
                  + " fields, " + std::to_string(json.size())
                  + " bytes total)";
+            break;
+        }
+        case 10: { // Frame with an over-depth unknown field
+            const int depth = rand_int(65, 500);
+            const std::string nonce = dqvn::Base64::encode_urlsafe(
+                std::vector<uint8_t>(16, 0));
+            json = "{\"msgId\":\"f-" + rand_alphanum(12) + "\","
+                   "\"msgType\":\"ping_v1\","
+                   "\"src\":\"fuzzer-src\",\"dest\":\"*\","
+                   "\"issuedAt\":" + std::to_string(dqvn::now()) + ",\"ttl\":10,"
+                   "\"nonce\":\"" + nonce + "\","
+                   "\"payload\":\"e30=\",\"signature\":\"e30=\","
+                   "\"extra\":" + fuzz_nested_arrays(depth) + "}";
+            desc = "frame unknown field nested depth=" + std::to_string(depth);
+            break;
+        }
+        case 11: { // Frame with an over-depth known header field
+            const int depth = rand_int(65, 500);
+            const std::string nonce = dqvn::Base64::encode_urlsafe(
+                std::vector<uint8_t>(16, 0));
+            json = "{\"msgId\":\"f-" + rand_alphanum(12) + "\","
+                   "\"msgType\":\"ping_v1\","
+                   "\"src\":\"fuzzer-src\",\"dest\":\"*\","
+                   "\"issuedAt\":" + std::to_string(dqvn::now()) + ",\"ttl\":10,"
+                   "\"nonce\":\"" + nonce + "\","
+                   "\"payload\":\"e30=\",\"signature\":\"e30=\","
+                   "\"seenBy\":" + fuzz_nested_arrays(depth) + "}";
+            desc = "frame seenBy nested depth=" + std::to_string(depth);
+            break;
+        }
+        case 12: { // Over-depth qsl_v1 payload awards (gh issue #118)
+            const int depth = rand_int(65, 500);
+            const std::string deep = fuzz_nested_arrays(depth);
+            const std::string payload =
+                "{\"id\":\"x\",\"qsl\":{\"qsoDateUtc\":\"2026-04-10\","
+                "\"call1\":{\"callsign\":\"K1ABC\",\"band\":\"80m\","
+                "\"mode\":\"SSB\",\"revision\":0,\"awards\":{\"x\":"
+                + deep + "}},"
+                "\"call2\":{\"callsign\":\"W2DEF\",\"band\":\"80m\","
+                "\"mode\":\"SSB\",\"revision\":0,\"awards\":{}}},"
+                "\"signedBy\":[]}";
+            json = fuzz_frame_with_payload("qsl_v1", payload);
+            desc = "qsl_v1 payload awards nested depth=" + std::to_string(depth);
+            break;
+        }
+        case 13: { // Over-depth nodeHello_v1 networkParams payload
+            const int depth = rand_int(65, 500);
+            const std::string payload =
+                "{\"networkParams\":{\"extra\":"
+                + fuzz_nested_arrays(depth) + "}}";
+            json = fuzz_frame_with_payload("nodeHello_v1", payload);
+            desc = "nodeHello_v1 networkParams nested depth="
+                   + std::to_string(depth);
+            break;
+        }
+        case 14: { // Over-depth generic decoded payload
+            const int depth = rand_int(65, 500);
+            const std::string payload =
+                "{\"x\":" + fuzz_nested_arrays(depth) + "}";
+            json = fuzz_frame_with_payload("ping_v1", payload);
+            desc = "decoded payload nested depth=" + std::to_string(depth);
+            break;
+        }
+        case 15: { // Payload just at the default limit of 64 levels
+            const std::string payload =
+                "{\"x\":" + fuzz_nested_arrays(63) + "}";
+            json = fuzz_frame_with_payload("ping_v1", payload);
+            desc = "decoded payload at default depth limit (64)";
             break;
         }
     }

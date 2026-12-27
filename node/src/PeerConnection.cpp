@@ -6,6 +6,7 @@
 
 #include <ClientCache.h>
 #include <Identity.h>
+#include <JsonParse.h>
 #include <KeyCache.h>
 #include <Log.h>
 #include <Message.h>
@@ -523,8 +524,9 @@ PeerConnection::handle_frame(const std::string& line)
             std::string msg_id;
             try {
                 // note: no need to use parse_rejecting_duplicate_keys() here,
-                // this is just for error reporting and error_v1 correlation
-                const nlohmann::json j = nlohmann::json::parse(line);
+                // this is just for error reporting and error_v1 correlation;
+                // the bounded parse keeps an over-deep frame from overflowing
+                const nlohmann::json j = parse_json_bounded(line);
                 if (j.contains("msgId") && j["msgId"].is_string())
                     msg_id = j["msgId"].get<std::string>();
             } catch (...) {}

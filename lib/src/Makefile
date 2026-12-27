@@ -53,6 +53,7 @@ libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
 	HashTree.cpp \
 	Identity.cpp \
 	IrcClient.cpp \
+	JsonParse.cpp \
 	IrcStream.cpp \
 	KeepaliveController.cpp \
 	KeyCache.cpp \

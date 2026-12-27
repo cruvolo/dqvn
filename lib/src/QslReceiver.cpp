@@ -5,6 +5,7 @@
 #include "QslReceiver.h"
 
 #include "ComponentState.h"
+#include "JsonParse.h"
 #include "Log.h"
 #include "Message.h"
 #include "Qsl.h"
@@ -248,7 +249,7 @@ QslReceiver::Impl::on_qsl_message(const Message& msg,
         }
     }
     try {
-        const nlohmann::json raw_json = nlohmann::json::parse(raw_qsl);
+        const nlohmann::json raw_json = parse_json_bounded(raw_qsl);
         if (canonical_qsl_bytes(raw_json) != canonical_qsl_bytes(payload.qsl)) {
             reject(local, computed.hex,
                    "raw qsl bytes do not describe the parsed qsl object");

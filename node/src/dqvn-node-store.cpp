@@ -37,6 +37,7 @@
 
 #include <Config.h>
 #include <HashTree.h>
+#include <JsonParse.h>
 #include <Log.h>
 #include <Platform.h>
 #include <Util.h>
@@ -540,6 +541,8 @@ main(int argc, char* argv[])
     std::unique_ptr<dqvn::config::Config> cfg;
     try {
         cfg = std::make_unique<dqvn::config::Config>(config_path);
+        dqvn::set_max_json_depth(
+            static_cast<std::size_t>(cfg->node_max_json_depth()));
     } catch (const std::exception& e) {
         std::cerr << "error: " << dqvn::sanitize_log_text(e.what()) << "\n";
         return EXIT_FAILURE;

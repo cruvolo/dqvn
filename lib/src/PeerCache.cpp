@@ -4,6 +4,7 @@
 
 #include "PeerCache.h"
 
+#include "JsonParse.h"
 #include "KeyCache.h"
 #include "Log.h"
 #include "Platform.h"
@@ -281,7 +282,7 @@ PeerCache::load()
 
     nlohmann::json doc;
     try {
-        doc = nlohmann::json::parse(dqvn::read_file(path_));
+        doc = parse_json_bounded(dqvn::read_file(path_));
     } catch (const std::exception& e) {
         Log::warn() << "PeerCache: cannot parse " << path_ << ": " << e.what()
                     << "; starting with an empty peer cache";

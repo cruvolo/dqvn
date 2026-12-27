@@ -5,6 +5,7 @@
 #include "EstablishedMessageHandler.h"
 
 #include "Identity.h"
+#include "JsonParse.h"
 #include "Log.h"
 #include "Util.h"
 
@@ -444,8 +445,9 @@ EstablishedMessageHandler::handle_frame(const std::string& frame)
         std::string msg_type;
         try {
             // Just for error reporting and correlation; the duplicate-key
-            // rejector is not needed here.
-            const nlohmann::json j = nlohmann::json::parse(frame);
+            // rejector is not needed here, but the depth bound is, so the
+            // diagnostic parse of an over-deep frame cannot overflow.
+            const nlohmann::json j = parse_json_bounded(frame);
             if (j.is_object()) {
                 if (j.contains("msgId") && j["msgId"].is_string())
                     msg_id = j["msgId"].get<std::string>();

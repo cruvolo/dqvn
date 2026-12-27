@@ -11,6 +11,8 @@
 
 #include "test_node_common.h"
 
+#include <Util.h>
+
 #include <cppunit/extensions/HelperMacros.h>
 
 using namespace dqvn_node_test;
@@ -57,6 +59,8 @@ class TcpFramingSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testOversizedFrameWithLfSendsErrorV1);
     CPPUNIT_TEST(testUnparseableFrameSendsErrorV1);
     CPPUNIT_TEST(testNonObjectFrameSendsErrorV1);
+    CPPUNIT_TEST(testOverDepthQslPayloadInHelloWaitRejected);
+    CPPUNIT_TEST(testConfiguredMaxJsonDepthEnforced);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -64,8 +68,15 @@ public:
     void testOversizedFrameWithLfSendsErrorV1();
     void testUnparseableFrameSendsErrorV1();
     void testNonObjectFrameSendsErrorV1();
+    void testOverDepthQslPayloadInHelloWaitRejected();
+    void testConfiguredMaxJsonDepthEnforced();
 
 private:
+    // Build a qsl_v1 frame whose decoded payload carries `array_depth` nested
+    // arrays inside call1.awards.  No signature is needed: the parse fails
+    // before validation.
+    std::string deep_qsl_frame(std::size_t array_depth) const;
+
     // Drive one oversized-frame case.  `tail` is what follows the oversized
     // run: empty (no terminator at all) or a single LF (a terminator the node
     // can never reach, because it stops reading at the buffer maximum first).
@@ -243,4 +254,125 @@ TcpFramingSuite::testNonObjectFrameSendsErrorV1()
     run_bad_frame_case("TcpFramingSuite::testNonObjectFrameSendsErrorV1",
                        "[1,2,3]",
                        "frame must be a JSON object");
+}
+
+std::string
+TcpFramingSuite::deep_qsl_frame(std::size_t array_depth) const
+{
+    const std::string deep =
+        std::string(array_depth, '[') + "0" + std::string(array_depth, ']');
+    const std::string payload =
+        std::string("{\"id\":\"x\",\"qsl\":{\"qsoDateUtc\":\"2026-04-10\",")
+        + "\"call1\":{\"callsign\":\"K1ABC\",\"band\":\"80m\","
+          "\"mode\":\"SSB\",\"revision\":0,\"awards\":{\"x\":"
+        + deep + "}},"
+          "\"call2\":{\"callsign\":\"W2DEF\",\"band\":\"80m\","
+          "\"mode\":\"SSB\",\"revision\":0,\"awards\":{}}},"
+          "\"signedBy\":[]}";
+
+    nlohmann::json frame;
+    frame["msgId"] = "deep-qsl";
+    frame["msgType"] = "qsl_v1";
+    frame["src"] = kTestNodeId;
+    frame["dest"] = "*";
+    frame["seenBy"] = nlohmann::json::array({ kTestNodeId });
+    frame["issuedAt"] = dqvn::now();
+    frame["nonce"] = dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(16, 0x5a));
+    frame["ttl"] = 1;
+    frame["payload"] = dqvn::Base64::encode_urlsafe(
+        std::vector<uint8_t>(payload.begin(), payload.end()));
+    frame["signature"] = "e30=";
+    return frame.dump();
+}
+
+void
+TcpFramingSuite::testOverDepthQslPayloadInHelloWaitRejected()
+{
+    // An unauthenticated peer in hello_wait sends a qsl_v1 frame whose decoded
+    // payload nests arrays far past the configured limit.  The node reports
+    // the depth refusal through the normal bad-frame close path and keeps
+    // serving; gh issue #118's reproduction is this exact shape.
+    const std::string test_name =
+        "TcpFramingSuite::testOverDepthQslPayloadInHelloWaitRejected";
+    TempConfigHome home;
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--foreground", "--logstderr", "--debug", "--no-discovery",
+         "--listenPort", std::to_string(kTestPort)},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        " port " + std::to_string(kTestPort), 3000));
+
+    try {
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+        CPPUNIT_ASSERT(contains(client.recv_line(3000), "nodeHello_v1"));
+
+        client.send_line(deep_qsl_frame(5000));
+        CPPUNIT_ASSERT(proc.wait_for_output("bad frame from hello_wait", 3000));
+        CPPUNIT_ASSERT(proc.wait_for_output("nesting depth", 3000));
+        CPPUNIT_ASSERT(proc.wait_for_output("closed", 3000));
+
+        // The listener is closed in silence in hello_wait and the node is
+        // still alive to accept a fresh connection.
+        CPPUNIT_ASSERT(!client.try_recv_line(1000));
+        CPPUNIT_ASSERT_MESSAGE("the node died on an over-depth frame",
+                               proc.running());
+        TcpClient again(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+        CPPUNIT_ASSERT(contains(again.recv_line(3000), "nodeHello_v1"));
+        again.send_line(make_hello_frame("clientHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established (clientHello_v1, id=" + std::string(kTestClientId) + ")",
+            3000));
+        again.close();
+        client.close();
+    } catch (const std::exception&) {
+        dump_failure(test_name, proc);
+        throw;
+    } catch (...) {
+        dump_failure(test_name, proc);
+        throw;
+    }
+    proc.stop(2000);
+}
+
+void
+TcpFramingSuite::testConfiguredMaxJsonDepthEnforced()
+{
+    // node.maxJsonDepth is applied to the library parser at startup: a payload
+    // 9 levels deep is refused under a configured limit of 8, and the log
+    // names the configured maximum rather than the default 64.
+    const std::string test_name =
+        "TcpFramingSuite::testConfiguredMaxJsonDepthEnforced";
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/depth-limit.jsonc";
+    write_file(config_path,
+               "{ \"network\": \"test\", \"node\": { \"maxJsonDepth\": 8 } }\n");
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--config", config_path, "--foreground", "--logstderr", "--debug",
+         "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        " port " + std::to_string(kTestPort), 3000));
+
+    try {
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+        CPPUNIT_ASSERT(contains(client.recv_line(3000), "nodeHello_v1"));
+
+        // Payload root 1, qsl 2, call1 3, awards 4, plus 5 arrays = level 9.
+        client.send_line(deep_qsl_frame(5));
+        CPPUNIT_ASSERT(proc.wait_for_output("bad frame from hello_wait", 3000));
+        CPPUNIT_ASSERT(proc.wait_for_output("maximum 8", 3000));
+        CPPUNIT_ASSERT_MESSAGE("the node died on an over-depth frame",
+                               proc.running());
+        client.close();
+    } catch (const std::exception&) {
+        dump_failure(test_name, proc);
+        throw;
+    } catch (...) {
+        dump_failure(test_name, proc);
+        throw;
+    }
+    proc.stop(2000);
 }

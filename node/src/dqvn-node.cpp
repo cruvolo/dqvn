@@ -30,6 +30,7 @@
 #include <HashTree.h>
 #include <Identity.h>
 #include <IrcClient.h>
+#include <JsonParse.h>
 #include <KeyCache.h>
 #include <KeyQueryHandler.h>
 #include <KeyQueryManager.h>
@@ -2938,6 +2939,12 @@ main(int argc, char* argv[])
             ? vm["config"].as<std::string>()
             : dqvn::config::Config::config_path();
         dqvn::config::Config cfg(config_path);
+
+        // Bound JSON nesting depth for every frame, decoded payload, stored
+        // record and synced entry this process parses.  Set before any
+        // connection or store is opened (gh issue #118).
+        dqvn::set_max_json_depth(
+            static_cast<std::size_t>(cfg.node_max_json_depth()));
 
         // The process-wide key cache retains parsed node/client identity keys
         // so no connection, frame, or relay re-parses a PEM.  Its bound comes

@@ -6,6 +6,7 @@
 
 #include "ClientRecordFile.h"
 #include "Identity.h"
+#include "JsonParse.h"
 #include "Log.h"
 #include "Message.h"
 #include "Platform.h"
@@ -246,7 +247,7 @@ validate_record_fields(const QslRecord& record, const std::string& ctx)
         fail(ctx, "rawQsl", "must not be empty");
     nlohmann::json raw_json;
     try {
-        raw_json = nlohmann::json::parse(record.rawQsl);
+        raw_json = parse_json_bounded(record.rawQsl);
     } catch (const nlohmann::json::exception& e) {
         fail(ctx, "rawQsl", std::string("is not valid JSON: ") + e.what());
     }

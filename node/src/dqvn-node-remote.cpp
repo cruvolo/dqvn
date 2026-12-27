@@ -36,6 +36,7 @@
 #include <vector>
 
 #include <Config.h>
+#include <JsonParse.h>
 #include <Log.h>
 #include <Platform.h>
 #include <Util.h>
@@ -181,6 +182,8 @@ namespace
             : dqvn::config::Config::config_path();
         try {
             const dqvn::config::Config cfg(config_path);
+            dqvn::set_max_json_depth(
+                static_cast<std::size_t>(cfg.node_max_json_depth()));
             root = cfg.node_submissions_dir();
         } catch (const std::exception& e) {
             std::cerr << "error: " << dqvn::sanitize_log_text(e.what()) << "\n";

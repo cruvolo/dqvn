@@ -29,6 +29,7 @@
 #include <Config.h>
 #include <ComponentState.h>
 #include <IrcClient.h>
+#include <JsonParse.h>
 #include <KeyCache.h>
 #include <Message.h>
 #include <OutboundConnectionManager.h>
@@ -3843,6 +3844,17 @@ main(int argc, char* argv[])
     std::optional<dqvn::config::Config> cfg;
     try {
         cfg.emplace(config_path);
+    } catch (const std::exception& e) {
+        Log::fatal() << "error: " << e.what();
+        return EXIT_FAILURE;
+    }
+
+    // Bound JSON nesting depth for every frame, decoded payload, stored record
+    // and synced entry this process parses.  Set before any connection is
+    // opened or any stored file is read (gh issue #118).
+    try {
+        dqvn::set_max_json_depth(
+            static_cast<std::size_t>(cfg->client_max_json_depth()));
     } catch (const std::exception& e) {
         Log::fatal() << "error: " << e.what();
         return EXIT_FAILURE;
