@@ -89,14 +89,13 @@ namespace
                                      dest.string() + ": " + ec.message());
     }
 
-    // Seed the empty store at the two roots the node tests configure: the
-    // default <config home>/dqvn/submissions and the explicit
-    // <config home>/submissions some suites name in their config file.
+    // Seed the empty store at the root the node tests configure: the default
+    // <config home>/submissions, which the suites that name it explicitly also
+    // use.
     void
     preseed_empty_store(const std::string& config_home)
     {
         const std::filesystem::path base(config_home);
-        copy_empty_store_to(base / "dqvn" / "submissions");
         copy_empty_store_to(base / "submissions");
     }
 
@@ -532,7 +531,7 @@ lines_below_warn(const std::string& text)
 std::string
 peer_cache_report(const std::string& config_home, NodeProcess& proc)
 {
-    const std::string contents = read_file(config_home + "/dqvn/peer-cache.json");
+    const std::string contents = read_file(config_home + "/peer-cache.json");
     std::string report = "peer-cache.json holds:\n";
     report += contents.empty() ? "(no file, or an empty one)\n" : contents + "\n";
     report += "node peer-cache output:\n";
@@ -894,7 +893,7 @@ write_identity_peer_cache(const std::string& config_home,
         return out;
     };
 
-    const std::string dir = config_home + "/dqvn";
+    const std::string dir = config_home;
     std::filesystem::create_directories(dir);
     write_file(dir + "/peer-cache.json",
                "{ \"test\": [\n"

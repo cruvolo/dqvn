@@ -980,7 +980,7 @@ approaches.
   a message naming the path; an unwritable store aborts before send; a write failure during
   ACK handling logs an error and the command exits failure after the wait.
 - **C9 -- Config paths.** With `DQVN_CONFIG_HOME`, defaults land in
-  `dqvn/client/qsos` and `dqvn/client/qsls`; the node's `dqvn/submissions` is
+  `client/qsos` and `client/qsls`; the node's `submissions` is
   untouched; configured overrides are honored.
 - **C10 -- QSL before QSO.** A QSL received before the QSO is submitted gets linked when the
   QSO record is later created; the same matching rules and ambiguity flag apply, and the QSL

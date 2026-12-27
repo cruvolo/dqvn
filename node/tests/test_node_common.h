@@ -777,7 +777,7 @@ std::string make_client_hello_without_public_key(
     const std::string& client_id,
     const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp);
 
-// Write a peer-cache file into `config_home`/dqvn/peer-cache.json carrying one
+// Write a peer-cache file into `config_home`/peer-cache.json carrying one
 // identity-only record (no address or port) for `id` with `pubkey` and
 // `comment`.  This is the state a node is in when it has learned a peer's
 // identity without ever having an address for it -- from a discovery response,

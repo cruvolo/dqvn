@@ -137,9 +137,9 @@ write_client_config(const std::string& home, const nlohmann::json& extra_client)
 void
 write_peer_cache(const std::string& home, uint16_t port)
 {
-    fs::create_directories(home + "/dqvn");
+    fs::create_directories(home);
     dqvn_node_test::write_file(
-        home + "/dqvn/peer-cache.json",
+        home + "/peer-cache.json",
         "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
             + std::to_string(port) + " } ] }\n");
 }
@@ -162,13 +162,13 @@ start_node(const std::string& home,
 std::string
 client_qsls_dir(const std::string& home)
 {
-    return home + "/dqvn/client/qsls";
+    return home + "/client/qsls";
 }
 
 std::string
 client_qsos_dir(const std::string& home)
 {
-    return home + "/dqvn/client/qsos";
+    return home + "/client/qsos";
 }
 
 void
@@ -176,7 +176,7 @@ seed_callsign_key(const std::string& home,
                   const std::string& callsign,
                   const Ed25519KeyPair& keypair)
 {
-    dqvn::CallsignKeyStore store(home + "/dqvn/callsignKeys");
+    dqvn::CallsignKeyStore store(home + "/callsignKeys");
     dqvn::Platform::instance().write_file_atomic(
         store.key_path(callsign), keypair.private_key_pem());
 }

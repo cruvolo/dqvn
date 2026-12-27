@@ -136,7 +136,7 @@ record_field(const std::string& out, const std::string& name)
 fs::path
 key_store_dir(const std::string& home)
 {
-    return fs::path(home) / "dqvn" / "callsignKeys";
+    return fs::path(home) / "callsignKeys";
 }
 
 // The fingerprint the store holds for `callsign` in `home`, read back the way

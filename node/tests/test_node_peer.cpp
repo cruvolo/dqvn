@@ -689,9 +689,9 @@ public:
     void testSelfAddressNotDialed()
     {
         TempConfigHome home;
-        std::filesystem::create_directories(home.path() + "/dqvn");
+        std::filesystem::create_directories(home.path());
         // The cached peer IS this node's own advertised address and port.
-        write_file(home.path() + "/dqvn/peer-cache.json",
+        write_file(home.path() + "/peer-cache.json",
                    "{ \"test\": [\n"
                    "  { \"address\": \"127.0.0.1\", \"port\": "
                        + std::to_string(kTestPort) + " }\n"
@@ -720,7 +720,7 @@ public:
 
         // The peer stays in the cache, now marked self (so it is not retried).
         CPPUNIT_ASSERT(wait_for_file_contains(
-            home.path() + "/dqvn/peer-cache.json", "\"self\": true", 3000));
+            home.path() + "/peer-cache.json", "\"self\": true", 3000));
 
         proc.stop(2000);
     }
@@ -824,7 +824,7 @@ public:
         // The identity and its key are written to the peer cache, with no
         // address: an inbound peer's address:port is not necessarily one this
         // node could dial back.
-        const std::string cache = read_file(home.path() + "/dqvn/peer-cache.json");
+        const std::string cache = read_file(home.path() + "/peer-cache.json");
         CPPUNIT_ASSERT_MESSAGE("peer cache missing the pinned identity: " + cache,
                                contains(cache, "\"id\": \"N_newnodeid\""));
         CPPUNIT_ASSERT(contains(cache, "-----BEGIN PUBLIC KEY-----"));
@@ -904,7 +904,7 @@ public:
             !contains(proc.err(), "id=N_pinnednodeid"));
 
         // The pinned key is untouched by the attempt.
-        const std::string cache = read_file(home.path() + "/dqvn/peer-cache.json");
+        const std::string cache = read_file(home.path() + "/peer-cache.json");
         CPPUNIT_ASSERT(contains(cache, "already known"));
 
         client.close();
@@ -939,7 +939,7 @@ public:
             "a hello with an unproven key was established",
             !contains(proc.err(), "id=N_forgednodeid"));
 
-        const std::string cache = read_file(home.path() + "/dqvn/peer-cache.json");
+        const std::string cache = read_file(home.path() + "/peer-cache.json");
         CPPUNIT_ASSERT_MESSAGE("the forged key was pinned: " + cache,
                                !contains(cache, "N_forgednodeid"));
 
@@ -1086,7 +1086,7 @@ private:
             !contains(proc.err(),
                       "hello_wait -> established (nodeHello_v1, id=N_badkeynode)"));
         const std::string cache =
-            read_file(home.path() + "/dqvn/peer-cache.json");
+            read_file(home.path() + "/peer-cache.json");
         CPPUNIT_ASSERT_MESSAGE("the refused key was pinned: " + cache,
                                !contains(cache, "N_badkeynode"));
 
@@ -1281,10 +1281,10 @@ private:
         CPPUNIT_ASSERT_MESSAGE(
             "the refused hello established",
             !contains(proc.err(), "hello_wait -> established"));
-        const std::string cache = read_file(home.path() + "/dqvn/" + cache_file);
+        const std::string cache = read_file(home.path() + "/" + cache_file);
         CPPUNIT_ASSERT_MESSAGE(
             "the refused id was cached: " + cache,
-            !cache_holds_id(home.path() + "/dqvn/" + cache_file, bad_id));
+            !cache_holds_id(home.path() + "/" + cache_file, bad_id));
 
         // The node kept serving: a fresh connection with a valid hello
         // establishes.
@@ -1299,10 +1299,10 @@ private:
         second.close();
         proc.stop(2000);
         const std::string final_cache =
-            read_file(home.path() + "/dqvn/" + cache_file);
+            read_file(home.path() + "/" + cache_file);
         CPPUNIT_ASSERT_MESSAGE(
             "the refused id was cached: " + final_cache,
-            !cache_holds_id(home.path() + "/dqvn/" + cache_file, bad_id));
+            !cache_holds_id(home.path() + "/" + cache_file, bad_id));
     }
 
     void expect_node_id_rejected(const std::string& bad_id)
@@ -1455,8 +1455,8 @@ public:
         FakePeerServer peer(fake_port);
 
         TempConfigHome home;
-        std::filesystem::create_directories(home.path() + "/dqvn");
-        write_file(home.path() + "/dqvn/peer-cache.json",
+        std::filesystem::create_directories(home.path());
+        write_file(home.path() + "/peer-cache.json",
                    "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
                        + std::to_string(fake_port)
                        + ", \"id\": \"N_expectedpeerid\" } ] }\n");
@@ -1493,7 +1493,7 @@ public:
                       "established outbound connection to 127.0.0.1:"
                           + std::to_string(fake_port)));
         const std::string cache =
-            read_file(home.path() + "/dqvn/peer-cache.json");
+            read_file(home.path() + "/peer-cache.json");
         CPPUNIT_ASSERT_MESSAGE("the expected id was lost: " + cache,
                                contains(cache, "N_expectedpeerid"));
         CPPUNIT_ASSERT_MESSAGE("the answering id was recorded: " + cache,
@@ -1518,8 +1518,8 @@ public:
             dqvn::crypto::Ed25519KeyPair::generate());
 
         TempConfigHome home;
-        std::filesystem::create_directories(home.path() + "/dqvn");
-        write_file(home.path() + "/dqvn/peer-cache.json",
+        std::filesystem::create_directories(home.path());
+        write_file(home.path() + "/peer-cache.json",
                    "{ \"test\": [\n"
                    "  { \"address\": null, \"port\": null,\n"
                    "    \"id\": \"N_victimnodeid\",\n"
@@ -1563,7 +1563,7 @@ public:
 
         // The pin is untouched and the impostor's key was not recorded.
         const std::string cache =
-            read_file(home.path() + "/dqvn/peer-cache.json");
+            read_file(home.path() + "/peer-cache.json");
         CPPUNIT_ASSERT_MESSAGE("the pinned key was lost: " + cache,
                                contains(cache,
                                         json_escape(
@@ -1598,8 +1598,8 @@ public:
             dqvn::crypto::Ed25519KeyPair::generate());
 
         TempConfigHome home;
-        std::filesystem::create_directories(home.path() + "/dqvn");
-        write_file(home.path() + "/dqvn/peer-cache.json",
+        std::filesystem::create_directories(home.path());
+        write_file(home.path() + "/peer-cache.json",
                    "{ \"test\": [\n"
                    "  { \"address\": \"127.0.0.1\", \"port\": "
                        + std::to_string(first_port) + " },\n"
@@ -1694,7 +1694,7 @@ public:
         // record of the writes, which says whether the flush happened at all
         // (see docs/windows-tests-porting.md).
         const std::string cache =
-            read_file(home.path() + "/dqvn/peer-cache.json");
+            read_file(home.path() + "/peer-cache.json");
         CPPUNIT_ASSERT_MESSAGE("the learned id was lost; "
                                    + peer_cache_report(home.path(), proc),
                                contains(cache, "N_expectedpeerid"));

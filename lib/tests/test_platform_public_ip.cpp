@@ -231,10 +231,9 @@ PlatformSuite::testConfigDirectoryOverride()
     const std::optional<std::string> saved_override = dqvn_test::env_get("DQVN_CONFIG_HOME");
     const std::optional<std::string> saved_xdg = dqvn_test::env_get("XDG_CONFIG_HOME");
 
-    // A set, non-empty override names the parent of the dqvn directory, the
-    // shape $XDG_CONFIG_HOME has, and wins over the platform convention: here
-    // even the XDG variable, which the Linux build would otherwise consult,
-    // names somewhere else.
+    // A set, non-empty override names the configuration directory itself and
+    // wins over the platform convention: here even the XDG variable, which the
+    // Linux build would otherwise consult, names somewhere else.
     dqvn_test::env_set("DQVN_CONFIG_HOME", "/tmp/dqvn-override");
     dqvn_test::env_set("XDG_CONFIG_HOME", "/tmp/dqvn-xdg-loses");
     const std::string overridden = dqvn::Platform::instance().config_directory();
@@ -247,8 +246,7 @@ PlatformSuite::testConfigDirectoryOverride()
     env_assign("DQVN_CONFIG_HOME", saved_override);
     env_assign("XDG_CONFIG_HOME", saved_xdg);
 
-    CPPUNIT_ASSERT_EQUAL((std::filesystem::path("/tmp/dqvn-override") / "dqvn").string(),
-                         overridden);
+    CPPUNIT_ASSERT_EQUAL(std::string("/tmp/dqvn-override"), overridden);
     // The fallback is the platform's own location: absolute, named dqvn, and
     // not the override.
     CPPUNIT_ASSERT(std::filesystem::path(fallback).is_absolute());

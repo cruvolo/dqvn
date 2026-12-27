@@ -1026,7 +1026,7 @@ public:
         // The operator's plain invocation names no root and no config file, so
         // the tool reads the default one: <config dir>/config.jsonc, which is
         // where the node it is talking to read its own settings from.
-        const std::string config_dir = home.path() + "/dqvn";
+        const std::string config_dir = home.path();
         const std::string config_path = config_dir + "/config.jsonc";
         std::filesystem::create_directories(config_dir);
         write_file(config_path, store_control_config_text(home.path(), 600));

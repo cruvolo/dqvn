@@ -305,7 +305,7 @@ namespace
                        const std::string& client_id,
                        const std::shared_ptr<Ed25519KeyPair>& kp)
     {
-        const std::string dir = home.path() + "/dqvn";
+        const std::string dir = home.path();
         std::filesystem::create_directories(dir);
         nlohmann::json entry;
         entry["id"] = client_id;
@@ -371,7 +371,7 @@ namespace
     bucket_file_path(const TempConfigHome& home,
                      const std::vector<uint8_t>& match_hash_bytes)
     {
-        return bucket_path_in((fs::path(home.path()) / "dqvn" / "submissions").string(),
+        return bucket_path_in((fs::path(home.path()) / "submissions").string(),
                               match_hash_bytes);
     }
 

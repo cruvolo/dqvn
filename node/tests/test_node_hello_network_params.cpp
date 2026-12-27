@@ -128,7 +128,7 @@ private:
                       "hello_wait -> established (nodeHello_v1, id="
                           + std::string(kTestNodeId) + ")"));
         const std::string cache =
-            read_file(home.path() + "/dqvn/peer-cache.json");
+            read_file(home.path() + "/peer-cache.json");
         CPPUNIT_ASSERT_MESSAGE("the refused peer was pinned: " + cache,
                                !contains(cache, kTestNodeId));
 

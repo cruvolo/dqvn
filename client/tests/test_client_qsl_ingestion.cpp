@@ -278,13 +278,13 @@ read_next_key_req(dqvn_test::TcpListener& listener,
 fs::path
 default_qsls_root(const std::string& home)
 {
-    return fs::path(home) / "dqvn" / "client" / "qsls";
+    return fs::path(home) / "client" / "qsls";
 }
 
 fs::path
 default_qsos_root(const std::string& home)
 {
-    return fs::path(home) / "dqvn" / "client" / "qsos";
+    return fs::path(home) / "client" / "qsos";
 }
 
 // Seed one local QSO record matching make_qsl_body()'s exposed fields and the

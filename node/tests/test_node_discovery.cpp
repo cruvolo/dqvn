@@ -168,7 +168,7 @@ DiscoverySuite::testStartupDnsSeedsPeerCache()
         "peer discovered: 198.51.100.1:16230 (dns 198.51.100.1)", 3000));
     CPPUNIT_ASSERT_MESSAGE(
         peer_cache_report(home.path(), proc),
-        wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
+        wait_for_file_contains(home.path() + "/peer-cache.json",
                                "198.51.100.1", 3000));
     proc.stop(2000);
 }
@@ -205,11 +205,11 @@ DiscoverySuite::testFallbackSeedsSeedPeerCache()
     proc.stop(2000);
     CPPUNIT_ASSERT_MESSAGE(
         peer_cache_report(home.path(), proc),
-        wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
+        wait_for_file_contains(home.path() + "/peer-cache.json",
                                "203.0.113.9", 3000));
     CPPUNIT_ASSERT_MESSAGE(
         peer_cache_report(home.path(), proc),
-        wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
+        wait_for_file_contains(home.path() + "/peer-cache.json",
                                "2001:db8::1", 3000));
 }
 
@@ -272,7 +272,7 @@ DiscoverySuite::testNoDiscoverySuppressesFallbackSeeds()
     CPPUNIT_ASSERT(!proc.output_contains("peer discovered"));
     CPPUNIT_ASSERT(proc.running());
     // No seeding ran, so no peer-cache file was written.
-    CPPUNIT_ASSERT(!std::filesystem::exists(home.path() + "/dqvn/peer-cache.json"));
+    CPPUNIT_ASSERT(!std::filesystem::exists(home.path() + "/peer-cache.json"));
     proc.stop(2000);
 }
 
@@ -426,8 +426,8 @@ DiscoverySuite::testHalfIdentityNotAdvertised()
     const std::string half_port = "16231";
 
     TempConfigHome home;
-    std::filesystem::create_directories(home.path() + "/dqvn");
-    write_file(home.path() + "/dqvn/peer-cache.json",
+    std::filesystem::create_directories(home.path());
+    write_file(home.path() + "/peer-cache.json",
                "{ \"test\": [\n"
                "  { \"address\": \"" + half_addr + "\", \"port\": " + half_port + ",\n"
                "    \"id\": \"N_halfidentity1\",\n"

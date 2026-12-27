@@ -95,8 +95,8 @@ $ make run-node
 
 ## Configuration, logs and state
 
-The dqvn config directory varies by platform, but the default can be overriden by the `DQVN_CONFIG_HOME`
-environment variable:
+The dqvn config directory varies by platform, but can be overridden by the `DQVN_CONFIG_HOME`
+environment variable, which names the config directory itself:
 
  - Linux: `$HOME/.config/dqvn/` or `$XDG_CONFIG_HOME/dqvn/`
  - MacOS: `$HOME/Library/Application Support/dqvn/`

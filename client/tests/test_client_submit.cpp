@@ -1292,9 +1292,9 @@ ClientSubmitSuite::testCallsignKeySendAttemptsEveryPeerOnEachRun()
 
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
     const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
-    std::filesystem::create_directories(home.path() + "/dqvn");
+    std::filesystem::create_directories(home.path());
     {
-        std::ofstream out(home.path() + "/dqvn/peer-cache.json");
+        std::ofstream out(home.path() + "/peer-cache.json");
         out << cache.dump(2) << "\n";
     }
 
@@ -1353,7 +1353,7 @@ ClientSubmitSuite::testCallsignKeySendAttemptsEveryPeerOnEachRun()
         // each peer gained one attempt per try.
         expected_attempt_count += kMaxRetries;
         const nlohmann::json persisted =
-            nlohmann::json::parse(read_file(home.path() + "/dqvn/peer-cache.json"));
+            nlohmann::json::parse(read_file(home.path() + "/peer-cache.json"));
         CPPUNIT_ASSERT(persisted["test"].is_array());
         CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(4),
                              persisted["test"].size());

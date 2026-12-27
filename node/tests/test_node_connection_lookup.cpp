@@ -353,8 +353,8 @@ public:
         FakePeerServer peer(fake_port);
 
         TempConfigHome home;
-        std::filesystem::create_directories(home.path() + "/dqvn");
-        write_file(home.path() + "/dqvn/peer-cache.json",
+        std::filesystem::create_directories(home.path());
+        write_file(home.path() + "/peer-cache.json",
                    "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
                        + std::to_string(fake_port) + " } ] }\n");
 

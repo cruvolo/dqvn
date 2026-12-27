@@ -162,11 +162,11 @@ namespace dqvn
 
         // The dqvn-specific configuration-directory override, shared by every
         // platform implementation: when $DQVN_CONFIG_HOME is set to a non-empty
-        // value, the configuration directory is $DQVN_CONFIG_HOME/dqvn, ahead of
-        // the platform's own convention (and ahead of $XDG_CONFIG_HOME, which
-        // only the Linux implementation consults).  Returns "" when the
-        // variable is unset or empty, so that an implementation falls back to
-        // its own convention.
+        // value, that value is the configuration directory, ahead of the
+        // platform's own convention (and ahead of $XDG_CONFIG_HOME, which only
+        // the Linux implementation consults).  Returns "" when the variable is
+        // unset or empty, so that an implementation falls back to its own
+        // convention.
         //
         // This is how a caller relocates everything dqvn stores per user -- the
         // configuration file, the log directory, and the peer and client caches

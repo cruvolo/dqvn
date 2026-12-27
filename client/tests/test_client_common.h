@@ -83,7 +83,7 @@ namespace dqvn_client_test
     inline std::filesystem::path
     key_store_dir(const std::string& home)
     {
-        return std::filesystem::path(home) / "dqvn" / "callsignKeys";
+        return std::filesystem::path(home) / "callsignKeys";
     }
 
     // Store `keypair` as the callsign signing key for `callsign` in `home`'s key
@@ -249,8 +249,8 @@ namespace dqvn_client_test
     seed_loopback_peer(const std::string& config_home, uint16_t port,
                        const std::string& network_name = "test")
     {
-        std::filesystem::create_directories(config_home + "/dqvn");
-        std::ofstream cache(config_home + "/dqvn/peer-cache.json");
+        std::filesystem::create_directories(config_home);
+        std::ofstream cache(config_home + "/peer-cache.json");
         cache << "{ \"" << network_name
               << "\": [ { \"address\": \"127.0.0.1\", \"port\": "
               << port << " } ] }\n";

@@ -30,7 +30,7 @@ platform configuration directory:
 - Linux: `$XDG_CONFIG_HOME/dqvn/` or `$HOME/.config/dqvn/`
 - macOS: `$HOME/Library/Application Support/dqvn/`
 - Windows: `%LOCALAPPDATA%\dqvn\`
-- any platform: `$DQVN_CONFIG_HOME/dqvn/` when that variable is set
+- any platform: `$DQVN_CONFIG_HOME/` when that variable is set
 
 The configuration file itself is `config.jsonc` in that directory, unless
 `--config PATH` names another.  The node creates the store directory tree on

@@ -94,7 +94,7 @@ public:
         CPPUNIT_ASSERT(r.out.empty());
         CPPUNIT_ASSERT(contains(r.err, "Loading configuration from"));
         const std::string log_path =
-            home.path() + "/dqvn/logs/dqvn-node.log";
+            home.path() + "/logs/dqvn-node.log";
         CPPUNIT_ASSERT_MESSAGE("daemon did not write its log file",
                                wait_for_file_contains(log_path,
                                                       "dqvn-node starting",
@@ -121,7 +121,7 @@ public:
                               "--listenPort", std::to_string(kTestPort)},
                              home.path());
         const std::string log_path =
-            home.path() + "/dqvn/logs/dqvn-node.log";
+            home.path() + "/logs/dqvn-node.log";
         CPPUNIT_ASSERT_MESSAGE("node did not write its log file",
                                wait_for_file_contains(log_path,
                                                       "dqvn-node starting",

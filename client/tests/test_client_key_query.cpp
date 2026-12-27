@@ -364,9 +364,9 @@ write_client_cache_entry(const TempConfigHome& home,
                          const std::string& id,
                          const std::string& pubkey)
 {
-    fs::create_directories(fs::path(home.path()) / "dqvn");
+    fs::create_directories(fs::path(home.path()));
     dqvn::ClientCache cache(
-        (fs::path(home.path()) / "dqvn" / "client-info.json").string());
+        (fs::path(home.path()) / "client-info.json").string());
     dqvn::ClientInfo info;
     info.id = id;
     info.pubkey = pubkey;
@@ -917,12 +917,12 @@ ClientKeyQuerySuite::testResponderLookupMatrix()
                              cached_client_key->public_key_pem());
     {
         dqvn::CallsignKeyStore store(
-            (fs::path(home.path()) / "dqvn" / "callsignKeys").string());
+            (fs::path(home.path()) / "callsignKeys").string());
         store.key_for_callsign("K2CR");
     }
     // Use the stored callsign key's fingerprint for the callsign request.
     const dqvn::CallsignKeyStore store_check(
-        (fs::path(home.path()) / "dqvn" / "callsignKeys").string());
+        (fs::path(home.path()) / "callsignKeys").string());
     const std::shared_ptr<const dqvn::crypto::KeyPair> stored_callsign =
         store_check.find("K2CR");
     const std::string stored_fp = stored_callsign->fingerprint_wire();
@@ -1211,14 +1211,14 @@ ClientKeyQuerySuite::testCachePinningNodeAndClientKeys()
                                       != std::string::npos);
 
     const std::string peer_cache =
-        file_contents((fs::path(home.path()) / "dqvn" / "peer-cache.json")
+        file_contents((fs::path(home.path()) / "peer-cache.json")
                           .string());
     CPPUNIT_ASSERT(peer_cache.find("N_cached1") != std::string::npos);
     const std::string cached_pem_json =
         nlohmann::json(cached_node_key->public_key_pem()).dump();
     CPPUNIT_ASSERT(peer_cache.find(cached_pem_json) != std::string::npos);
     const std::string client_cache =
-        file_contents((fs::path(home.path()) / "dqvn" / "client-info.json")
+        file_contents((fs::path(home.path()) / "client-info.json")
                           .string());
     CPPUNIT_ASSERT(client_cache.find("C_remote1") != std::string::npos);
     const std::string remote_pem_json =
@@ -1370,7 +1370,7 @@ ClientKeyQuerySuite::testMismatchedKeyResponseDropped()
     CPPUNIT_ASSERT_MESSAGE(r.out, r.out.find("does not match the requested key")
                                       != std::string::npos);
     const std::string peer_cache =
-        file_contents((fs::path(home.path()) / "dqvn" / "peer-cache.json")
+        file_contents((fs::path(home.path()) / "peer-cache.json")
                           .string());
     CPPUNIT_ASSERT(peer_cache.find("N_signera1") == std::string::npos);
     CPPUNIT_ASSERT_MESSAGE(r.out, r.out.find("inbound qsl_v1") == std::string::npos);

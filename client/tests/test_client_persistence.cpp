@@ -271,13 +271,13 @@ expected_record_id()
 fs::path
 default_store_root(const std::string& home)
 {
-    return fs::path(home) / "dqvn" / "client" / "qsos";
+    return fs::path(home) / "client" / "qsos";
 }
 
 fs::path
 default_qsls_root(const std::string& home)
 {
-    return fs::path(home) / "dqvn" / "client" / "qsls";
+    return fs::path(home) / "client" / "qsls";
 }
 
 dqvn::QslRecord
@@ -309,7 +309,7 @@ make_cli_qsl_record()
 fs::path
 configured_store_root(const std::string& home, const std::string& relative)
 {
-    return fs::path(home) / "dqvn" / relative;
+    return fs::path(home) / relative;
 }
 
 std::vector<std::string>
@@ -459,7 +459,7 @@ ClientPersistenceSuite::testSubmissionCreatesRecord()
     CPPUNIT_ASSERT(store.exists(id));
     CPPUNIT_ASSERT(fs::exists(store.path_for(id)));
     CPPUNIT_ASSERT_MESSAGE("the node submissions store was touched",
-                           !fs::exists(fs::path(home.path()) / "dqvn" / "submissions"));
+                           !fs::exists(fs::path(home.path()) / "submissions"));
 
     if (dqvn_test::has_posix_file_modes()) {
         CPPUNIT_ASSERT_EQUAL(0700UL, dqvn_test::file_mode_bits(default_store_root(home.path())));
@@ -804,7 +804,7 @@ ClientPersistenceSuite::testDryRunTouchesNoStore()
     const CommandResult r = run_client_in_config_home(home.path(), args);
     CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
     CPPUNIT_ASSERT_MESSAGE("--dry-run created the client record store",
-                           !fs::exists(fs::path(home.path()) / "dqvn" / "client"));
+                           !fs::exists(fs::path(home.path()) / "client"));
 }
 
 void
@@ -837,7 +837,7 @@ ClientPersistenceSuite::testConfiguredQsosDirOverride()
     CPPUNIT_ASSERT_MESSAGE("the default client store was used despite the override",
                            !fs::exists(default_store_root(home.path())));
     CPPUNIT_ASSERT_MESSAGE("the node submissions store was touched",
-                           !fs::exists(fs::path(home.path()) / "dqvn" / "submissions"));
+                           !fs::exists(fs::path(home.path()) / "submissions"));
 }
 
 void
@@ -910,7 +910,7 @@ ClientPersistenceSuite::testPreconditionFailuresDoNotDial()
     {
         const TempKeyHome blocked_home("K1ABC",
                                        dqvn::crypto::Ed25519KeyPair::generate());
-        fs::create_directories(fs::path(blocked_home.path()) / "dqvn" / "client");
+        fs::create_directories(fs::path(blocked_home.path()) / "client");
         write_text(default_store_root(blocked_home.path()), "not a directory");
         dqvn_test::TcpListener quiet2(AF_INET);
         seed_loopback_peer(blocked_home.path(), quiet2.port());

@@ -576,8 +576,8 @@ namespace
     void
     write_peer_cache_pointing_at(const TempConfigHome& home, uint16_t port)
     {
-        std::filesystem::create_directories(home.path() + "/dqvn");
-        write_file(home.path() + "/dqvn/peer-cache.json",
+        std::filesystem::create_directories(home.path());
+        write_file(home.path() + "/peer-cache.json",
                    "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
                        + std::to_string(port) + " } ] }\n");
     }
@@ -1485,8 +1485,8 @@ NodeSyncDriverSuite::testOutboundConnectProbesPeer()
 
     TempConfigHome home;
     const std::string config_path = write_sync_config(home, 250, 20000, 512);
-    std::filesystem::create_directories(home.path() + "/dqvn");
-    write_file(home.path() + "/dqvn/peer-cache.json",
+    std::filesystem::create_directories(home.path());
+    write_file(home.path() + "/peer-cache.json",
                "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
                    + std::to_string(fake_port) + " } ] }\n");
 
@@ -1545,8 +1545,8 @@ NodeSyncDriverSuite::testTwoNodesConverge()
     prepare_store(home_b, config_b, {entry_b}, false);
 
     // B's peer cache points at A, so B dials A as soon as it starts.
-    std::filesystem::create_directories(home_b.path() + "/dqvn");
-    write_file(home_b.path() + "/dqvn/peer-cache.json",
+    std::filesystem::create_directories(home_b.path());
+    write_file(home_b.path() + "/peer-cache.json",
                "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
                    + std::to_string(kTestPort) + " } ] }\n");
 

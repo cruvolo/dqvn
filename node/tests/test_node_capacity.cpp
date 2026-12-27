@@ -233,8 +233,8 @@ public:
 
         // Seed the node's peer cache with both fake peers so it dials them.
         TempConfigHome home;
-        std::filesystem::create_directories(home.path() + "/dqvn");
-        write_file(home.path() + "/dqvn/peer-cache.json",
+        std::filesystem::create_directories(home.path());
+        write_file(home.path() + "/peer-cache.json",
                    "{ \"test\": [\n"
                    "  { \"address\": \"127.0.0.1\", \"port\": "
                        + std::to_string(fake_a_port) + " },\n"
@@ -325,8 +325,8 @@ public:
         cache += "] }\n";
 
         TempConfigHome home;
-        std::filesystem::create_directories(home.path() + "/dqvn");
-        write_file(home.path() + "/dqvn/peer-cache.json", cache);
+        std::filesystem::create_directories(home.path());
+        write_file(home.path() + "/peer-cache.json", cache);
 
         // A one-second selection interval: the second pass is the one that
         // used to dial two more peers while the first two were still
@@ -386,8 +386,8 @@ public:
         // manager runs out of candidates.
         const uint16_t dead_port = pick_free_port();
         TempConfigHome home;
-        std::filesystem::create_directories(home.path() + "/dqvn");
-        write_file(home.path() + "/dqvn/peer-cache.json",
+        std::filesystem::create_directories(home.path());
+        write_file(home.path() + "/peer-cache.json",
                    "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
                        + std::to_string(dead_port) + " } ] }\n");
 
@@ -423,8 +423,8 @@ public:
 
         // Seed the peer cache with the single fake peer.
         TempConfigHome home;
-        std::filesystem::create_directories(home.path() + "/dqvn");
-        write_file(home.path() + "/dqvn/peer-cache.json",
+        std::filesystem::create_directories(home.path());
+        write_file(home.path() + "/peer-cache.json",
                    "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
                        + std::to_string(fake_port) + " } ] }\n");
 
@@ -631,8 +631,8 @@ public:
 
         // Seed the node's peer cache so it dials the fake peer at startup.
         TempConfigHome home;
-        std::filesystem::create_directories(home.path() + "/dqvn");
-        write_file(home.path() + "/dqvn/peer-cache.json",
+        std::filesystem::create_directories(home.path());
+        write_file(home.path() + "/peer-cache.json",
                    "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
                        + std::to_string(fake_port) + " } ] }\n");
 

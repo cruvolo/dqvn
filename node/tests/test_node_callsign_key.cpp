@@ -50,12 +50,12 @@ namespace
 {
     // The directory the node keeps its callsign signing keys in, under the
     // configuration directory a spawned node is given: the platform's
-    // configuration directory is "<DQVN_CONFIG_HOME>/dqvn", and the store's
+    // configuration directory is "$DQVN_CONFIG_HOME", and the store's
     // default is "node-callsignPubKeys" inside it.
     fs::path
     key_store_dir(const TempConfigHome& home)
     {
-        return fs::path(home.path()) / "dqvn" / "node-callsignPubKeys";
+        return fs::path(home.path()) / "node-callsignPubKeys";
     }
 
     // Where the node must keep `fingerprint`'s key file: four directories inside

@@ -44,7 +44,7 @@ namespace
     std::optional<nlohmann::json>
     cached_client(const std::string& config_home, const std::string& id)
     {
-        const std::string text = read_file(config_home + "/dqvn/client-info.json");
+        const std::string text = read_file(config_home + "/client-info.json");
         if (text.empty())
             return std::nullopt;
         const nlohmann::json doc = nlohmann::json::parse(text);
@@ -69,7 +69,7 @@ namespace
                              const std::string& last_address = "192.0.2.1",
                              int64_t last_message = 1700000000)
     {
-        const std::string dir = config_home + "/dqvn";
+        const std::string dir = config_home;
         std::filesystem::create_directories(dir);
         nlohmann::json entry;
         entry["id"] = id;
@@ -623,7 +623,7 @@ public:
             "a refused clientHello must not establish",
             !contains(proc.err(), "hello_wait -> established"));
         const std::string cache =
-            read_file(home.path() + "/dqvn/client-info.json");
+            read_file(home.path() + "/client-info.json");
         CPPUNIT_ASSERT_MESSAGE(
             "the node id must not be in the client cache: " + cache,
             cache.find("\"" + claimed_id + "\"") == std::string::npos);
@@ -724,7 +724,7 @@ ClientHelloValidationSuite::expect_public_key_rejected(
         !contains(proc.err(),
                   "hello_wait -> established (clientHello_v1, id=C_badkeyclient)"));
     const std::string cache =
-        read_file(home.path() + "/dqvn/client-info.json");
+        read_file(home.path() + "/client-info.json");
     CPPUNIT_ASSERT_MESSAGE("the refused client key was pinned: " + cache,
                            !contains(cache, "C_badkeyclient"));
 

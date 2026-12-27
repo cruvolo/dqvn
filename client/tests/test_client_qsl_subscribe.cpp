@@ -281,13 +281,13 @@ subscribe_args(const std::string& config_path,
 fs::path
 qsls_root(const std::string& home)
 {
-    return fs::path(home) / "dqvn" / "client" / "qsls";
+    return fs::path(home) / "client" / "qsls";
 }
 
 fs::path
 qsos_root(const std::string& home)
 {
-    return fs::path(home) / "dqvn" / "client" / "qsos";
+    return fs::path(home) / "client" / "qsos";
 }
 
 std::string

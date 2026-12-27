@@ -864,8 +864,8 @@ public:
             + "\", \"pubkey\": \"" + pem_json + "\" } ] }\n";
 
         TempConfigHome home;
-        std::filesystem::create_directories(home.path() + "/dqvn");
-        write_file(home.path() + "/dqvn/peer-cache.json", cache_json);
+        std::filesystem::create_directories(home.path());
+        write_file(home.path() + "/peer-cache.json", cache_json);
 
         // A small write queue, and keepalive timeouts short enough to test.
         const std::string config_path = home.path() + "/stalled-config.jsonc";

@@ -23,7 +23,7 @@ advisories live only in the QSL store and are not synchronized between nodes.
 All paths below are relative to the platform configuration directory
 (`%%CONFIGDIR%%`: `$XDG_CONFIG_HOME/dqvn/` or `$HOME/.config/dqvn/` on Linux,
 `$HOME/Library/Application Support/dqvn/` on macOS, `%LOCALAPPDATA%\dqvn\` on
-Windows, or `$DQVN_CONFIG_HOME/dqvn/` when set).
+Windows, or `$DQVN_CONFIG_HOME/` when set).
 
 - `qsls/` (`node.qslsDir`), owner-only: the node's QSL records, one JSON file
   per record under a nibble-sharded tree, plus the `qsl-clock` timestamp file.
@@ -521,7 +521,7 @@ dqvn-node --config <home>/config.jsonc --foreground --logstderr \
     --no-discovery --listenPort <port>
 ```
 
-Point client 1's `dqvn/peer-cache.json` at that port:
+Point client 1's `<home>/peer-cache.json` at that port:
 
 ```
 {"test": [{"address": "127.0.0.1", "port": <port>}]}
