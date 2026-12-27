@@ -493,3 +493,52 @@ construct the QSL record store, ledger, receiver, delivery queue or publisher
 for the configured `node.qslsDir` / `node.qslStateDir`; the log line names the
 directory and the error.  Fix the path and permissions or set a valid directory
 in `config.jsonc`; restart the node.
+
+## 11. Manual end-to-end verification
+
+The automated end-to-end suites in `node/tests/test_qsl_*_e2e.cpp` drive the
+built `dqvn-node` and `dqvn-client` binaries over loopback TCP with throwaway
+config homes.  They are the reference for a manual run:
+
+```
+make -j16
+make -C node/tests TOPDIR="$PWD" TEST=QslEndToEndSuite test
+make -C node/tests TOPDIR="$PWD" TEST=QslConflictEndToEndSuite test
+make -C node/tests TOPDIR="$PWD" TEST=QslCatchupEndToEndSuite test
+make -C node/tests TOPDIR="$PWD" TEST=QslCrashEndToEndSuite test
+```
+
+To reproduce a same-band match by hand, give each node and client its own
+throwaway config home (`DQVN_CONFIG_HOME=$(mktemp -d)`) and write a
+`config.jsonc` with the detuned `test` network profile used by
+`node/tests/test_qsl_e2e_common.cpp` (`fast_network_params()`): five-minute
+buckets, three buckets per submission, and the same Argon2id profile on both
+sides.  Start node A with:
+
+```
+dqvn-node --config <home>/config.jsonc --foreground --logstderr \
+    --no-discovery --listenPort <port>
+```
+
+Point client 1's `dqvn/peer-cache.json` at that port:
+
+```
+{"test": [{"address": "127.0.0.1", "port": <port>}]}
+```
+
+Then submit one side:
+
+```
+dqvn-client submission --config <client1>/config.jsonc --no-discovery \
+    --mycall K1ABC --theircall W2DEF --utctime 2026-04-10T12:01:00Z \
+    --band 80m --mode SSB --awards '{"usState":"CT"}' --ack-timeout 1
+```
+
+Submit the opposite side from client 2's home with `--mycall W2DEF --theircall
+K1ABC --awards '{"usState":"NY"}'`.  After the ack, `node.qslsDir` holds one
+record with the node signature and `node.qslStateDir` holds a ledger result with
+`"outcome":"qsl"`.  A third client home with `client.subscribe` set to
+`["K1ABC"]` and a seeded local QSO receives the QSL with `dqvn-client subscribe
+--config <client3>/config.jsonc --no-discovery` and links it to its local QSO.
+To repeat with two nodes, point node B's peer cache at node A, start it with a
+second port, and expect each node to store its own signature plus the peer's.

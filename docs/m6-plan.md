@@ -864,7 +864,8 @@ task or decision ids in parentheses.  Tasks are grouped into sprint-sized phases
   signature/advisory and key-query bounds, client skew allowance (`node.qslStateDir` is added
   with T53).
 - **T63 (#103, all, L):** End-to-end node/client/two-node tests, conflict/advisory/supersession
-  tests, key query, catch-up cursor, crash matrix and manual instructions.
+  tests, key query, catch-up cursor, crash matrix and manual instructions in
+  `docs/qsl-operations.md` section 11.
 - **T64 (#104, all, M):** Milestone verification: clean build, full test run and CI portability
   check.
 
@@ -1046,18 +1047,28 @@ provenance tests cover the coordinator behavior:
   response, persists them, and reports "no new" distinctly from connection or subscription
   failure.
 
-### 12.7 End-to-end and portability (`node/tests/test_qsl_end_to_end.cpp`)
+### 12.7 End-to-end and portability (`node/tests/test_qsl_e2e_common.*`,
+`test_qsl_end_to_end.cpp`, `test_qsl_conflict_e2e.cpp`, `test_qsl_catchup_e2e.cpp`,
+`test_qsl_crash_e2e.cpp`)
 
-- Drive two clients and two nodes over real TCP connections on random ports and temporary
-  config directories: submit a QSO from both sides, observe one QSL at each node with both
-  signatures, disconnect a third subscribed client, submit and catch up later, and confirm its
-  local QSO receives a link.  Repeat with a cross-band/cross-mode satellite fixture and assert
-  the received QSL confirms both stations' bands and modes and the satellite.  Restart a node
-  between submission and match and confirm recovery.
-- The same test with submissions arriving by sync rather than a direct client checks the
-  "new node generates its own" requirement.  A conflict fixture checks the advisory reaches
-  an offline subscribed client through catch-up, and a higher-revision resubmission produces
-  a superseding QSL.
+- `test_qsl_end_to_end.cpp` drives two clients and two nodes over real TCP connections on
+  random ports and temporary config directories: submit a QSO from both sides, observe one
+  QSL at each node with both signatures, disconnect a third subscribed client, submit and
+  catch up later, and confirm its local QSO receives a link.  Repeat with a
+  cross-band/cross-mode satellite fixture and assert the received QSL confirms both
+  stations' bands and modes and the satellite.  Restart a node between submission and match
+  and confirm recovery.  The sync case checks the "new node generates its own" requirement;
+  the negative cases cover differing match hashes and same-match-hash tampered payloads
+  producing no QSL and an `invalid` ledger result.
+- `test_qsl_conflict_e2e.cpp` checks the equal-revision conflict advisory reaches an offline
+  subscribed client through catch-up, and a higher-revision resubmission produces a
+  superseding QSL that clears the resubmit state.
+- `test_qsl_catchup_e2e.cpp` covers client key query success and `ERR_KEY_UNAVAILABLE`,
+  multi-frame catch-up with `node.maxQslSignatures`, mixed old/new ascending order with old
+  payload `updatedAt` in fresh `issuedAt` frames, interrupted catch-up resume with skew
+  overlap, per-node cursor switching, and the backward-clock monotonic clamp.
+- `test_qsl_crash_e2e.cpp` covers the crash matrix across submission persistence, QSL
+  persistence, the ledger append, publication and restart, with hard-kill recovery.
 - Keep each file below 2000 lines.  Run the suite normally on Linux; the clean build and build
   matrix exercise macOS and Windows, with paths and file replacement through the existing
   platform abstractions.
