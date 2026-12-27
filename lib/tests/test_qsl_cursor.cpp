@@ -234,12 +234,14 @@ QslCursorStoreSuite::testNoticeUpdatedAtCodec()
     CPPUNIT_ASSERT(parsed.updatedAt.has_value());
     CPPUNIT_ASSERT_EQUAL(int64_t(200), *parsed.updatedAt);
 
-    // Older notices without updatedAt remain readable.
-    nlohmann::json legacy = j;
-    legacy.erase("updatedAt");
-    const dqvn::QslNotice old = dqvn::QslNotice::from_json(legacy);
-    CPPUNIT_ASSERT(!old.updatedAt.has_value());
-    CPPUNIT_ASSERT(!old.to_json().contains("updatedAt"));
+    // A notice from a node-to-node frame that carried no updatedAt
+    // round-trips with the field absent.
+    nlohmann::json without_updated_at = j;
+    without_updated_at.erase("updatedAt");
+    const dqvn::QslNotice no_updated_at =
+        dqvn::QslNotice::from_json(without_updated_at);
+    CPPUNIT_ASSERT(!no_updated_at.updatedAt.has_value());
+    CPPUNIT_ASSERT(!no_updated_at.to_json().contains("updatedAt"));
 
     // A non-positive updatedAt is invalid.
     nlohmann::json bad = j;

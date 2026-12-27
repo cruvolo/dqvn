@@ -281,7 +281,6 @@ OutboundConnectionManager::start(ComponentState& state,
     helloTimeout_ = helloTimeout;
     peerDiscoveryInterval_ = peerDiscoveryInterval;
     idlePingTimeout_ = idlePingTimeout;
-    pongTimeout_ = pongTimeout;
     keepalive_ = dqvn::KeepaliveController(0, idlePingTimeout, pongTimeout);
     handler_ = std::move(handler);
     running_ = true;
@@ -409,19 +408,6 @@ void
 OutboundConnectionManager::set_disconnect_handler(DisconnectHandler handler)
 {
     disconnect_handler_ = std::move(handler);
-}
-
-void
-OutboundConnectionManager::set_message_handler(MessageHandler handler)
-{
-    if (!handler) {
-        message_handler_ = nullptr;
-        return;
-    }
-    message_handler_ = [handler](const Message& msg,
-                                 const EstablishedMessageHandler::Reply&) {
-        handler(msg);
-    };
 }
 
 void
@@ -1504,7 +1490,7 @@ OutboundConnectionManager::create_established_handler()
     // discovery request it sends.  The request itself arrives at the listening
     // side, so it has no handler here and is reported as
     // ERR_UNEXPECTED_MSG_TYPE.  The subscribe pair is the owner's business
-    // end to end (see MessageHandler), so neither half has a handler here: the
+    // end to end (see ReplyMessageHandler), so neither half has a handler here: the
     // manager carries the request and the response and does not interpret
     // either.  See gh issue #36 (T43).
     established_handler_->set_node_discovery_resp_handler(

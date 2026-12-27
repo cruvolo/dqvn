@@ -157,10 +157,9 @@ public:
     // connection is kept.  Must be set before start(); the default is no
     // callback, in which case qsoSubmissionAck_v1, subscribeResp_v1 and the sync
     // messages are reported to the peer as ERR_UNEXPECTED_MSG_TYPE.
-    using MessageHandler = std::function<void(const Message& msg)>;
-
-    // As above, with the same reply surface the listening side supplies from
-    // its shared EstablishedMessageHandler.  A dialed node-to-node connection
+    //
+    // The reply surface is the same the listening side supplies from its
+    // shared EstablishedMessageHandler.  A dialed node-to-node connection
     // answers a submission exactly as an accepted one does.
     using ReplyMessageHandler = std::function<void(
         const Message& msg, const EstablishedMessageHandler::Reply& reply)>;
@@ -246,9 +245,8 @@ public:
     void set_disconnect_handler(DisconnectHandler handler);
 
     // Set the callback invoked for the application messages the connection has
-    // no further use for (see MessageHandler).  Must be set before start(); the
-    // default is no callback.
-    void set_message_handler(MessageHandler handler);
+    // no further use for (see ReplyMessageHandler).  Must be set before start();
+    // the default is no callback.
     void set_message_handler(ReplyMessageHandler handler);
 
     // Callback type for relaying a broadcast message received on this
@@ -520,7 +518,7 @@ private:
     // handshake has completed.  The handler owns the established-state receive
     // pipeline; this class supplies transport callbacks and its role-specific
     // handler (the discovery response).  The application messages go to the
-    // owner's message handler (see MessageHandler).
+    // owner's message handler (see ReplyMessageHandler).
     void create_established_handler();
 
     // send_message() without the optional write callback, for use as an
@@ -542,7 +540,7 @@ private:
     void notify_source_route_forwarded(const Message& msg);
 
     // Hand an application message the shared handler accepted to the owner's
-    // message handler (see MessageHandler).  Used as the
+    // message handler (see ReplyMessageHandler).  Used as the
     // EstablishedMessageHandler application message callback; contains whatever
     // the callback throws so it cannot reach the event loop.
     void deliver_application_message(
@@ -787,7 +785,6 @@ private:
     // Keepalive configuration (see KeepaliveController).
     dqvn::KeepaliveController keepalive_;
     int idlePingTimeout_ = 0;
-    int pongTimeout_ = 0;
 
     // Number of connection attempts made in the current selection pass, capped
     // by maxRetries_.  Reset by start().

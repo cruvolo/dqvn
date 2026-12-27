@@ -1243,7 +1243,8 @@ OutboundValidationSuite::testApplicationMessageReachesHandler()
     mgr->set_message_handler(
         [&delivered_mutex, &delivered_types, &ack_in_response_to, &ack_state,
          &ack_status, &error_in_response_to, &error_num, &subscribe_patterns](
-            const Message& msg) {
+            const Message& msg,
+            const EstablishedMessageHandler::Reply& /*reply*/) {
             std::lock_guard<std::mutex> lock(delivered_mutex);
             delivered_types.push_back(msg.header().msgType);
             if (msg.header().msgType == "qsoSubmissionAck_v1") {

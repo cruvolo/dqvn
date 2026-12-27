@@ -674,16 +674,16 @@ QslRecordStoreSuite::testMonotonicUpdatedAtClock()
         CPPUNIT_ASSERT_EQUAL(int64_t(400), record.updatedAt);
     }
 
-    // A legacy store with records but no clock file initializes from the
-    // greatest stored updatedAt, and recreates the clock file.
+    // A store with records but no clock file initializes the clock from the
+    // greatest stored updatedAt and recreates the clock file.
     CPPUNIT_ASSERT(fs::remove(clock_path));
     {
-        dqvn::QslRecordStore legacy(root.string());
-        nlohmann::json legacy_qsl = dqvn_test::qsl_fixture_same_band_qsl();
-        legacy_qsl["call1"]["awards"]["usState"] = "MA";
-        dqvn::QslPayload legacy_payload = payload_from_qsl(legacy_qsl);
-        const dqvn::QslRecord record = legacy.upsert_notice(
-            legacy_payload,
+        dqvn::QslRecordStore store_without_clock(root.string());
+        nlohmann::json state_qsl = dqvn_test::qsl_fixture_same_band_qsl();
+        state_qsl["call1"]["awards"]["usState"] = "MA";
+        dqvn::QslPayload state_payload = payload_from_qsl(state_qsl);
+        const dqvn::QslRecord record = store_without_clock.upsert_notice(
+            state_payload,
             make_notice("M_clock6", dqvn_test::qsl_fixture_signer_id1(), 50, 50));
         CPPUNIT_ASSERT_EQUAL(int64_t(400), record.updatedAt);
         CPPUNIT_ASSERT(fs::exists(clock_path));
@@ -698,13 +698,13 @@ QslRecordStoreSuite::testMonotonicUpdatedAtClock()
         dqvn::QslPayload next_payload = payload_from_qsl(next_qsl);
         const std::string next_id = dqvn::qsl_record_id(next_payload.qsl).hex;
         try {
-            legacy.upsert_notice(
+            store_without_clock.upsert_notice(
                 next_payload,
                 make_notice("M_clock7", dqvn_test::qsl_fixture_signer_id1(), 60, 60));
             CPPUNIT_FAIL("corrupt QSL clock file was accepted");
         } catch (const std::runtime_error& e) {
             CPPUNIT_ASSERT(std::string(e.what()).find(clock_path) != std::string::npos);
         }
-        CPPUNIT_ASSERT(!legacy.exists(next_id));
+        CPPUNIT_ASSERT(!store_without_clock.exists(next_id));
     }
 }
