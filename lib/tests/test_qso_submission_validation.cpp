@@ -256,6 +256,12 @@ revision_negative(dqvn::QsoSubmissionPayload& p)
     p.revision = -1;
 }
 
+void
+revision_too_large(dqvn::QsoSubmissionPayload& p)
+{
+    p.revision = std::numeric_limits<int>::max();
+}
+
 // One rejection case: a human-readable name for the assertion message, the
 // single mutation of a valid payload, whether the key lookup knows the
 // fingerprint, and the reason fragment the validator must return.
@@ -288,9 +294,9 @@ QsoSubmissionValidationSuite::testAcceptsGoodSubmission()
 {
     // The accepting case: a payload built the way a client builds one passes.
     // The revision is the submission's version number, so 0 (the first
-    // submission), positive resubmission numbers, and the largest int are all
-    // valid at this layer.
-    const int revisions[] = {0, 1, 2, std::numeric_limits<int>::max()};
+    // submission), positive resubmission numbers, and the shared protocol
+    // maximum are all valid at this layer.
+    const int revisions[] = {0, 1, 2, static_cast<int>(dqvn::kMaxRevision)};
     for (const int revision : revisions) {
         dqvn::QsoSubmissionPayload p = make_valid();
         p.revision = revision;
@@ -300,6 +306,13 @@ QsoSubmissionValidationSuite::testAcceptsGoodSubmission()
                                    + "\"",
                                reason.empty());
     }
+
+    // The payload object's own validate() enforces the same bound.
+    dqvn::QsoSubmissionPayload too_large = make_valid();
+    too_large.revision = std::numeric_limits<int>::max();
+    CPPUNIT_ASSERT_MESSAGE("QsoSubmissionPayload::validate accepted INT_MAX",
+                           !too_large.validate().empty());
+    CPPUNIT_ASSERT(too_large.validate().find("revision") != std::string::npos);
 }
 
 void
@@ -354,6 +367,8 @@ QsoSubmissionValidationSuite::testRejections()
          "signature must decode to 64 bytes, got 65"},
 
         {"negative revision", revision_negative, true,
+         "is not a valid submission revision"},
+        {"revision above maximum", revision_too_large, true,
          "is not a valid submission revision"},
     };
 

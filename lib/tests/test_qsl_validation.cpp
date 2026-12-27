@@ -93,6 +93,7 @@ class QslValidationSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testOptionalSerialization);
     CPPUNIT_TEST(testNonCanonicalWireAccepted);
     CPPUNIT_TEST(testFromJsonErrorCodes);
+    CPPUNIT_TEST(testRevisionBounds);
     CPPUNIT_TEST(testReasonNames);
     CPPUNIT_TEST_SUITE_END();
 
@@ -111,6 +112,7 @@ public:
     void testOptionalSerialization();
     void testNonCanonicalWireAccepted();
     void testFromJsonErrorCodes();
+    void testRevisionBounds();
     void testReasonNames();
 };
 
@@ -739,6 +741,62 @@ QslValidationSuite::testFromJsonErrorCodes()
 }
 
 void
+QslValidationSuite::testRevisionBounds()
+{
+    // A call revision at the shared protocol maximum is accepted and parsed.
+    nlohmann::json p = dqvn_test::qsl_fixture_same_band_payload();
+    p["qsl"]["call1"]["revision"] = static_cast<int64_t>(dqvn::kMaxRevision);
+    refresh_payload_id(p);
+    CPPUNIT_ASSERT_MESSAGE(dqvn::validate_qsl_payload_json(p).message(),
+                           dqvn::validate_qsl_payload_json(p).ok());
+    dqvn::QslPayload parsed;
+    parsed.from_json(p);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(dqvn::kMaxRevision),
+                         parsed.qsl.call1.revision);
+
+    // One above the maximum is invalid rather than wrapped; the same holds
+    // for values above INT64_MAX and huge unsigned JSON integers.
+    p = dqvn_test::qsl_fixture_same_band_payload();
+    p["qsl"]["call1"]["revision"] = static_cast<int64_t>(dqvn::kMaxRevision) + 1;
+    expect_payload_failure(p, dqvn::QslValidationReason::invalid_revision,
+                           "qsl.call1.revision");
+
+    p = dqvn_test::qsl_fixture_same_band_payload();
+    p["qsl"]["call1"]["revision"] =
+        static_cast<int64_t>(std::numeric_limits<int64_t>::max());
+    expect_payload_failure(p, dqvn::QslValidationReason::invalid_revision,
+                           "qsl.call1.revision");
+
+    p = dqvn_test::qsl_fixture_same_band_payload();
+    p["qsl"]["call2"]["revision"] = std::numeric_limits<uint64_t>::max();
+    expect_payload_failure(p, dqvn::QslValidationReason::invalid_revision,
+                           "qsl.call2.revision");
+
+    // The standalone call parser also refuses out-of-range values instead of
+    // casting them to a negative revision.
+    {
+        nlohmann::json call = dqvn_test::qsl_fixture_same_band_payload()["qsl"]["call1"];
+        call["revision"] = std::numeric_limits<uint64_t>::max();
+        CPPUNIT_ASSERT_THROW(dqvn::QslCall::from_json(call), std::invalid_argument);
+        call["revision"] = static_cast<int64_t>(dqvn::kMaxRevision) + 1;
+        CPPUNIT_ASSERT_THROW(dqvn::QslCall::from_json(call), std::invalid_argument);
+    }
+
+    // Advisory revisions share the same bound.
+    p = dqvn_test::qsl_fixture_advisory_payload();
+    p["advisories"][0]["advisory"]["revision"] = nlohmann::json::array(
+        {static_cast<int64_t>(dqvn::kMaxRevision) + 1});
+    expect_payload_failure(p, dqvn::QslValidationReason::invalid_revision,
+                           "advisories[0].advisory.revision[0]");
+
+    p = dqvn_test::qsl_fixture_advisory_payload();
+    p["advisories"][0]["advisory"]["revision"] =
+        nlohmann::json::array({std::numeric_limits<uint64_t>::max()});
+    expect_payload_failure(p, dqvn::QslValidationReason::invalid_revision,
+                           "advisories[0].advisory.revision[0]");
+}
+
+void
 QslValidationSuite::testReasonNames()
 {
     CPPUNIT_ASSERT_EQUAL(std::string("ok"),
@@ -993,6 +1051,7 @@ class QslPairValidatorSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testPlaintextSchemaAndValues);
     CPPUNIT_TEST(testOrientationDateAndSatelliteAgreement);
     CPPUNIT_TEST(testExactBytesSignatureAndLimits);
+    CPPUNIT_TEST(testRevisionBounds);
     CPPUNIT_TEST(testReasonNames);
     CPPUNIT_TEST_SUITE_END();
 
@@ -1005,6 +1064,7 @@ public:
     void testPlaintextSchemaAndValues();
     void testOrientationDateAndSatelliteAgreement();
     void testExactBytesSignatureAndLimits();
+    void testRevisionBounds();
     void testReasonNames();
 };
 
@@ -1443,6 +1503,43 @@ QslPairValidatorSuite::testExactBytesSignatureAndLimits()
 }
 
 void
+QslPairValidatorSuite::testRevisionBounds()
+{
+    // A pair whose entry revision is at the shared protocol maximum is valid.
+    {
+        const PairData data = make_default_pair(
+            static_cast<uint64_t>(dqvn::kMaxRevision), 0);
+        const dqvn::QslPairValidationResult result =
+            dqvn::validate_qsl_pair(data.first, data.second, data.context);
+        CPPUNIT_ASSERT_MESSAGE(result.message(), result.ok());
+        CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(dqvn::kMaxRevision),
+                             result.qsl.call1.revision);
+        CPPUNIT_ASSERT_EQUAL(int64_t(0), result.qsl.call2.revision);
+    }
+
+    // Entry revisions above the maximum are a validation failure, never an
+    // implementation-defined negative QslCall revision.
+    {
+        PairData data = make_default_pair(
+            static_cast<uint64_t>(dqvn::kMaxRevision) + 1, 0);
+        expect_pair_failure(data, dqvn::QslPairValidationReason::invalid_revision,
+                            "first.revision");
+    }
+    {
+        PairData data = make_default_pair(
+            0, static_cast<uint64_t>(dqvn::kMaxRevision) + 1);
+        expect_pair_failure(data, dqvn::QslPairValidationReason::invalid_revision,
+                            "second.revision");
+    }
+    {
+        PairData data = make_default_pair(
+            static_cast<uint64_t>(std::numeric_limits<int64_t>::max()), 0);
+        expect_pair_failure(data, dqvn::QslPairValidationReason::invalid_revision,
+                            "first.revision");
+    }
+}
+
+void
 QslPairValidatorSuite::testReasonNames()
 {
     CPPUNIT_ASSERT_EQUAL(std::string("ok"),
@@ -1454,6 +1551,9 @@ QslPairValidatorSuite::testReasonNames()
     CPPUNIT_ASSERT_EQUAL(std::string("satellite_mismatch"),
                          std::string(dqvn::qsl_pair_validation_reason_name(
                              dqvn::QslPairValidationReason::satellite_mismatch)));
+    CPPUNIT_ASSERT_EQUAL(std::string("invalid_revision"),
+                         std::string(dqvn::qsl_pair_validation_reason_name(
+                             dqvn::QslPairValidationReason::invalid_revision)));
 }
 
 
@@ -1555,6 +1655,7 @@ class QslBuilderSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testStaleKeyUnavailableAndGroupErrors);
     CPPUNIT_TEST(testAttemptsExposeCombinations);
     CPPUNIT_TEST(testSupersedesHelper);
+    CPPUNIT_TEST(testRevisionBounds);
     CPPUNIT_TEST(testReasonNames);
     CPPUNIT_TEST_SUITE_END();
 
@@ -1568,6 +1669,7 @@ public:
     void testStaleKeyUnavailableAndGroupErrors();
     void testAttemptsExposeCombinations();
     void testSupersedesHelper();
+    void testRevisionBounds();
     void testReasonNames();
 };
 
@@ -1980,6 +2082,38 @@ QslBuilderSuite::testSupersedesHelper()
     candidate.call1.revision = 1;
     candidate.sat = "AO91";
     CPPUNIT_ASSERT(!dqvn::qsl_supersedes(candidate, base));
+}
+
+void
+QslBuilderSuite::testRevisionBounds()
+{
+    const GroupFixture f = make_group_fixture();
+    const nlohmann::json p1 =
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "CT"}});
+    const nlohmann::json p2 =
+        qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}});
+
+    // An entry revision at the protocol maximum builds a QSL at that revision.
+    {
+        const dqvn::Entry e1 = make_group_entry(
+            f, 1, static_cast<uint64_t>(dqvn::kMaxRevision), p1, 100);
+        const dqvn::Entry e2 = make_group_entry(f, 2, 0, p2, 100);
+        const dqvn::QslBuildResult result = build_with_groups(f, {e1}, {e2});
+        CPPUNIT_ASSERT_MESSAGE(result.message(), result.ok());
+        CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(dqvn::kMaxRevision),
+                             result.qsl.call1.revision);
+    }
+
+    // An entry above the maximum is refused as an invalid entry rather than
+    // ranked or narrowed to int64_t.
+    {
+        const dqvn::Entry e1 = make_group_entry(
+            f, 1, static_cast<uint64_t>(dqvn::kMaxRevision) + 1, p1, 100);
+        const dqvn::Entry e2 = make_group_entry(f, 2, 0, p2, 100);
+        const dqvn::QslBuildResult result = build_with_groups(f, {e1}, {e2});
+        CPPUNIT_ASSERT(!result.ok());
+        CPPUNIT_ASSERT(result.reason == dqvn::QslBuildReason::invalid_entry);
+    }
 }
 
 void

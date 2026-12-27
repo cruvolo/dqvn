@@ -23,6 +23,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "Revision.h"
 #include "crypto/KeyPair.h"
 
 namespace dqvn
@@ -44,6 +45,7 @@ namespace dqvn
 
     // One side of a QSL: the station's callsign, its transmit band and mode,
     // the submission revision that produced the match, and its awards object.
+    // `revision` is in [0, kMaxRevision] (Revision.h).
     struct QslCall
     {
         std::string callsign;
@@ -73,7 +75,8 @@ namespace dqvn
     };
 
     // The advisory object: a stable reason token, the callsigns that should
-    // resubmit, and the parallel revisions that conflicted.
+    // resubmit, and the parallel revisions that conflicted.  Each revision is
+    // in [0, kMaxRevision] (Revision.h).
     struct QslAdvisory
     {
         std::string reason;

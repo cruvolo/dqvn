@@ -8,6 +8,7 @@
 #include "ComponentState.h"
 #include "MessageHistory.h"
 #include "Qsl.h"
+#include "Revision.h"
 #include "crypto/KeyPair.h"
 
 #include <cstddef>
@@ -413,7 +414,7 @@ namespace dqvn
         // the QSO, 1 for the first resubmission with different award data, and
         // so on.  A newer revision supersedes an older record for the same
         // match hash.  It is the submission's version, not the message
-        // format's.
+        // format's.  Valid range: [0, kMaxRevision] (Revision.h).
         int revision = 0;
         std::string payload;
         std::string keypart;
@@ -431,10 +432,11 @@ namespace dqvn
     // is the AES-256-GCM wire form "iv:ciphertext:tag" with a 12-byte IV and a
     // 16-byte tag, publicKeyFingerprint is a well-formed key fingerprint for
     // which `key_known` returns true, `signature` decodes to exactly 64 bytes,
-    // and `revision` is not negative.  `revision` is the QSO submission's
-    // version number -- 0 for the first submission, 1 for the first
-    // resubmission with different award data, and so on -- so every
-    // non-negative value is valid at this structural layer.
+    // and `revision` is in [0, kMaxRevision] (Revision.h).  `revision` is the
+    // QSO submission's version number -- 0 for the first submission, 1 for
+    // the first resubmission with different award data, and so on; the upper
+    // bound keeps revision arithmetic (highestRevision + 1) free of signed
+    // overflow.
     //
     // `key_known` is the one check only the receiver can make: whether the
     // callsign signing key named by the fingerprint has been published.  It is
@@ -491,6 +493,8 @@ namespace dqvn
         std::string status;
         // On a NACK, the highest revision already stored for the submission's
         // (matchHash, publicKeyFingerprint) pair.  Absent on ACK/Success.
+        // Valid range: [0, kMaxRevision] (Revision.h), so it can be
+        // incremented safely.
         std::optional<int> highestRevision;
         // Unix time at which the node stored the record: the receipt time of
         // the new record for an ACK, the stored record's time for a duplicate

@@ -111,7 +111,7 @@ validate_call(const nlohmann::json& call,
     }
     if (rev_value.is_number_unsigned()) {
         const uint64_t v = rev_value.get<uint64_t>();
-        if (v > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+        if (v > static_cast<uint64_t>(kMaxRevision)) {
             return fail(QslValidationReason::invalid_revision, path + ".revision",
                         "revision is out of range");
         }
@@ -122,6 +122,10 @@ validate_call(const nlohmann::json& call,
     if (revision < 0) {
         return fail(QslValidationReason::invalid_revision, path + ".revision",
                     "revision must not be negative");
+    }
+    if (revision > kMaxRevision) {
+        return fail(QslValidationReason::invalid_revision, path + ".revision",
+                    "revision exceeds the maximum " + std::to_string(kMaxRevision));
     }
 
     const nlohmann::json& awards_value = call.at("awards");
@@ -406,7 +410,7 @@ validate_advisory(const nlohmann::json& advisory,
         int64_t value = 0;
         if (rev.is_number_unsigned()) {
             const uint64_t v = rev.get<uint64_t>();
-            if (v > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+            if (v > static_cast<uint64_t>(kMaxRevision)) {
                 return fail(QslValidationReason::invalid_revision, entry_path,
                             "revision is out of range");
             }
@@ -417,6 +421,10 @@ validate_advisory(const nlohmann::json& advisory,
         if (value < 0) {
             return fail(QslValidationReason::invalid_revision, entry_path,
                         "revision must not be negative");
+        }
+        if (value > kMaxRevision) {
+            return fail(QslValidationReason::invalid_revision, entry_path,
+                        "revision exceeds the maximum " + std::to_string(kMaxRevision));
         }
         revisions.push_back(value);
     }
@@ -509,10 +517,23 @@ QslCall::from_json(const nlohmann::json& j)
     call.band = j.at("band").get<std::string>();
     call.mode = j.at("mode").get<std::string>();
     const nlohmann::json& rev = j.at("revision");
-    if (rev.is_number_unsigned())
-        call.revision = static_cast<int64_t>(rev.get<uint64_t>());
-    else
-        call.revision = rev.get<int64_t>();
+    if (rev.is_number_unsigned()) {
+        const uint64_t v = rev.get<uint64_t>();
+        if (v > static_cast<uint64_t>(kMaxRevision)) {
+            throw std::invalid_argument(
+                "QslCall::from_json: revision " + std::to_string(v)
+                + " exceeds the maximum " + std::to_string(kMaxRevision));
+        }
+        call.revision = static_cast<int64_t>(v);
+    } else {
+        const int64_t v = rev.get<int64_t>();
+        if (v < 0 || v > kMaxRevision) {
+            throw std::invalid_argument(
+                "QslCall::from_json: revision " + std::to_string(v)
+                + " is outside the valid revision range");
+        }
+        call.revision = v;
+    }
     call.awards = j.at("awards");
     return call;
 }
@@ -958,7 +979,7 @@ advisory_from_canonical_json(const nlohmann::json& advisory)
         int64_t value = 0;
         if (entry.is_number_unsigned()) {
             const uint64_t v = entry.get<uint64_t>();
-            if (v > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+            if (v > static_cast<uint64_t>(kMaxRevision))
                 throw std::invalid_argument("advisory revision is out of range");
             value = static_cast<int64_t>(v);
         } else {
@@ -966,6 +987,9 @@ advisory_from_canonical_json(const nlohmann::json& advisory)
         }
         if (value < 0)
             throw std::invalid_argument("advisory revision must not be negative");
+        if (value > kMaxRevision)
+            throw std::invalid_argument("advisory revision exceeds the maximum "
+                                        + std::to_string(kMaxRevision));
         result.revision.push_back(value);
     }
     return result;

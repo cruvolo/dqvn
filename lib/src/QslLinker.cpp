@@ -8,9 +8,9 @@
 #include "Qso.h"
 #include "QslBuilder.h"
 #include "QslReceiver.h"
+#include "Revision.h"
 
 #include <algorithm>
-#include <limits>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -145,8 +145,9 @@ required_revision_from_advisories(const QsoRecord& qso,
                 if (normalize_callsign(advisory.resubmit[k]) != my_call)
                     continue;
                 const int64_t revision = advisory.revision[k];
-                if (revision < 0
-                    || revision == std::numeric_limits<int64_t>::max()) {
+                // An advisory revision at or above the protocol maximum has
+                // no valid successor revision to request.
+                if (revision < 0 || revision >= kMaxRevision) {
                     Log::debug() << "QslLinker: QSO " << qso.qsoRecordId
                                  << " ignored out-of-range advisory revision "
                                  << revision << " on QSL "

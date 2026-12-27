@@ -11,6 +11,7 @@
 #include "QslLedger.h"
 #include "QslRecordStore.h"
 #include "QslValidator.h"
+#include "Revision.h"
 #include "Util.h"
 
 #include "crypto/KeyPair.h"
@@ -849,7 +850,7 @@ MatchCoordinator::Impl::find_stale_previous_qsl(const QslBody& candidate) const
         return std::nullopt;
     }
     std::optional<QslRecord> best;
-    int64_t best_sum = -1;
+    uint64_t best_sum = 0;
     for (const std::string& id : ids) {
         std::optional<QslRecord> record;
         try {
@@ -861,12 +862,22 @@ MatchCoordinator::Impl::find_stale_previous_qsl(const QslBody& candidate) const
         }
         if (!record || !same_qsl_contact(candidate, record->qsl))
             continue;
-        const bool stale = candidate.call1.revision < record->qsl.call1.revision
-            || candidate.call2.revision < record->qsl.call2.revision;
+        const int64_t rev1 = record->qsl.call1.revision;
+        const int64_t rev2 = record->qsl.call2.revision;
+        if (rev1 < 0 || rev1 > kMaxRevision || rev2 < 0 || rev2 > kMaxRevision) {
+            Log::warn() << "MatchCoordinator: ignoring QSL record "
+                        << record->qslRecordId << " with out-of-range revisions "
+                        << rev1 << "/" << rev2;
+            continue;
+        }
+        const bool stale = candidate.call1.revision < rev1
+            || candidate.call2.revision < rev2;
         if (!stale)
             continue;
-        const int64_t sum =
-            record->qsl.call1.revision + record->qsl.call2.revision;
+        // The revisions are range-checked above, so the unsigned sum cannot
+        // overflow (each is at most kMaxRevision).
+        const uint64_t sum =
+            static_cast<uint64_t>(rev1) + static_cast<uint64_t>(rev2);
         if (!best || sum > best_sum
             || (sum == best_sum && record->qslRecordId < best->qslRecordId)) {
             best = record;

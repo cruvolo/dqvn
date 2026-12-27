@@ -14,6 +14,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <set>
@@ -226,6 +227,7 @@ class QsoRecordStoreOpsSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testLockSerialization);
     CPPUNIT_TEST(testRemove);
     CPPUNIT_TEST(testShouldSkipResumeAndRevision);
+    CPPUNIT_TEST(testRevisionBoundsOnStore);
     CPPUNIT_TEST(testRevisionTimestampsAndRefresh);
     CPPUNIT_TEST(testVersionRejection);
     CPPUNIT_TEST(testQslRefs);
@@ -242,6 +244,7 @@ public:
     void testLockSerialization();
     void testRemove();
     void testShouldSkipResumeAndRevision();
+    void testRevisionBoundsOnStore();
     void testRevisionTimestampsAndRefresh();
     void testVersionRejection();
     void testQslRefs();
@@ -649,6 +652,86 @@ QsoRecordStoreOpsSuite::testShouldSkipResumeAndRevision()
     // Non-object awards are refused.
     CPPUNIT_ASSERT_THROW(store.should_skip(qso, "main", nlohmann::json::array(), fp),
                          std::invalid_argument);
+}
+
+void
+QsoRecordStoreOpsSuite::testRevisionBoundsOnStore()
+{
+    const fs::path root = scratch_dir() / "revision-bounds";
+    dqvn::QsoRecordStore store(root.string());
+    const dqvn::QsoRecord record = make_record(make_qso(), "main", 1, "x");
+    store.create(record);
+    const std::string id = record.qsoRecordId;
+    const fs::path path = store.path_for(id);
+    const int64_t bucket = record.buckets[0].bucketTimestamp;
+    const std::string before = read_text(path);
+
+    // An ack with highestRevision INT_MAX is refused by record_ack and leaves
+    // the stored record untouched; the arithmetic never reaches an overflow.
+    const dqvn::SubmissionAck too_high = make_ack(
+        "M_bad", "NACK", "Revision_needed", std::numeric_limits<int>::max(), 200);
+    CPPUNIT_ASSERT_THROW(store.record_ack(id, 0, bucket, too_high), std::runtime_error);
+    CPPUNIT_ASSERT_EQUAL(before, read_text(path));
+
+    // A locally loaded record carrying highestRevision INT_MAX is rejected by
+    // load() and by should_skip(), not wrapped or acted upon.
+    {
+        nlohmann::json bad = record.to_json();
+        bad["revisions"][0]["frames"][0]["acks"].push_back(
+            {{"msgId", "M_bad"},
+             {"nodeId", "N_abc123"},
+             {"state", "NACK"},
+             {"status", "Revision_needed"},
+             {"highestRevision", std::numeric_limits<int>::max()},
+             {"storedAt", 200},
+             {"receivedAt", 200}});
+        write_text(path, bad.dump());
+        CPPUNIT_ASSERT_THROW(store.load(id), std::runtime_error);
+        CPPUNIT_ASSERT_THROW(
+            store.should_skip(make_qso(), "main", record.revisions[0].awards,
+                              record.revisions[0].callsignSigningKeyFingerprint),
+            std::runtime_error);
+        write_text(path, before);
+    }
+
+    // highestRevision at INT_MAX - 1 is valid; should_skip reports
+    // revision_needed but names no successor revision because the protocol
+    // maximum leaves none.
+    {
+        const dqvn::SubmissionAck at_max = make_ack(
+            "M_max", "NACK", "Revision_needed",
+            static_cast<int>(dqvn::kMaxRevision), 200);
+        const dqvn::QsoRecord updated = store.record_ack(id, 0, bucket, at_max);
+        CPPUNIT_ASSERT_EQUAL(
+            static_cast<int>(dqvn::kMaxRevision),
+            *updated.revisions[0].frames[0].acks[0].highestRevision);
+        const dqvn::SubmissionDecision decision =
+            store.should_skip(make_qso(), "main", record.revisions[0].awards,
+                              record.revisions[0].callsignSigningKeyFingerprint);
+        CPPUNIT_ASSERT(decision.kind
+                       == dqvn::SubmissionDecisionKind::revision_needed);
+        CPPUNIT_ASSERT(!decision.nextRevision.has_value());
+        CPPUNIT_ASSERT(decision.detail.find("no higher revision")
+                       != std::string::npos);
+    }
+
+    // An ordinary bounded highestRevision still yields the next revision.
+    {
+        const dqvn::Qso qso2 = make_qso(1796918300);
+        const dqvn::QsoRecord record2 = make_record(qso2, "main", 1, "y");
+        store.create(record2);
+        const dqvn::SubmissionAck normal =
+            make_ack("M_ok", "NACK", "Revision_needed", 4, 300);
+        store.record_ack(record2.qsoRecordId, 0,
+                         record2.buckets[0].bucketTimestamp, normal);
+        const dqvn::SubmissionDecision decision = store.should_skip(
+            qso2, "main", record2.revisions[0].awards,
+            record2.revisions[0].callsignSigningKeyFingerprint);
+        CPPUNIT_ASSERT(decision.kind
+                       == dqvn::SubmissionDecisionKind::revision_needed);
+        CPPUNIT_ASSERT(decision.nextRevision.has_value());
+        CPPUNIT_ASSERT_EQUAL(5, *decision.nextRevision);
+    }
 }
 
 void

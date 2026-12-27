@@ -34,6 +34,7 @@
 #include <nlohmann/json.hpp>
 
 #include "Qso.h"
+#include "Revision.h"
 
 namespace dqvn
 {
@@ -94,7 +95,9 @@ namespace dqvn
         std::string nodeId;         // node ID of the ack sender (wire header src)
         std::string state;          // ACK | NACK | unknown
         std::string status;         // Success | Refreshed | Duplicate | Revision_needed | unknown
-        std::optional<int> highestRevision; // omitted from JSON when absent
+        // Omitted from JSON when absent.  Valid range: [0, kMaxRevision]
+        // (Revision.h), so the next revision (highestRevision + 1) is safe.
+        std::optional<int> highestRevision;
         int64_t storedAt = 0;       // node clock, from the ack
         int64_t receivedAt = 0;     // client clock
 
@@ -142,7 +145,7 @@ namespace dqvn
 
     // One submitted revision of a QSO.  `awards` is the exact JSON object
     // submitted for the revision; `acceptedAt` is null until the first holding
-    // answer arrives.
+    // answer arrives.  `revision` is in [0, kMaxRevision] (Revision.h).
     struct SubmissionRevision
     {
         int revision = 0;
@@ -173,7 +176,7 @@ namespace dqvn
         std::vector<QslRef> qslRefs;
         // When set, a linked QSL advisory requests a revision higher than the
         // advisory's revision; this is the minimum revision to submit (at
-        // least 1).  Absent when no active advisory applies.  Derived from
+        // least 1 and at most kMaxRevision).  Absent when no active advisory applies.  Derived from
         // the linked QSL records by QslLinker and cleared when a higher
         // revision QSL supersedes the advisory-bearing link.
         std::optional<int64_t> revisionNeeded;
@@ -219,7 +222,10 @@ namespace dqvn
 
     // The minimum next revision required by any NACK/Revision_needed ack in
     // `revision`: highestRevision + 1 when the ack carried highestRevision,
-    // otherwise revision.revision + 1.  std::nullopt when there is no such ack.
+    // otherwise revision.revision + 1.  std::nullopt when there is no such ack
+    // or when the only such acks name a revision at kMaxRevision, which has no
+    // valid successor.  The arithmetic is done in a wider type and never
+    // overflows on an out-of-range value.
     std::optional<int> next_required_revision(const SubmissionRevision& revision);
 
     // One corrupt record file found by a scan: the path and why it was

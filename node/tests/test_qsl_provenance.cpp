@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -207,6 +208,13 @@ read_text(const fs::path& path)
                        std::istreambuf_iterator<char>());
 }
 
+void
+write_text(const fs::path& path, const std::string& text)
+{
+    std::ofstream out(path, std::ios::binary);
+    out << text;
+}
+
 std::size_t
 line_count(const std::string& text)
 {
@@ -292,6 +300,7 @@ class MatchCoordinatorSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testBothSidesConflictedSeparateAdvisories);
     CPPUNIT_TEST(testHigherRevisionInvalidKeepsExistingQsl);
     CPPUNIT_TEST(testStaleLowerRevisionIgnored);
+    CPPUNIT_TEST(testOutOfRangeStoredQslIgnored);
     CPPUNIT_TEST(testLedgerSkipsAndReload);
     CPPUNIT_TEST(testMissingQslRecordRegenerates);
     CPPUNIT_TEST(testMissingLedgerRevalidatesIdempotently);
@@ -315,6 +324,7 @@ public:
     void testBothSidesConflictedSeparateAdvisories();
     void testHigherRevisionInvalidKeepsExistingQsl();
     void testStaleLowerRevisionIgnored();
+    void testOutOfRangeStoredQslIgnored();
     void testLedgerSkipsAndReload();
     void testMissingQslRecordRegenerates();
     void testMissingLedgerRevalidatesIdempotently();
@@ -724,6 +734,65 @@ MatchCoordinatorSuite::testStaleLowerRevisionIgnored()
     CPPUNIT_ASSERT(stale.has_value());
     CPPUNIT_ASSERT(stale->outcome == dqvn::QslLedgerOutcome::stale);
     CPPUNIT_ASSERT_EQUAL(rev1_id, stale->qsl_id);
+}
+
+void
+MatchCoordinatorSuite::testOutOfRangeStoredQslIgnored()
+{
+    const PairFixture f1 = make_fixture(21);
+    const nlohmann::json p1 =
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "CT"}});
+    const nlohmann::json p2 =
+        qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}});
+    const dqvn::Entry e1 = make_side_entry(f1, 1, 0, p1, 100, "msg-oob-1");
+    const dqvn::Entry e2 = make_side_entry(f1, 2, 0, p2, 100, "msg-oob-2");
+
+    std::unique_ptr<dqvn::HashTree> store = open_store();
+    dqvn::CallsignPubKeyStore keys(keys_dir().string(), 64);
+    add_key(keys, f1.key1);
+    add_key(keys, f1.key2);
+    dqvn::QslRecordStore qsls(qsls_dir().string());
+    dqvn::QslLedger ledger(state_dir().string());
+    const dqvn::crypto::Ed25519KeyPair node_key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::MatchCoordinator coord(*store, keys, qsls, ledger,
+                                 "N_testnode1", node_key);
+    RecordingPublisher publisher;
+    coord.set_qsl_ready_callback(std::ref(publisher));
+
+    std::vector<dqvn::HashTree::InsertOutcome> outcomes;
+    store->insert_batch({e1, e2}, outcomes);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), publisher.records.size());
+    const std::string old_id = publisher.records[0].qslRecordId;
+
+    // Replace the stored QSL record on disk with revisions near INT64_MAX.
+    // The index already names this id, so the coordinator's stale-QSL search
+    // reaches the record and must reject it without overflowing the revision
+    // sum or selecting it.
+    const fs::path record_path = qsls.path_for(old_id);
+    nlohmann::json malformed = nlohmann::json::parse(read_text(record_path));
+    const int64_t near_max = std::numeric_limits<int64_t>::max() - 1;
+    malformed["qsl"]["call1"]["revision"] = near_max;
+    malformed["qsl"]["call2"]["revision"] = near_max;
+    write_text(record_path, malformed.dump());
+    CPPUNIT_ASSERT_THROW(qsls.load(old_id), std::runtime_error);
+
+    // A second contact with the same callsigns triggers the stale-QSL search;
+    // the malformed record is skipped and the new QSL is still produced.
+    const PairFixture f2 = make_fixture(22);
+    add_key(keys, f2.key1);
+    add_key(keys, f2.key2);
+    const nlohmann::json q1 =
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "CT"}},
+                      "2026-04-11");
+    const nlohmann::json q2 =
+        qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}},
+                      "2026-04-11");
+    const dqvn::Entry g1 = make_side_entry(f2, 1, 0, q1, 200, "msg-oob-3");
+    const dqvn::Entry g2 = make_side_entry(f2, 2, 0, q2, 200, "msg-oob-4");
+    outcomes.clear();
+    store->insert_batch({g1, g2}, outcomes);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), publisher.records.size());
 }
 
 void

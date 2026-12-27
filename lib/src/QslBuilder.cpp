@@ -5,6 +5,7 @@
 #include "QslBuilder.h"
 
 #include "Log.h"
+#include "Revision.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -77,6 +78,13 @@ prepare_side(const QslSideGroup& group,
             result = make_failure(
                 QslBuildReason::fingerprint_mismatch,
                 side + " entry key fingerprint does not match its side group");
+            return false;
+        }
+        if (entry.revision > static_cast<uint64_t>(kMaxRevision)) {
+            result = make_failure(
+                QslBuildReason::invalid_entry,
+                side + " entry revision " + std::to_string(entry.revision)
+                    + " exceeds the maximum " + std::to_string(kMaxRevision));
             return false;
         }
         if (!have_match_hash) {
@@ -171,12 +179,19 @@ conflicted_side_less(const ConflictedSide& a, const ConflictedSide& b)
 // Build the revision_conflict advisories for the selected revisions.  Both
 // sides conflicted at the same revision merge into one advisory listing both
 // callsigns; conflicts at different revisions remain separate advisories.
-std::vector<QslAdvisory>
+// Returns false when either side's maximum revision is above the shared
+// protocol maximum, so the narrowing cast to int64_t is always in range.
+bool
 build_advisories(const PreparedSide& side_a,
                  const PreparedSide& side_b,
                  const std::string& callsign_a,
-                 const std::string& callsign_b)
+                 const std::string& callsign_b,
+                 std::vector<QslAdvisory>& advisories)
 {
+    if (side_a.max_revision > static_cast<uint64_t>(kMaxRevision)
+        || side_b.max_revision > static_cast<uint64_t>(kMaxRevision)) {
+        return false;
+    }
     std::vector<ConflictedSide> conflicts;
     if (side_a.conflicted) {
         conflicts.push_back({callsign_a, static_cast<int64_t>(side_a.max_revision)});
@@ -186,14 +201,14 @@ build_advisories(const PreparedSide& side_a,
     }
     std::sort(conflicts.begin(), conflicts.end(), conflicted_side_less);
 
-    std::vector<QslAdvisory> advisories;
+    advisories.clear();
     if (conflicts.size() == 2 && conflicts[0].revision == conflicts[1].revision) {
         QslAdvisory advisory;
         advisory.reason = "revision_conflict";
         advisory.resubmit = {conflicts[0].callsign, conflicts[1].callsign};
         advisory.revision = {conflicts[0].revision, conflicts[1].revision};
         advisories.push_back(std::move(advisory));
-        return advisories;
+        return true;
     }
     for (const ConflictedSide& conflict : conflicts) {
         QslAdvisory advisory;
@@ -202,7 +217,7 @@ build_advisories(const PreparedSide& side_a,
         advisory.revision = {conflict.revision};
         advisories.push_back(std::move(advisory));
     }
-    return advisories;
+    return true;
 }
 
 } // namespace
@@ -373,12 +388,21 @@ build_qsl(const QslSideGroup& first,
                             saw_stale = true;
                             continue;
                         }
+                        std::vector<QslAdvisory> advisories;
+                        if (!build_advisories(side_a, side_b, cached.callsign_a,
+                                              cached.callsign_b, advisories)) {
+                            result = make_failure(
+                                QslBuildReason::invalid_entry,
+                                "a side's highest revision exceeds the maximum "
+                                    + std::to_string(kMaxRevision));
+                            Log::debug() << "QslBuilder: refused: " << result.message();
+                            return result;
+                        }
                         attempt.outcome = QslBuildAttemptOutcome::selected;
                         result.attempts.push_back(std::move(attempt));
                         result.reason = QslBuildReason::ok;
                         result.qsl = cached.qsl;
-                        result.advisories = build_advisories(
-                            side_a, side_b, cached.callsign_a, cached.callsign_b);
+                        result.advisories = std::move(advisories);
                         result.input_a.fingerprint = side_a.fingerprint;
                         result.input_a.entry_id = candidate_a.entry.entry_id;
                         result.input_a.revision = candidate_a.entry.revision;
@@ -432,12 +456,21 @@ build_qsl(const QslSideGroup& first,
                 continue;
             }
 
+            std::vector<QslAdvisory> advisories;
+            if (!build_advisories(side_a, side_b, validated.first_callsign,
+                                  validated.second_callsign, advisories)) {
+                result = make_failure(
+                    QslBuildReason::invalid_entry,
+                    "a side's highest revision exceeds the maximum "
+                        + std::to_string(kMaxRevision));
+                Log::debug() << "QslBuilder: refused: " << result.message();
+                return result;
+            }
             attempt.outcome = QslBuildAttemptOutcome::selected;
             result.attempts.push_back(std::move(attempt));
             result.reason = QslBuildReason::ok;
             result.qsl = validated.qsl;
-            result.advisories = build_advisories(
-                side_a, side_b, validated.first_callsign, validated.second_callsign);
+            result.advisories = std::move(advisories);
             result.input_a.fingerprint = side_a.fingerprint;
             result.input_a.entry_id = candidate_a.entry.entry_id;
             result.input_a.revision = candidate_a.entry.revision;

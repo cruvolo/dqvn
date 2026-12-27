@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -47,6 +48,13 @@ read_text(const fs::path& path)
     std::ifstream in(path, std::ios::binary);
     return std::string((std::istreambuf_iterator<char>(in)),
                        std::istreambuf_iterator<char>());
+}
+
+void
+write_text(const fs::path& path, const std::string& text)
+{
+    std::ofstream out(path, std::ios::binary);
+    out << text;
 }
 
 dqvn::QslNotice
@@ -129,6 +137,7 @@ class QslRecordStoreSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testCorruptionAndPermissions);
     CPPUNIT_TEST(testSignatureAndAdvisoryMerging);
     CPPUNIT_TEST(testRevisionsAndIndex);
+    CPPUNIT_TEST(testOutOfRangeRevisionsRejected);
     CPPUNIT_TEST(testMonotonicUpdatedAtClock);
     CPPUNIT_TEST_SUITE_END();
 
@@ -144,6 +153,7 @@ public:
     void testCorruptionAndPermissions();
     void testSignatureAndAdvisoryMerging();
     void testRevisionsAndIndex();
+    void testOutOfRangeRevisionsRejected();
     void testMonotonicUpdatedAtClock();
 
 private:
@@ -560,6 +570,48 @@ QslRecordStoreSuite::testRevisionsAndIndex()
     CPPUNIT_ASSERT(!store.exists(id));
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), store.qsl_ids_for_callsign("K1ABC").size());
     CPPUNIT_ASSERT(!store.remove(id));
+}
+
+void
+QslRecordStoreSuite::testOutOfRangeRevisionsRejected()
+{
+    const fs::path root = scratch_dir() / "qsls";
+    dqvn::QslRecordStore store(root.string());
+    dqvn::QslPayload same = fixture_payload();
+    const std::string id = dqvn::qsl_record_id(same.qsl).hex;
+    store.upsert_notice(
+        same, make_notice("M_ok", dqvn_test::qsl_fixture_signer_id1(), 100, 101));
+    const fs::path path = store.path_for(id);
+    const std::string valid = read_text(path);
+
+    // An in-memory record whose call revisions are near INT64_MAX fails
+    // validation instead of being stored or summed.
+    {
+        dqvn::QslRecord record = record_from_payload(same);
+        record.qsl.call1.revision = std::numeric_limits<int64_t>::max() - 1;
+        record.qsl.call2.revision = std::numeric_limits<int64_t>::max() - 1;
+        CPPUNIT_ASSERT_THROW(record.validate(), std::runtime_error);
+        CPPUNIT_ASSERT_THROW(store.create(record), std::runtime_error);
+    }
+
+    // The same out-of-range revisions on disk are rejected by load() and
+    // reported as corrupt by scan(); nothing overflows or loads them.
+    {
+        nlohmann::json malformed = nlohmann::json::parse(valid);
+        const int64_t near_max = std::numeric_limits<int64_t>::max() - 1;
+        malformed["qsl"]["call1"]["revision"] = near_max;
+        malformed["qsl"]["call2"]["revision"] = near_max;
+        write_text(path, malformed.dump());
+        CPPUNIT_ASSERT_THROW(store.load(id), std::runtime_error);
+        const dqvn::QslRecordScanResult scanned = store.scan();
+        CPPUNIT_ASSERT(scanned.records.empty());
+        CPPUNIT_ASSERT_EQUAL(std::size_t(1), scanned.corrupt.size());
+        CPPUNIT_ASSERT_EQUAL(path.string(), scanned.corrupt[0].path);
+        write_text(path, valid);
+    }
+
+    // The valid record remains loadable after restoration.
+    CPPUNIT_ASSERT(store.load(id).has_value());
 }
 
 void

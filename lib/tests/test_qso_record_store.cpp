@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -150,6 +151,7 @@ class QsoRecordStoreSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testCodecRoundTripAndSchema);
     CPPUNIT_TEST(testUnknownAckTokensPreserved);
     CPPUNIT_TEST(testMalformedRecordsRejected);
+    CPPUNIT_TEST(testRevisionBounds);
     CPPUNIT_TEST(testToJsonValidatesInMemoryRecord);
     CPPUNIT_TEST(testDerivedPredicates);
     CPPUNIT_TEST_SUITE_END();
@@ -162,6 +164,7 @@ public:
     void testCodecRoundTripAndSchema();
     void testUnknownAckTokensPreserved();
     void testMalformedRecordsRejected();
+    void testRevisionBounds();
     void testToJsonValidatesInMemoryRecord();
     void testDerivedPredicates();
 };
@@ -630,6 +633,102 @@ QsoRecordStoreSuite::testMalformedRecordsRejected()
         nlohmann::json bad = valid;
         bad["revisionNeeded"] = "1";
         assert_record_rejected(bad, path);
+    }
+}
+
+void
+QsoRecordStoreSuite::testRevisionBounds()
+{
+    const dqvn::QsoRecord record = make_valid_record();
+    const nlohmann::json valid = record.to_json();
+    const std::string path = "/tmp/store/ab/cd/ef/record.json";
+
+    // A revision and a highestRevision at the shared protocol maximum are
+    // accepted and survive the round trip.
+    {
+        nlohmann::json at_max = valid;
+        at_max["revisions"][1]["revision"] =
+            static_cast<int64_t>(dqvn::kMaxRevision);
+        at_max["revisions"][1]["frames"][0]["acks"][1]["highestRevision"] =
+            static_cast<int64_t>(dqvn::kMaxRevision);
+        const dqvn::QsoRecord parsed = dqvn::QsoRecord::from_json(at_max, path);
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::kMaxRevision),
+                             parsed.revisions[1].revision);
+        CPPUNIT_ASSERT(parsed.revisions[1].frames[0].acks[1].highestRevision.has_value());
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::kMaxRevision),
+                             *parsed.revisions[1].frames[0].acks[1].highestRevision);
+        CPPUNIT_ASSERT_NO_THROW(parsed.validate());
+    }
+
+    // One above the maximum, a huge JSON integer, and highestRevision INT_MAX
+    // are rejected by from_json() and validate().
+    {
+        nlohmann::json bad = valid;
+        bad["revisions"][1]["revision"] =
+            static_cast<int64_t>(dqvn::kMaxRevision) + 1;
+        assert_record_rejected(bad, path);
+    }
+    {
+        nlohmann::json bad = valid;
+        bad["revisions"][1]["frames"][0]["acks"][1]["highestRevision"] =
+            std::numeric_limits<int>::max();
+        assert_record_rejected(bad, path);
+    }
+    {
+        nlohmann::json bad = valid;
+        bad["revisions"][1]["frames"][0]["acks"][1]["highestRevision"] =
+            static_cast<int64_t>(dqvn::kMaxRevision) + 1;
+        assert_record_rejected(bad, path);
+    }
+    {
+        nlohmann::json bad = valid;
+        bad["revisionNeeded"] = static_cast<int64_t>(dqvn::kMaxRevision) + 1;
+        assert_record_rejected(bad, path);
+    }
+    {
+        dqvn::QsoRecord bad = make_valid_record();
+        bad.revisions[1].revision = static_cast<int>(dqvn::kMaxRevision) + 1;
+        CPPUNIT_ASSERT_THROW(bad.validate(), std::runtime_error);
+        CPPUNIT_ASSERT_THROW(bad.to_json(), std::runtime_error);
+    }
+    {
+        dqvn::QsoRecord bad = make_valid_record();
+        bad.revisions[1].frames[0].acks[1].highestRevision =
+            std::numeric_limits<int>::max();
+        CPPUNIT_ASSERT_THROW(bad.validate(), std::runtime_error);
+    }
+
+    // next_required_revision does not overflow on out-of-range values and
+    // names no successor when the base is at the protocol maximum.
+    {
+        dqvn::SubmissionRevision rev;
+        rev.revision = 0;
+        dqvn::SubmissionFrame frame;
+        frame.acks.push_back(
+            make_ack("NACK", "Revision_needed", std::numeric_limits<int>::max()));
+        rev.frames.push_back(frame);
+        CPPUNIT_ASSERT(!dqvn::next_required_revision(rev).has_value());
+
+        frame.acks.clear();
+        frame.acks.push_back(
+            make_ack("NACK", "Revision_needed", static_cast<int>(dqvn::kMaxRevision)));
+        rev.frames.assign(1, frame);
+        CPPUNIT_ASSERT(!dqvn::next_required_revision(rev).has_value());
+
+        frame.acks.clear();
+        frame.acks.push_back(make_ack(
+            "NACK", "Revision_needed", static_cast<int>(dqvn::kMaxRevision) - 1));
+        rev.frames.assign(1, frame);
+        CPPUNIT_ASSERT(dqvn::next_required_revision(rev).has_value());
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::kMaxRevision),
+                             *dqvn::next_required_revision(rev));
+
+        dqvn::SubmissionRevision max_rev;
+        max_rev.revision = static_cast<int>(dqvn::kMaxRevision);
+        dqvn::SubmissionFrame no_high;
+        no_high.acks.push_back(make_ack("NACK", "Revision_needed"));
+        max_rev.frames.push_back(no_high);
+        CPPUNIT_ASSERT(!dqvn::next_required_revision(max_rev).has_value());
     }
 }
 

@@ -59,7 +59,8 @@ namespace dqvn
         same_callsign,
         orientation_mismatch,
         date_mismatch,
-        satellite_mismatch
+        satellite_mismatch,
+        invalid_revision
     };
 
     // Stable lowercase token for a pair validation reason, for logs and tests.

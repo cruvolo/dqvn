@@ -358,17 +358,28 @@ parse_plaintext(const std::vector<uint8_t>& bytes,
 }
 
 // Build one call object from a validated payload and its selected entry's
-// revision.
-QslCall
-make_call(const ParsedPlaintext& payload, const Entry& entry)
+// revision.  The stored entry revision is uint64_t; range-check it against the
+// shared protocol maximum before narrowing to int64_t so an out-of-range value
+// is a validation failure rather than an implementation-defined negative.
+bool
+make_call(const ParsedPlaintext& payload,
+          const Entry& entry,
+          const std::string& side,
+          QslCall& call,
+          QslPairValidationResult& result)
 {
-    QslCall call;
+    if (entry.revision > static_cast<uint64_t>(kMaxRevision)) {
+        return fail(result, QslPairValidationReason::invalid_revision,
+                    side + ".revision",
+                    "entry revision " + std::to_string(entry.revision)
+                        + " exceeds the maximum " + std::to_string(kMaxRevision));
+    }
     call.callsign = payload.my_call;
     call.band = payload.band;
     call.mode = payload.mode;
     call.revision = static_cast<int64_t>(entry.revision);
     call.awards = payload.awards;
-    return call;
+    return true;
 }
 
 } // namespace
@@ -406,6 +417,7 @@ qsl_pair_validation_reason_name(QslPairValidationReason reason)
         case QslPairValidationReason::orientation_mismatch: return "orientation_mismatch";
         case QslPairValidationReason::date_mismatch: return "date_mismatch";
         case QslPairValidationReason::satellite_mismatch: return "satellite_mismatch";
+        case QslPairValidationReason::invalid_revision: return "invalid_revision";
     }
     return "unknown";
 }
@@ -524,8 +536,12 @@ validate_qsl_pair_impl(const Entry& first,
         return result;
     }
 
-    const QslCall first_call = make_call(first_payload, first);
-    const QslCall second_call = make_call(second_payload, second);
+    QslCall first_call;
+    if (!make_call(first_payload, first, "first", first_call, result))
+        return result;
+    QslCall second_call;
+    if (!make_call(second_payload, second, "second", second_call, result))
+        return result;
     QslBody qsl;
     qsl.qsoDateUtc = first_payload.utc_date;
     if (!first_payload.sat.empty())

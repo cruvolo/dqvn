@@ -1563,6 +1563,10 @@ QsoSubmissionPayload::validate() const
         return "qsoSubmission_v1: signature is empty";
     if (publicKeyFingerprint.empty())
         return "qsoSubmission_v1: publicKeyFingerprint is empty";
+    if (revision < 0 || revision > kMaxRevision) {
+        return "qsoSubmission_v1: revision " + std::to_string(revision)
+            + " is not a valid submission revision";
+    }
     // This is only the field-presence and fingerprint-shape check the Message
     // layer applies to every frame.  The full DQ8 structural validation (hash,
     // keypart, ciphertext, signature and revision, plus the key lookup) is
@@ -1672,9 +1676,10 @@ validate_qso_submission_payload(const QsoSubmissionPayload& payload,
         return prefix + "signature must decode to 64 bytes, got " + std::to_string(bytes.size());
 
     // revision: the QSO submission's version number.  It starts at 0 and is
-    // incremented for a resubmission with different award data, so every
-    // non-negative value is valid here; only a negative one is not a version.
-    if (payload.revision < 0) {
+    // incremented for a resubmission with different award data; it must stay
+    // within [0, kMaxRevision] so the next revision (revision + 1, or a NACK's
+    // highestRevision + 1) cannot overflow a signed int.
+    if (payload.revision < 0 || payload.revision > kMaxRevision) {
         return prefix + "revision " + std::to_string(payload.revision)
             + " is not a valid submission revision";
     }
@@ -1773,6 +1778,10 @@ QsoSubmissionAckPayload::validate() const
     if (highestRevision && *highestRevision < 0) {
         return std::string(type) + ": highestRevision " + std::to_string(*highestRevision)
                + " is negative";
+    }
+    if (highestRevision && *highestRevision > kMaxRevision) {
+        return std::string(type) + ": highestRevision " + std::to_string(*highestRevision)
+               + " exceeds the maximum revision " + std::to_string(kMaxRevision);
     }
     if (storedAt <= 0)
         return std::string(type) + ": storedAt must be a positive unix time";
@@ -2463,9 +2472,24 @@ namespace
 int64_t
 qsl_json_revision(const nlohmann::json& j)
 {
-    if (j.is_number_unsigned())
-        return static_cast<int64_t>(j.get<uint64_t>());
-    return j.get<int64_t>();
+    if (j.is_number_unsigned()) {
+        const uint64_t v = j.get<uint64_t>();
+        if (v > static_cast<uint64_t>(kMaxRevision)) {
+            throw ProtocolException(
+                ERR_BAD_PAYLOAD_JSON,
+                "qsl_v1 payload: revision " + std::to_string(v)
+                    + " exceeds the maximum revision " + std::to_string(kMaxRevision));
+        }
+        return static_cast<int64_t>(v);
+    }
+    const int64_t v = j.get<int64_t>();
+    if (v < 0 || v > kMaxRevision) {
+        throw ProtocolException(
+            ERR_BAD_PAYLOAD_JSON,
+            "qsl_v1 payload: revision " + std::to_string(v)
+                + " is outside the valid revision range");
+    }
+    return v;
 }
 
 QslCall

@@ -12,6 +12,7 @@
 #include "Message.h"
 #include "Platform.h"
 #include "ProtocolErrors.h"
+#include "Revision.h"
 #include "Util.h"
 
 #include <crypto/Sha256.h>
@@ -253,10 +254,29 @@ namespace
             throw std::invalid_argument(std::string(where) +
                                         ": field \"revision\" is missing or not an integer");
         }
-        const int64_t value = revision->get<int64_t>();
-        if (value < 0) {
-            throw std::invalid_argument(std::string(where) + ": field \"revision\" is " +
-                                        std::to_string(value) + ", which is not a version");
+        int64_t value = 0;
+        if (revision->is_number_unsigned()) {
+            const uint64_t unsigned_value = revision->get<uint64_t>();
+            if (unsigned_value > static_cast<uint64_t>(dqvn::kMaxRevision)) {
+                throw std::invalid_argument(
+                    std::string(where) + ": field \"revision\" is "
+                    + std::to_string(unsigned_value) + ", which exceeds the maximum "
+                    + std::to_string(dqvn::kMaxRevision));
+            }
+            value = static_cast<int64_t>(unsigned_value);
+        } else {
+            value = revision->get<int64_t>();
+            if (value < 0) {
+                throw std::invalid_argument(std::string(where) + ": field \"revision\" is " +
+                                            std::to_string(value)
+                                            + ", which is not a version");
+            }
+            if (value > dqvn::kMaxRevision) {
+                throw std::invalid_argument(
+                    std::string(where) + ": field \"revision\" is "
+                    + std::to_string(value) + ", which exceeds the maximum "
+                    + std::to_string(dqvn::kMaxRevision));
+            }
         }
         entry.revision = static_cast<uint64_t>(value);
     }

@@ -815,6 +815,9 @@ The `payload` holds the encrypted QSO detail, which can only be decrypted once
 both sides of a match are known.  Its plaintext is a JSON object signed with
 the callsign signing key named by `publicKeyFingerprint`.
 
+`revision` is a non-negative integer no greater than 2^31 - 2, the
+shared protocol maximum.  A value above the maximum is invalid.
+
 A submission is stored by the nodes serving its shard, and each of them
 acknowledges it with `qsoSubmissionAck_v1` (below).  A node whose shard does not
 hold the `matchHash` relays the frame like any other broadcast and neither stores
@@ -874,7 +877,10 @@ first successful ack confirms the submission.
   does not know must not be read as acceptance.
 * Every NACK must carry `highestRevision`.  `Revision_needed` requires a
   resubmission with a revision greater than it; `Refreshed` and `Duplicate`
-  mean the record is already held and need no resubmission.
+  mean the record is already held and need no resubmission.  `highestRevision`
+  is a non-negative integer no greater than 2^31 - 2, the shared protocol
+  maximum; so `highestRevision + 1` cannot overflow a signed 32-bit integer.  A
+  value outside that range is invalid.
 
 ## Submissions sync request `submissionsSyncReq_v1` payload
 
@@ -1056,15 +1062,16 @@ of the signature).
 | `call1`, `call2` | yes | The two stations, ordered by lexicographically sorted normalized callsigns (`call1.callsign < call2.callsign`). |
 
 Each call object requires `callsign` (normalized valid callsign), `band` and
-`mode` (canonical ADIF values this station transmitted), `revision`
-(non-negative integer that led to this match), and `awards` (JSON object).
+`mode` (canonical ADIF values this station transmitted), `revision` (the
+non-negative integer that led to this match, no greater than
+2^31 - 2, and `awards` (JSON object).
 
 Each advisory entry has `advisory` and a non-empty `signedBy` array.  The
 `advisory` object requires `reason` (non-empty stable token), `resubmit`
 (non-empty array of valid normalized callsigns, each equal to `call1.callsign`
 or `call2.callsign` with no repeats), and `revision` (array parallel to
-`resubmit` whose entries are non-negative integers equal to the matching call's
-`revision` in `qsl`).
+`resubmit` whose entries are non-negative integers, equal to the matching
+call's `revision` in `qsl`).
 
 The advisory canonical bytes are the compact alphabetical UTF-8 JSON of the
 `advisory` object alone (`reason`, `resubmit`, `revision`), with no whitespace

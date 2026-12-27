@@ -72,6 +72,16 @@ namespace dqvn
             return static_cast<int>(value);
         }
 
+        int
+        checked_revision(int64_t value, const std::string& ctx, const std::string& field)
+        {
+            if (value < 0 || value > kMaxRevision) {
+                fail(ctx, field,
+                     "must be between 0 and " + std::to_string(kMaxRevision));
+            }
+            return static_cast<int>(value);
+        }
+
         bool
         is_utc_date(const std::string& date)
         {
@@ -158,8 +168,10 @@ namespace dqvn
             for (std::size_t i = 0; i < record.revisions.size(); ++i) {
                 const SubmissionRevision& rev = record.revisions[i];
                 const std::string rfield = indexed_field("revisions", i);
-                if (rev.revision < 0)
-                    fail(ctx, rfield + ".revision", "must not be negative");
+                if (rev.revision < 0 || rev.revision > kMaxRevision) {
+                    fail(ctx, rfield + ".revision",
+                         "must be between 0 and " + std::to_string(kMaxRevision));
+                }
                 if (i > 0 && rev.revision <= record.revisions[i - 1].revision) {
                     fail(ctx, rfield + ".revision",
                          "must be in strictly ascending revision order");
@@ -184,10 +196,12 @@ namespace dqvn
                         fail(ctx, ffield + ".attempts", "must not be negative");
                     for (std::size_t k = 0; k < frame.acks.size(); ++k) {
                         const SubmissionAck& ack = frame.acks[k];
-                        if (ack.highestRevision && *ack.highestRevision < 0) {
+                        if (ack.highestRevision
+                            && (*ack.highestRevision < 0
+                                || *ack.highestRevision > kMaxRevision)) {
                             fail(ctx,
                                  ffield + ".acks[" + std::to_string(k) + "].highestRevision",
-                                 "must not be negative");
+                                 "must be between 0 and " + std::to_string(kMaxRevision));
                         }
                     }
                 }
@@ -207,9 +221,11 @@ namespace dqvn
                 }
             }
 
-            if (record.revisionNeeded && *record.revisionNeeded < 1) {
+            if (record.revisionNeeded
+                && (*record.revisionNeeded < 1 || *record.revisionNeeded > kMaxRevision)) {
                 fail(ctx, "revisionNeeded",
-                     "must be at least 1 when present");
+                     "must be between 1 and " + std::to_string(kMaxRevision)
+                     + " when present");
             }
         }
 
@@ -371,9 +387,7 @@ namespace dqvn
         const std::optional<int64_t> highest =
             client_record::optional_integer_field(j, "highestRevision", ctx);
         if (highest) {
-            if (*highest < 0)
-                fail(ctx, "highestRevision", "must not be negative");
-            ack.highestRevision = checked_int(*highest, ctx, "highestRevision");
+            ack.highestRevision = checked_revision(*highest, ctx, "highestRevision");
         }
         ack.storedAt = client_record::require_integer_field(j, "storedAt", ctx);
         ack.receivedAt = client_record::require_integer_field(j, "receivedAt", ctx);
@@ -520,9 +534,7 @@ namespace dqvn
 
         SubmissionRevision rev;
         const int64_t revision = client_record::require_integer_field(j, "revision", ctx);
-        if (revision < 0)
-            fail(ctx, "revision", "must not be negative");
-        rev.revision = checked_int(revision, ctx, "revision");
+        rev.revision = checked_revision(revision, ctx, "revision");
         rev.awards = client_record::require_object_field(j, "awards", ctx);
         rev.callsignSigningKeyFingerprint =
             client_record::require_string_field(j, "callsignSigningKeyFingerprint", ctx);
@@ -658,8 +670,11 @@ namespace dqvn
         const std::optional<int64_t> revision_needed =
             client_record::optional_integer_field(j, "revisionNeeded", ctx);
         if (revision_needed) {
-            if (*revision_needed < 1)
-                fail(ctx, "revisionNeeded", "must be at least 1 when present");
+            if (*revision_needed < 1 || *revision_needed > kMaxRevision) {
+                fail(ctx, "revisionNeeded",
+                     "must be between 1 and " + std::to_string(kMaxRevision)
+                     + " when present");
+            }
             record.revisionNeeded = *revision_needed;
         }
 
@@ -764,8 +779,15 @@ namespace dqvn
             for (const SubmissionAck& ack : frame.acks) {
                 if (!is_revision_needed_ack(ack))
                     continue;
-                const int candidate =
-                    ack.highestRevision ? *ack.highestRevision + 1 : revision.revision + 1;
+                // Compute in a wider type so even a malformed in-memory value
+                // (highestRevision == INT_MAX) cannot overflow; a base at or
+                // above the protocol maximum has no valid successor.
+                const int64_t base = ack.highestRevision
+                    ? static_cast<int64_t>(*ack.highestRevision)
+                    : static_cast<int64_t>(revision.revision);
+                if (base < 0 || base >= kMaxRevision)
+                    continue;
+                const int candidate = static_cast<int>(base + 1);
                 if (!next || candidate < *next)
                     next = candidate;
             }
@@ -979,6 +1001,7 @@ namespace dqvn
 
         struct AutoAddRevisionMutation
         {
+            std::string path;
             nlohmann::json awards;
             std::string callsignSigningKeyFingerprint;
             std::vector<SubmissionFrame> frames;
@@ -987,8 +1010,18 @@ namespace dqvn
             void operator()(QsoRecord& record) const
             {
                 SubmissionRevision rev;
-                rev.revision =
-                    record.revisions.empty() ? 0 : record.revisions.back().revision + 1;
+                if (record.revisions.empty()) {
+                    rev.revision = 0;
+                } else {
+                    const int64_t base = record.revisions.back().revision;
+                    if (base < 0 || base >= kMaxRevision) {
+                        throw std::runtime_error(
+                            path + ": cannot add a revision after revision "
+                            + std::to_string(base) + " (maximum "
+                            + std::to_string(kMaxRevision) + ")");
+                    }
+                    rev.revision = static_cast<int>(base + 1);
+                }
                 rev.awards = awards;
                 rev.callsignSigningKeyFingerprint = callsignSigningKeyFingerprint;
                 rev.submittedAt = submittedAt;
@@ -1302,10 +1335,25 @@ namespace dqvn
                 + std::to_string(*required) + " is required";
             return decision;
         }
+        if (std::any_of(latest.frames.begin(), latest.frames.end(),
+                        bucket_revision_needed)) {
+            decision.kind = SubmissionDecisionKind::revision_needed;
+            decision.detail =
+                "revision " + std::to_string(latest.revision)
+                + " was refused with Revision_needed; no higher revision is permitted";
+            return decision;
+        }
 
         if (client_record::compact_json(awards)
             != client_record::compact_json(latest.awards)) {
             decision.kind = SubmissionDecisionKind::revision_needed;
+            if (latest.revision >= kMaxRevision) {
+                decision.detail =
+                    "awards differ from submitted revision "
+                    + std::to_string(latest.revision)
+                    + "; no higher revision is permitted";
+                return decision;
+            }
             decision.nextRevision = latest.revision + 1;
             decision.detail =
                 "awards differ from submitted revision "
@@ -1473,6 +1521,7 @@ namespace dqvn
                                  int64_t submittedAt)
     {
         AutoAddRevisionMutation mutation;
+        mutation.path = path_for(qsoRecordId);
         mutation.awards = awards;
         mutation.callsignSigningKeyFingerprint = callsignSigningKeyFingerprint;
         mutation.frames = frames;

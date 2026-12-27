@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -409,6 +410,7 @@ class ClientPersistenceSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testRefreshedAndRevisionNeededRecorded);
     CPPUNIT_TEST(testDifferentNetworkKeepsSeparateRecord);
     CPPUNIT_TEST(testQsoCreatedLinksExistingQsl);
+    CPPUNIT_TEST(testOutOfRangeRevisionRejected);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -425,6 +427,7 @@ public:
     void testRefreshedAndRevisionNeededRecorded();
     void testDifferentNetworkKeepsSeparateRecord();
     void testQsoCreatedLinksExistingQsl();
+    void testOutOfRangeRevisionRejected();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ClientPersistenceSuite);
@@ -1269,4 +1272,93 @@ ClientPersistenceSuite::testQsoCreatedLinksExistingQsl()
     CPPUNIT_ASSERT_EQUAL(qsl_before, read_text(qsl_path));
     CPPUNIT_ASSERT(qsl_before.find("qsoRecordId") == std::string::npos);
     CPPUNIT_ASSERT(qsl_before.find("qslRefs") == std::string::npos);
+}
+
+void
+ClientPersistenceSuite::testOutOfRangeRevisionRejected()
+{
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const std::string id = expected_record_id();
+    const std::string node_id = "N_fakenode";
+    const dqvn::crypto::Ed25519KeyPair node_key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+
+    // A normal run creates a held local record.
+    {
+        dqvn_test::TcpListener listener(AF_INET);
+        RunFrames run;
+        std::thread server(serve_run, std::ref(listener), std::cref(node_id),
+                           listener.port(), std::cref(node_key), std::ref(run),
+                           FakePlan());
+        seed_loopback_peer(home.path(), listener.port());
+        const CommandResult r = run_client_in_config_home(
+            home.path(), submission_args(cfg.path()));
+        server.join();
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+    }
+
+    dqvn::QsoRecordStore store(default_store_root(home.path()).string());
+    const fs::path record_path = store.path_for(id);
+    const std::optional<dqvn::QsoRecord> loaded = store.load(id);
+    CPPUNIT_ASSERT(loaded.has_value());
+    const dqvn::QsoRecord& record = *loaded;
+    const int64_t bucket = record.buckets[0].bucketTimestamp;
+    const std::string before = read_text(record_path);
+
+    // An ack carrying highestRevision INT_MAX is refused by record_ack() and
+    // leaves the record untouched; should_skip() still decides cleanly.
+    dqvn::SubmissionAck bad;
+    bad.msgId = "M_bad";
+    bad.nodeId = node_id;
+    bad.state = "NACK";
+    bad.status = "Revision_needed";
+    bad.highestRevision = std::numeric_limits<int>::max();
+    bad.storedAt = 200;
+    bad.receivedAt = 200;
+    CPPUNIT_ASSERT_THROW(store.record_ack(id, 0, bucket, bad), std::runtime_error);
+    CPPUNIT_ASSERT_EQUAL(before, read_text(record_path));
+
+    const dqvn::SubmissionDecision unchanged = store.should_skip(
+        cli_qso(), "test", record.revisions[0].awards,
+        record.revisions[0].callsignSigningKeyFingerprint);
+    CPPUNIT_ASSERT(unchanged.kind == dqvn::SubmissionDecisionKind::skip);
+
+    // highestRevision INT_MAX - 1 (the shared protocol maximum) is accepted;
+    // the resulting decision requests a higher revision but names none.
+    bad.msgId = "M_max";
+    bad.highestRevision = std::numeric_limits<int>::max() - 1;
+    const dqvn::QsoRecord updated = store.record_ack(id, 0, bucket, bad);
+    CPPUNIT_ASSERT_EQUAL(
+        std::numeric_limits<int>::max() - 1,
+        *updated.revisions[0].frames[0].acks.back().highestRevision);
+    const dqvn::SubmissionDecision at_max = store.should_skip(
+        cli_qso(), "test", record.revisions[0].awards,
+        record.revisions[0].callsignSigningKeyFingerprint);
+    CPPUNIT_ASSERT(at_max.kind == dqvn::SubmissionDecisionKind::revision_needed);
+    CPPUNIT_ASSERT(!at_max.nextRevision.has_value());
+
+    // A malformed locally loaded record carrying highestRevision INT_MAX is
+    // reported before dialing, rather than overflowing later.
+    nlohmann::json malformed = nlohmann::json::parse(before);
+    malformed["revisions"][0]["frames"][0]["acks"].push_back(
+        {{"msgId", "M_bad"},
+         {"nodeId", node_id},
+         {"state", "NACK"},
+         {"status", "Revision_needed"},
+         {"highestRevision", std::numeric_limits<int>::max()},
+         {"storedAt", 200},
+         {"receivedAt", 200}});
+    write_text(record_path, malformed.dump());
+
+    dqvn_test::TcpListener quiet(AF_INET);
+    seed_loopback_peer(home.path(), quiet.port());
+    const CommandResult r = run_client_in_config_home(
+        home.path(), submission_args(cfg.path()));
+    CPPUNIT_ASSERT(r.exit_code != 0);
+    const std::string output = r.out + r.err;
+    CPPUNIT_ASSERT_MESSAGE("out-of-range revision missing from error: " + output,
+                           contains(output, "highestRevision"));
+    CPPUNIT_ASSERT_MESSAGE("out-of-range revision dialed a node",
+                           !quiet.accept_one(50));
 }

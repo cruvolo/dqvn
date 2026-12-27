@@ -24,6 +24,7 @@
 // acking a client) belongs to the node and client tests.
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -534,6 +535,19 @@ MessageAckSyncSuite::testAckValidation()
         CPPUNIT_ASSERT(p.validate().find("negative") != std::string::npos);
     }
 
+    // highestRevision is bounded to the shared protocol maximum (INT_MAX - 1)
+    // so that highestRevision + 1 cannot overflow; INT_MAX is rejected.
+    {
+        QsoSubmissionAckPayload p = ack_duplicate();
+        p.highestRevision = std::numeric_limits<int>::max() - 1;
+        CPPUNIT_ASSERT_MESSAGE(p.validate(), p.validate().empty());
+        p.highestRevision = std::numeric_limits<int>::max();
+        const std::string reason = p.validate();
+        CPPUNIT_ASSERT_MESSAGE("INT_MAX highestRevision was accepted",
+                               reason.find("highestRevision") != std::string::npos);
+        CPPUNIT_ASSERT(reason.find("maximum") != std::string::npos);
+    }
+
     // storedAt is the node's commit time: required and positive.
     {
         QsoSubmissionAckPayload p = ack_success();
@@ -638,6 +652,25 @@ MessageAckSyncSuite::testAckWire()
         } catch (const ProtocolException& e) {
             CPPUNIT_ASSERT_EQUAL(ERR_PAYLOAD_INVALID, e.error());
             CPPUNIT_ASSERT_EQUAL(108, e.error_num());
+        }
+
+        // highestRevision above the protocol maximum is the same payload error.
+        const std::string overlong_revision =
+            R"({"inResponseTo":")" + submission_msg_id()
+            + R"(","matchHash":")" + match_hash()
+            + R"(","state":"NACK","status":"Duplicate","highestRevision":)"
+            + std::to_string(std::numeric_limits<int>::max())
+            + R"(,"storedAt":1765000000})";
+        const Message over_parsed = Message::deserialize(
+            make_signed_frame(state, "ack-overlong-revision", "qsoSubmissionAck_v1",
+                              overlong_revision, client_id()));
+        try {
+            over_parsed.validate_without_signature(client_id(), 3600);
+            CPPUNIT_FAIL("an ack with highestRevision INT_MAX was accepted");
+        } catch (const ProtocolException& e) {
+            CPPUNIT_ASSERT_EQUAL(ERR_PAYLOAD_INVALID, e.error());
+            CPPUNIT_ASSERT(std::string(e.what()).find("highestRevision")
+                           != std::string::npos);
         }
     }
 }
