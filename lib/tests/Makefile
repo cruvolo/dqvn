@@ -49,6 +49,7 @@ dqvn-lib-test$E_CXXFILES = \
 	test_connection_manager_connect.cpp \
 	test_connection_manager_discovery.cpp \
 	test_connection_manager_handshake.cpp \
+	test_connection_manager_hello_text.cpp \
 	test_connection_manager_selection.cpp \
 	test_connection_manager_session.cpp \
 	test_connection_manager_validation.cpp \

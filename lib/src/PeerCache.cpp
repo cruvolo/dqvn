@@ -863,10 +863,11 @@ void
 PeerCache::set_peer_comment(const std::string& network, const Peer& peer,
                             const std::string& comment)
 {
+    const std::string safe = sanitize_log_text(comment, dqvn::kMaxPeerTextLength);
     if (const PeerInfo* info = cached_peer_info(network, peer);
-        info != nullptr && info->comment == comment)
+        info != nullptr && info->comment == safe)
         return;
-    peer_info_ref(network, peer).comment = comment;
+    peer_info_ref(network, peer).comment = safe;
     request_save();
 }
 
@@ -874,10 +875,11 @@ void
 PeerCache::set_peer_userAgent(const std::string& network, const Peer& peer,
                               const std::string& userAgent)
 {
+    const std::string safe = sanitize_log_text(userAgent, dqvn::kMaxPeerTextLength);
     if (const PeerInfo* info = cached_peer_info(network, peer);
-        info != nullptr && info->userAgent == userAgent)
+        info != nullptr && info->userAgent == safe)
         return;
-    peer_info_ref(network, peer).userAgent = userAgent;
+    peer_info_ref(network, peer).userAgent = safe;
     request_save();
 }
 
@@ -936,8 +938,8 @@ PeerCache::add_identity(const std::string& network, const std::string& id,
     }
     result.first->second.id = id;
     result.first->second.pubkey = pubkey;
-    result.first->second.userAgent = userAgent;
-    result.first->second.comment = comment;
+    result.first->second.userAgent = sanitize_log_text(userAgent, dqvn::kMaxPeerTextLength);
+    result.first->second.comment = sanitize_log_text(comment, dqvn::kMaxPeerTextLength);
     KeyCache::instance().add_if_valid(id, pubkey);
     request_save();
     if (!pubkey.empty())
@@ -1123,9 +1125,10 @@ PeerCache::set_identity_userAgent(const std::string& network,
     PeerInfo* info = identity_info_ref(network, id);
     if (info == nullptr)
         return;
-    if (info->userAgent == userAgent)
+    const std::string safe = sanitize_log_text(userAgent, dqvn::kMaxPeerTextLength);
+    if (info->userAgent == safe)
         return;   // unchanged: no write
-    info->userAgent = userAgent;
+    info->userAgent = safe;
     request_save();
 }
 
@@ -1139,9 +1142,10 @@ PeerCache::set_identity_comment(const std::string& network,
     PeerInfo* info = identity_info_ref(network, id);
     if (info == nullptr)
         return;
-    if (info->comment == comment)
+    const std::string safe = sanitize_log_text(comment, dqvn::kMaxPeerTextLength);
+    if (info->comment == safe)
         return;   // unchanged: no write
-    info->comment = comment;
+    info->comment = safe;
     request_save();
 }
 

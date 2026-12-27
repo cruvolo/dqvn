@@ -84,6 +84,10 @@ namespace dqvn
     std::string sanitize_log_text(const std::string& text,
                                   std::size_t max_length = 0,
                                   bool keep_line_breaks = false);
+
+    // Maximum length kept for a peer-supplied descriptive string (a hello's or
+    // discovery entry's userAgent or comment) after sanitize_log_text().
+    constexpr std::size_t kMaxPeerTextLength = 256;
 }
 
 #endif

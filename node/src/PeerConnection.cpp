@@ -827,6 +827,14 @@ PeerConnection::handle_frame(const std::string& line)
                 dqvn::KeyCache::instance().put(remote_id_, remote_pubkey_pem_,
                                                hello_key);
 
+                // The descriptive fields are peer-supplied and untrusted, so
+                // sanitize them once before they are logged, cached, or
+                // recorded in the connection's peer info.
+                const std::string user_agent = sanitize_log_text(
+                    hello.userAgent, dqvn::kMaxPeerTextLength);
+                const std::string comment = sanitize_log_text(
+                    hello.comment, dqvn::kMaxPeerTextLength);
+
                 // TOFU: pin the id, key, and descriptive fields on first
                 // contact.  The id-only form is used because the peer's
                 // address:port is not known here -- an inbound peer may be
@@ -842,16 +850,16 @@ PeerConnection::handle_frame(const std::string& line)
                     peer_cache_.add_identity(network,
                                              remote_id_,
                                              remote_pubkey_pem_,
-                                             hello.userAgent,
-                                             hello.comment);
+                                             user_agent,
+                                             comment);
                     Log::info() << "connection " << origin_
                                 << ": first contact for node " << remote_id_
                                 << ", trusting pubkey";
                 } else {
                     if (cached->pubkey.empty())
                         peer_cache_.set_identity_pubkey(network, remote_id_, remote_pubkey_pem_);
-                    peer_cache_.set_identity_userAgent(network, remote_id_, hello.userAgent);
-                    peer_cache_.set_identity_comment(network, remote_id_, hello.comment);
+                    peer_cache_.set_identity_userAgent(network, remote_id_, user_agent);
+                    peer_cache_.set_identity_comment(network, remote_id_, comment);
                 }
 
                 // Capture the shard the peer advertises so the node's sync
@@ -864,7 +872,7 @@ PeerConnection::handle_frame(const std::string& line)
                 // resolution acts on.
                 peer_shard_bitmask_ = hello.shardBitmask;
                 peer_shard_value_ = hello.shardValue;
-                record_peer_identity(ConnectionType::node, hello.userAgent, hello.comment);
+                record_peer_identity(ConnectionType::node, user_agent, comment);
             } else {
                 // Same capacity gate for clients: a node that is full of
                 // clients still accepts node connections, and vice versa.
@@ -986,6 +994,19 @@ PeerConnection::handle_frame(const std::string& line)
                 dqvn::KeyCache::instance().put(remote_id_, remote_pubkey_pem_,
                                                hello_key);
 
+                // The descriptive fields are supplied by the client and are
+                // untrusted: sanitize them once before logging or recording
+                // them in the connection's peer info.
+                const std::string user_agent = sanitize_log_text(
+                    hello.userAgent, dqvn::kMaxPeerTextLength);
+                const std::string comment = sanitize_log_text(
+                    hello.comment, dqvn::kMaxPeerTextLength);
+
+                // Log the client's self-description from the validated hello.
+                Log::info() << "connection " << origin_ << ": clientHello_v1 from "
+                            << remote_id_ << " (userAgent=\"" << user_agent
+                            << "\", comment=\"" << comment << "\")";
+
                 // Only a validated hello is recorded, pinned, and given
                 // runtime state: an unauthenticated peer must never reach
                 // record_peer_identity(), and the client cache must not gain an
@@ -993,7 +1014,7 @@ PeerConnection::handle_frame(const std::string& line)
                 // not serve a shard.
                 peer_shard_bitmask_ = 0;
                 peer_shard_value_ = 0;
-                record_peer_identity(ConnectionType::client, hello.userAgent, hello.comment);
+                record_peer_identity(ConnectionType::client, user_agent, comment);
 
                 // Create runtime state for this client immediately so it
                 // exists before any subscribeReq can arrive.  Keyed by this

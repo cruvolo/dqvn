@@ -2028,10 +2028,15 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
         node_hello ? node_hello->id : client_hello->id;
     const std::string& pubkey_pem =
         node_hello ? node_hello->publicKey : client_hello->publicKey;
-    const std::string& remote_comment =
-        node_hello ? node_hello->comment : client_hello->comment;
-    const std::string& remote_userAgent =
-        node_hello ? node_hello->userAgent : client_hello->userAgent;
+    // The descriptive fields come from the peer and are untrusted: sanitize
+    // them once so every later log, cache write, or comparison uses the same
+    // printable, bounded form.
+    const std::string remote_comment = sanitize_log_text(
+        node_hello ? node_hello->comment : client_hello->comment,
+        kMaxPeerTextLength);
+    const std::string remote_userAgent = sanitize_log_text(
+        node_hello ? node_hello->userAgent : client_hello->userAgent,
+        kMaxPeerTextLength);
 
     // Set remote_id_ early so it's available for send_error_v1() if a
     // ProtocolException is thrown later in this function (e.g. on pubkey
@@ -2085,8 +2090,6 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
             "dialed peer answered with clientHello_v1 (id \"" + remote_id
             + "\"); this manager dials nodes");
     }
-
-    Log::debug() << "outbound connection manager: hello from " << remote_id;
 
     // The peer's public key must be present: every hello is signed, and the
     // signature is what proves the peer holds the key it presents.
@@ -2308,6 +2311,10 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
     // the shared cache for reuse.  Filing it earlier would let a hello that is
     // refused later poison the originator-key lookup for the id it claimed.
     KeyCache::instance().put(remote_id, pubkey_pem, remote_key_);
+
+    Log::info() << "outbound connection manager: hello from " << remote_id
+                << " (userAgent=\"" << remote_userAgent
+                << "\", comment=\"" << remote_comment << "\")";
 
     return remote_id;
 }

@@ -58,6 +58,32 @@ namespace
         return std::nullopt;
     }
 
+    // Build a valid, signed clientHello_v1 carrying explicit userAgent and
+    // comment text, with no trailing newline (send_line() adds it).
+    std::string
+    make_client_hello_with_text(
+        const std::string& client_id,
+        const std::shared_ptr<::dqvn::crypto::Ed25519KeyPair>& kp,
+        const std::string& user_agent,
+        const std::string& comment)
+    {
+        ::dqvn::ComponentState state(client_id);
+        state.set_keypair(kp);
+
+        auto ch = std::make_unique<::dqvn::ClientHelloPayload>();
+        ch->id = client_id;
+        ch->userAgent = user_agent;
+        ch->comment = comment;
+        ch->publicKey = kp->public_key_pem();
+        ch->publicKeyFingerprint = kp->fingerprint_wire();
+
+        ::dqvn::Message msg(std::move(ch), state);
+        std::string frame = msg.serialize();
+        if (!frame.empty() && frame.back() == '\n')
+            frame.pop_back();
+        return frame;
+    }
+
     // Write a client-cache file holding one entry for `id` with `pubkey`.  An
     // empty `pubkey` writes a null one: the state an unvalidated hello left
     // behind in a cache written by an earlier release.  The node loads this
@@ -99,6 +125,7 @@ class ClientCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNodeConnectionSubscribeReqRefused);
     CPPUNIT_TEST(testClientConnectionSyncRequestRefused);
     CPPUNIT_TEST(testClientHelloCannotClaimANodeId);
+    CPPUNIT_TEST(testClientHelloTextLoggedSanitized);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -627,6 +654,52 @@ public:
         CPPUNIT_ASSERT_MESSAGE(
             "the node id must not be in the client cache: " + cache,
             cache.find("\"" + claimed_id + "\"") == std::string::npos);
+    }
+
+    // The node logs the client's userAgent and comment from an accepted
+    // clientHello_v1.  Both fields come from the peer and are untrusted, so
+    // CR/LF, control bytes and ESC sequences are replaced before they reach
+    // the log.
+    void testClientHelloTextLoggedSanitized()
+    {
+        TempConfigHome home;
+        NodeProcess proc = spawn_test_node(home);
+
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+        CPPUNIT_ASSERT(contains(client.recv_line(), "nodeHello_v1"));
+
+        const auto kp = std::make_shared<::dqvn::crypto::Ed25519KeyPair>(
+            ::dqvn::crypto::Ed25519KeyPair::generate());
+        const std::string raw_user_agent =
+            std::string("client/1\r\nforged\x1b[31m");
+        const std::string raw_comment =
+            std::string("client comment\r\nforged\x1b[0m");
+        client.send_line(make_client_hello_with_text(
+            kTestClientId, kp, raw_user_agent, raw_comment));
+
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            std::string("hello_wait -> established (clientHello_v1, id=")
+                + kTestClientId + ")",
+            3000));
+
+        const std::string expected =
+            std::string("clientHello_v1 from ") + kTestClientId
+            + " (userAgent=\"client/1??forged?[31m\", "
+              "comment=\"client comment??forged?[0m\")";
+        CPPUNIT_ASSERT_MESSAGE(
+            "the node did not log the client hello text sanitized: "
+                + proc.err(),
+            proc.wait_for_output(expected, 2000));
+        CPPUNIT_ASSERT_MESSAGE(
+            "raw ESC reached the node log: " + proc.err(),
+            !contains(proc.err(), "\x1b"));
+        CPPUNIT_ASSERT_MESSAGE(
+            "raw CR reached the node log: " + proc.err(),
+            !contains(proc.err(), "\r"));
+
+        client.close();
+        proc.stop(2000);
     }
 };
 

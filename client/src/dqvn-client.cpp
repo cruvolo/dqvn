@@ -1156,6 +1156,9 @@ build_client_state(dqvn::ComponentState& state,
         std::_Exit(EXIT_FAILURE);
     });
     state.set_network(network.name);
+    // The configured comment, with %%CALLSIGN%% expanded, is carried in
+    // clientHello_v1 just as the node's comment is carried in nodeHello_v1.
+    state.set_comment(cfg.client_comment());
     // Remember recently accepted message ids and nonces so a duplicate or
     // replay from the node is refused.  In memory only; 0 disables a field.
     state.set_message_history_limits(cfg.client_num_message_ids_tracked(),

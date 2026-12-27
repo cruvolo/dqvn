@@ -333,13 +333,17 @@ namespace dqvn_client_test
     // network: 5-minute buckets, three of them, the standard 2026 salt), so the
     // client's handshake accepts it, and returns the clientHello_v1 frame the
     // client answers with, verbatim.  An empty string means the client did not
-    // greet within the timeout, which a test reports as such.
+    // greet within the timeout, which a test reports as such.  `user_agent`
+    // and `comment` override the hello's descriptive fields when a test needs
+    // to observe what the client logs for them.
     inline std::string
     greet_client(dqvn_test::TcpListener& listener,
                  dqvn::ComponentState& state,
                  uint16_t node_port,
                  const dqvn::crypto::Ed25519KeyPair& node_key,
-                 const std::string& network_name = "test")
+                 const std::string& network_name = "test",
+                 const std::string& user_agent = "fake-node",
+                 const std::string& comment = "")
     {
         using namespace dqvn;
 
@@ -349,7 +353,8 @@ namespace dqvn_client_test
         state.set_keypair(std::make_shared<crypto::Ed25519KeyPair>(node_key));
         auto nh = std::make_unique<NodeHelloPayload>();
         nh->id = state.id();
-        nh->userAgent = "fake-node";
+        nh->userAgent = user_agent;
+        nh->comment = comment;
         nh->publicKey = node_key.public_key_pem();
         nh->publicKeyFingerprint = node_key.fingerprint_wire();
         nh->listeningOn.push_back("127.0.0.1:" + std::to_string(node_port));
