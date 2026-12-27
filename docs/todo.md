@@ -1,5 +1,9 @@
 # Design questions To Do
 
+[ ] Client in 'benchmark' mode: submit a bunch of qsos, see how storage scales;
+    generate matches for some percentage to see how qsl generation scales;
+    scripts to fan out several clients benchmarking the same node.
+
 [ ] SIGHUP reload signal handler and corresponding windows named event.
     - also reload mechanism in `dqvn-node-remote`
 [ ] need pid file somewhere for dqvn-node-remote ?
