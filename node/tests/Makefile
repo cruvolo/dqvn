@@ -40,7 +40,7 @@ dqvn-node-test$E_CXXFILES = test_node_main.cpp test_node_common.cpp test_node_cl
 	test_qsl_publish.cpp test_qsl_receive.cpp test_qsl_catchup.cpp \
 	test_qsl_e2e_common.cpp test_qsl_end_to_end.cpp \
 	test_qsl_conflict_e2e.cpp test_qsl_catchup_e2e.cpp \
-	test_qsl_crash_e2e.cpp test_node_key_query.cpp
+	test_qsl_crash_e2e.cpp test_qsl_import_e2e.cpp test_node_key_query.cpp
 dqvn-node-test$E_OBJS = $(dqvn-node-test$E_CXXFILES:.cpp=$O)
 # $(LIB_DQVN_TESTSUPPORT) comes before $(LIB_DQVN): the support archive depends
 # on libdqvn, and GNU ld scans an archive only once (see the note in

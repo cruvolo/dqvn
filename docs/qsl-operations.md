@@ -506,6 +506,7 @@ make -C node/tests TOPDIR="$PWD" TEST=QslEndToEndSuite test
 make -C node/tests TOPDIR="$PWD" TEST=QslConflictEndToEndSuite test
 make -C node/tests TOPDIR="$PWD" TEST=QslCatchupEndToEndSuite test
 make -C node/tests TOPDIR="$PWD" TEST=QslCrashEndToEndSuite test
+make -C node/tests TOPDIR="$PWD" TEST=QslImportEndToEndSuite test
 ```
 
 To reproduce a same-band match by hand, give each node and client its own

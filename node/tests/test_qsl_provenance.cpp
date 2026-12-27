@@ -296,6 +296,7 @@ class MatchCoordinatorSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testMissingQslRecordRegenerates);
     CPPUNIT_TEST(testMissingLedgerRevalidatesIdempotently);
     CPPUNIT_TEST(testKeyUnavailableRetryWakesOnKeyArrival);
+    CPPUNIT_TEST(testKeyUnavailableInvalidResultReplacesRetry);
     CPPUNIT_TEST(testKeyUnavailableCallbackAndPendingKeyReplay);
     CPPUNIT_TEST(testAdvisoryOnlyUpdateSignsOnlyAdvisory);
     CPPUNIT_TEST(testLaterConflictAddsAdvisoryWithoutRevalidation);
@@ -318,6 +319,7 @@ public:
     void testMissingQslRecordRegenerates();
     void testMissingLedgerRevalidatesIdempotently();
     void testKeyUnavailableRetryWakesOnKeyArrival();
+    void testKeyUnavailableInvalidResultReplacesRetry();
     void testKeyUnavailableCallbackAndPendingKeyReplay();
     void testAdvisoryOnlyUpdateSignsOnlyAdvisory();
     void testLaterConflictAddsAdvisoryWithoutRevalidation();
@@ -932,6 +934,55 @@ MatchCoordinatorSuite::testKeyUnavailableRetryWakesOnKeyArrival()
                              ledger_input_of(e2));
     CPPUNIT_ASSERT(result.has_value());
     CPPUNIT_ASSERT(result->outcome == dqvn::QslLedgerOutcome::qsl);
+}
+
+void
+MatchCoordinatorSuite::testKeyUnavailableInvalidResultReplacesRetry()
+{
+    const PairFixture f = make_fixture(13);
+    const nlohmann::json p1 =
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "CT"}});
+    const nlohmann::json p2 =
+        qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}},
+                      "2026-04-11");
+    const dqvn::Entry e1 = make_side_entry(f, 1, 0, p1, 100, "msg-1");
+    const dqvn::Entry e2 = make_side_entry(f, 2, 0, p2, 100, "msg-2");
+
+    std::unique_ptr<dqvn::HashTree> store = open_store();
+    dqvn::CallsignPubKeyStore keys(keys_dir().string(), 64);
+    add_key(keys, f.key1);
+    dqvn::QslRecordStore qsls(qsls_dir().string());
+    dqvn::QslLedger ledger(state_dir().string());
+    const dqvn::crypto::Ed25519KeyPair node_key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::MatchCoordinator coord(*store, keys, qsls, ledger,
+                                 "N_testnode1", node_key);
+    RecordingPublisher publisher;
+    coord.set_qsl_ready_callback(std::ref(publisher));
+
+    std::vector<dqvn::HashTree::InsertOutcome> outcomes;
+    store->insert_batch({e1, e2}, outcomes);
+    CPPUNIT_ASSERT(publisher.records.empty());
+    const std::optional<dqvn::QslLedgerResult> pending =
+        ledger.lookup_result(f.match_hash,
+                             ledger_input_of(e1),
+                             ledger_input_of(e2));
+    CPPUNIT_ASSERT(pending.has_value());
+    CPPUNIT_ASSERT(pending->outcome == dqvn::QslLedgerOutcome::key_unavailable);
+
+    // Once the missing key arrives the pair validates and fails on the date
+    // mismatch; the final invalid result replaces the retryable one.
+    add_key(keys, f.key2);
+    coord.on_callsign_key_added(f.key2->fingerprint_wire());
+    CPPUNIT_ASSERT(publisher.records.empty());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(0), coord.pending_retry_count());
+    const std::optional<dqvn::QslLedgerResult> result =
+        ledger.lookup_result(f.match_hash,
+                             ledger_input_of(e1),
+                             ledger_input_of(e2));
+    CPPUNIT_ASSERT(result.has_value());
+    CPPUNIT_ASSERT(result->outcome == dqvn::QslLedgerOutcome::invalid);
+    CPPUNIT_ASSERT_EQUAL(std::string("date_mismatch"), result->reason);
 }
 
 void
