@@ -1119,7 +1119,7 @@ update time.
 
 A node delivers a stored QSL record to a subscribed client using a newly
 originated `qsl_v1` frame signed by the node.  The payload's `qsl`, `signedBy`
-and `advisories` are the stored record's content (signatures and advisories my
+and `advisories` are the stored record's content (signatures and advisories may
 be split across frames if too voluminous for one); the node also includes its
 stored `updatedAt`.
 
@@ -1130,7 +1130,7 @@ opposite sides of the same contact.
 
 A QSL therefore proves cryptographic consistency of the paired payloads;
 a malicious user could create a fake QSO by creating a public key for an
-arbitary callsign and injecting it into the system.  However, in future work
+arbitrary callsign and injecting it into the system.  However, in future work
 (M8), that key will be considered untrusted and not count towards QSLs.
 
 ```jsonc
