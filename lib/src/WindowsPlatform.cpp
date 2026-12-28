@@ -677,6 +677,7 @@ namespace dqvn
         for (;;) {
             if (::MoveFileExA(temp_name, path.c_str(),
                               MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0) {
+                move_error = 0;
                 break;
             }
             move_error = ::GetLastError();
