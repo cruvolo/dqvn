@@ -1,6 +1,6 @@
 # Milestone 6 Plan: Validation
 
-Status: draft for review
+Status: completed
 Scope: Milestone 6 of `proposal.md` "Part 10: The Roadmap"
 
 Background: `proposal.md` "Part 4", `protocol.md`, `docs/hash-storage.md`, and
@@ -1095,23 +1095,23 @@ provenance tests cover the coordinator behavior:
 
 Completion checklist:
 
-- [ ] DQ20-DQ28 decided in `docs/m6-decisions.md` and reflected in `protocol.md`,
+- [x] DQ20-DQ28 decided in `docs/m6-decisions.md` and reflected in `protocol.md`,
       including per-call band/mode, top-level qsl.sat, cross flags, top-level id, revisions
       and advisories.
-- [ ] Every HashTree write path, including sync, import and recovery, reaches a check; full
+- [x] Every HashTree write path, including sync, import and recovery, reaches a check; full
       startup reconciliation covers checkpointed writes.
-- [ ] Production records stop revalidation of the same selected pair.
-- [ ] Equal-revision conflicts select deterministically, carry a signed advisory and resolve
+- [x] Production records stop revalidation of the same selected pair.
+- [x] Equal-revision conflicts select deterministically, carry a signed advisory and resolve
       on a higher revision; a higher revision always creates a new QSL record.
-- [ ] Nodes store every QSL regardless of shard and accumulate QSL and advisory signatures.
-- [ ] Node and client QSL stores survive restart and merge signatures/advisories
+- [x] Nodes store every QSL regardless of shard and accumulate QSL and advisory signatures.
+- [x] Node and client QSL stores survive restart and merge signatures/advisories
       idempotently.
-- [ ] Online delivery and `after` catch-up pass, including merged records, superseded QSLs,
+- [x] Online delivery and `after` catch-up pass, including merged records, superseded QSLs,
       queued multi-frame replies, fresh header `issuedAt` with payload `updatedAt` data
       timestamps, mixed old/new ordering and per-node data-time cursor with skew overlap.
-- [ ] Client links match exact awards against QSO revisions and supersede per QSO link, not
+- [x] Client links match exact awards against QSO revisions and supersede per QSO link, not
       globally; QSLs that match two identical QSOs apply to both.
-- [ ] Raw-wire signature verification, canonical id, advisory encoding/revision arrays, float
+- [x] Raw-wire signature verification, canonical id, advisory encoding/revision arrays, float
       rejection and direct key queries meet the DQ answers.
-- [ ] Full startup reconciliation runs before network traffic and uses ledger skips.
-- [ ] Clean build, full test run, and macOS/Windows CI preparation are complete.
+- [x] Full startup reconciliation runs before network traffic and uses ledger skips.
+- [x] Clean build, full test run, and macOS/Windows CI preparation are complete.

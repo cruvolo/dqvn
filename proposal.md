@@ -1101,7 +1101,7 @@ See [protocol.md](protocol.md).
    limiting, eviction/retention and disqualifications (M8/M14); versioned award updates (M10);
    sharding and shard move/export (Release 2.0); source-route discovery from peers (future work)
 
-### Milestone 6: Validation
+### Milestone 6: Validation -- DONE 2026-12-28
 
  * Client subscription to topics: QSL messages by callsign(s)
  * Nodes implement collision detection on QSOs in hash table
