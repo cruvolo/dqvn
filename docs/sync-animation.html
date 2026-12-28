@@ -1,0 +1,2374 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DQVN submission sync animation</title>
+<!--
+  DQVN submission sync animation
+  (c)2026 Chris Ruvolo K2CR
+  License: LGPLv3 only
+
+  WHAT THIS FILE IS
+  -----------------
+  A self-contained browser animation of one submission-sync exchange between two
+  DQVN nodes serving the same unsharded tree.  Node A holds many records: 2,000
+  records distributed over 18 buckets in three distant depth-12 blocks.  Node B
+  holds 20 records that are all unique to B, one record per bucket, distributed
+  over 20 buckets in the same three depth-12 blocks (the A and B bucket sets
+  are disjoint).  B is the summary-assisted catch-up requester; A later runs
+  its own compare descent to pull B's 20 unique records.  The walkthrough shows
+  probes, B's summary sweep, B's fetch pages, B's re-compare, A's compare
+  descent, and A's fetch.  Steps, fetch ranges, cursors and compare descents
+  are generated from the scenario by the simulation helpers in section 4.
+
+  WHERE THE PROTOCOL LIVES
+  ------------------------
+  The normative wire description is protocol.md, "Submissions sync request
+  submissionsSyncReq_v1 payload" and "Submissions sync response
+  submissionsSyncResp_v1 payload" (the tables and field definitions).  The
+  design rationale and geometry are docs/hash-storage.md sections 5.1, 12 and
+  13.  The worked example of the same exchange (with one record per node) is
+  docs/sync.md.  The implementation read for this animation is:
+    - node/src/NodeSyncDriver.cpp -- the requester state machine:
+        on_peer_established(), start_pass(), send_probe(), should_use_summary(),
+        begin_summary()/send_summary_next()/handle_summary_response(),
+        begin_compare()/send_compare_next()/handle_compare_response(),
+        start_fetch_wave()/send_fetch_request()/handle_fetch_response()/
+        finish_fetch_wave(), complete_pass(), on_sync_request_from_peer().
+    - node/src/dqvn-node.cpp -- the responder:
+        handle_submissions_sync_req() (probe, compare, fetch, summary),
+        SyncFetchPageVisitor (pagination and cursor), notify_sync_peer().
+    - lib/src/Message.cpp -- payload validation and JSON fields.
+    - lib/src/config/config-default.jsonc -- defaults:
+        node.syncMaxBuckets = 8192, node.syncMaxRecords = 250,
+        node.syncMaxBytes = 972800, node.syncInterval = 300.
+
+  HOW TO EDIT THIS ANIMATION WHEN THE PROTOCOL CHANGES
+  ----------------------------------------------------
+  1. Change the scenario constants in "1. Scenario" if bucket counts, page
+     size, summary range width, epochs or the two root trees change.  Every
+     drawn tree, chip, bucket-space strip, summary response, fetch range,
+     cursor page, compare descent and counter is derived from these constants
+     by the simulation helpers in section 4, not hand-drawn.
+  2. Section 4 generates the 89 steps from the scenario.  Its helpers mirror
+     the driver decisions (groupContiguousRuns, simulateRangePages,
+     simulateComparePlan); the step builders are addFetchWaveSteps and
+     addCompareSteps.  A step is a plain object:
+       phase    phase badge shown above the caption
+       title    short caption title
+       detail   brief summary paragraph under the SVG
+       msg      optional wire message {from, to, kind, type, syncType, lines}
+                (null for a local driver-decision step)
+       cardLines lines shown in the centre card (wire fields or local state)
+       hl       highlights built with newHighlight()/addPath()/addNode()/
+                setRange(); read = amber, write = green, done = cyan
+       apply    optional pure mutation run on a fresh state clone in step order
+       bStatus / aStatus short pass-state text in the centre lane
+     Steps are replayed from the initial state on every render, so Prev/Next
+     and Restart are exact and a step's effect must be deterministic.
+  3. If a message field is added or renamed, update the msg.lines and detail
+     strings for the affected steps (and the "Synced fields" card text).  The
+     renderer does not parse the protocol; it only draws msg.lines verbatim.
+  4. Tree geometry: depth 0 is the root, depth 6 and depth 12 nodes are shown
+     as compressed intermediate levels, and depth 16 buckets are leaves.
+     A bucket's node position is its top L bits: bucket >> (16 - L).  If new
+     scenario buckets fall under other depth-12 parents, ALL_D12 below grows
+     and the columns are spread automatically; keep the bucket count small
+     enough that three chips per column still fit (see renderPanel()).
+  5. Keep the text ASCII (no em dash or en dash) and keep the files LF-only
+     with no trailing whitespace, matching the repository check workflows.
+
+  COLOUR AND INTERACTION CONVENTIONS
+  ----------------------------------
+  Amber (read) marks data the protocol reads, compares, or sends: the target
+  buckets of a request on the responder, local values compared, and source
+  buckets streamed by a fetch response.  Green (write) marks a state change on
+  the receiver: inserted bucket chips and the leaf path recomputed to the root.
+  Cyan (done) marks the final converged roots.  Request arrows are sky blue;
+  response arrows are violet.  A small dot travels along the active arrow
+  while the animation is playing and freezes when paused.
+
+  The page has no external dependencies.  Open this file in any modern browser.
+-->
+<style>
+  :root {
+    --bg: #0b1220;
+    --panel: #111a2e;
+    --panel-2: #0f1728;
+    --line: #24324a;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --read: #fbbf24;
+    --write: #34d399;
+    --done: #38bdf8;
+    --request: #38bdf8;
+    --response: #c084fc;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  #app {
+    max-width: 1500px;
+    margin: 0 auto;
+    padding: 12px 16px 24px;
+  }
+  .topbar {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    align-items: flex-start;
+    padding: 4px 2px 10px;
+  }
+  h1 {
+    font-size: 20px;
+    margin: 0 0 4px;
+    font-weight: 650;
+  }
+  .subtitle {
+    margin: 0;
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.4;
+    max-width: 1100px;
+  }
+  .step-counter {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+    font-size: 14px;
+    padding-top: 4px;
+  }
+  .step-counter b { color: var(--text); font-size: 18px; }
+  .stage-wrap {
+    background: #070d18;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    overflow: auto;
+  }
+  #scene {
+    display: block;
+    width: 100%;
+    height: auto;
+    min-width: 1050px;
+  }
+  .caption {
+    margin-top: 10px;
+    padding: 12px 16px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    min-height: 104px;
+  }
+  .phase {
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #7dd3fc;
+    margin-bottom: 4px;
+  }
+  .caption h2 {
+    margin: 0 0 6px;
+    font-size: 17px;
+  }
+  .caption p {
+    margin: 0;
+    color: #cbd5e1;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  .controls {
+    margin: 0 0 10px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 14px;
+    align-items: center;
+    padding: 10px 12px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+  }
+  .controls button {
+    background: #1b2940;
+    color: var(--text);
+    border: 1px solid #33475f;
+    border-radius: 8px;
+    padding: 7px 12px;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .controls button:hover:not(:disabled) { background: #24364f; }
+  .controls button:disabled { opacity: 0.42; cursor: default; }
+  #playBtn { min-width: 78px; font-weight: 650; }
+  .delay, .progress {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .delay input { width: 130px; }
+  #delayLabel {
+    color: var(--text);
+    min-width: 44px;
+    font-variant-numeric: tabular-nums;
+  }
+  .progress input { width: 180px; }
+  #stepRangeLabel {
+    color: var(--text);
+    min-width: 62px;
+    font-variant-numeric: tabular-nums;
+  }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    padding-left: 12px;
+    border-left: 1px solid var(--line);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .swatch {
+    display: inline-block;
+    width: 11px;
+    height: 11px;
+    border-radius: 3px;
+    border: 2px solid;
+  }
+  .sw-read { border-color: var(--read); background: rgba(251, 191, 36, 0.22); }
+  .sw-write { border-color: var(--write); background: rgba(52, 211, 153, 0.22); }
+  .sw-done { border-color: var(--done); background: rgba(56, 189, 248, 0.22); }
+  .sw-req { border-color: var(--request); background: transparent; }
+  .sw-resp { border-color: var(--response); background: transparent; }
+  .dot-a {
+    display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+    background: #60a5fa;
+  }
+  .dot-b {
+    display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+    background: #f472b6;
+  }
+
+  /* SVG styles.  Class names and coordinate layout are produced by script. */
+  .bg { fill: #070d18; }
+  .panel-bg {
+    fill: var(--panel);
+    stroke: var(--line);
+    stroke-width: 1.4;
+  }
+  .panel-title { fill: var(--text); font-size: 23px; font-weight: 700; }
+  .panel-stats { fill: #cbd5e1; font-size: 13px; font-weight: 600; }
+  .panel-sub { fill: var(--muted); font-size: 12px; }
+  .panel-note { fill: #64748b; font-size: 10px; }
+  .strip-label { fill: #64748b; font-size: 9px; }
+  .seg { fill: #0f1728; stroke: #23314a; stroke-width: 1; }
+  .seg.has { fill: #1c2c46; }
+  .seg.hl-read { fill: rgba(251, 191, 36, 0.24); stroke: var(--read); stroke-width: 2.2; }
+  .seg.hl-write { fill: rgba(52, 211, 153, 0.24); stroke: var(--write); stroke-width: 2.2; }
+  .node-box rect { fill: #172033; stroke: #3b4c68; stroke-width: 1.5; }
+  .node-box text { fill: var(--text); text-anchor: middle; }
+  .node-box .box-sub { fill: #9fb0c8; font-size: 10px; }
+  .node-box .box-main { font-size: 13px; font-weight: 650; }
+  .node-box.hl-read rect {
+    fill: rgba(251, 191, 36, 0.18); stroke: var(--read); stroke-width: 2.8;
+  }
+  .node-box.hl-read .box-main { fill: #fde68a; }
+  .node-box.hl-write rect {
+    fill: rgba(52, 211, 153, 0.18); stroke: var(--write); stroke-width: 2.8;
+  }
+  .node-box.hl-write .box-main { fill: #a7f3d0; }
+  .node-box.hl-done rect {
+    fill: rgba(56, 189, 248, 0.16); stroke: var(--done); stroke-width: 2.8;
+  }
+  .node-box.hl-done .box-main { fill: #bae6fd; }
+  .edge { stroke: #33445f; stroke-width: 1.6; fill: none; }
+  .edge.hl-read { stroke: var(--read); stroke-width: 2.6; }
+  .edge.hl-write { stroke: var(--write); stroke-width: 2.6; }
+  .edge.hl-done { stroke: var(--done); stroke-width: 2.6; }
+  .leaf-block { fill: #0d1525; stroke: #25344d; stroke-width: 1.2; }
+  .leaf-block.hl-write { fill: rgba(52, 211, 153, 0.06); stroke: var(--write); }
+  .leaf-block.hl-read { fill: rgba(251, 191, 36, 0.05); stroke: var(--read); }
+  .chip rect { fill: #1b263a; stroke: #3c4c66; stroke-width: 1.2; }
+  .chip .chip-b { fill: #e2e8f0; font-size: 10px; font-weight: 700; }
+  .chip .chip-c { fill: #b6c4d8; font-size: 9px; }
+  .chip .chip-d { fill: #7d8da5; font-size: 7.5px; }
+  .chip.hl-read rect { fill: rgba(251, 191, 36, 0.22); stroke: var(--read); stroke-width: 2.5; }
+  .chip.hl-read .chip-b { fill: #fde68a; }
+  .chip.hl-write rect { fill: rgba(52, 211, 153, 0.22); stroke: var(--write); stroke-width: 2.5; }
+  .chip.hl-write .chip-b { fill: #a7f3d0; }
+  .chip.hl-done rect { fill: rgba(56, 189, 248, 0.16); stroke: var(--done); stroke-width: 2.3; }
+  .chip rect.partial { stroke-dasharray: 4 2; }
+  .origin-a { fill: #60a5fa; }
+  .origin-b { fill: #f472b6; }
+  .footer-box { fill: var(--panel-2); stroke: #26364f; stroke-width: 1.2; }
+  .footer-box.hl-read { fill: rgba(251, 191, 36, 0.08); stroke: var(--read); stroke-width: 1.8; }
+  .footer-box.hl-write { fill: rgba(52, 211, 153, 0.10); stroke: var(--write); stroke-width: 1.8; }
+  .footer-text { fill: #cbd5e1; font-size: 11px; }
+  .footer-label { fill: #7c8ba1; font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; }
+  .lane-title { fill: #e2e8f0; font-size: 13px; font-weight: 700; text-anchor: middle; }
+  .lane-sub { fill: #94a3b8; font-size: 10.5px; text-anchor: middle; }
+  .msg-label { font-size: 11.5px; font-weight: 700; text-anchor: middle; }
+  .card-bg { fill: #0d1525; stroke: #2a3b55; stroke-width: 1.3; }
+  .card-title { fill: #cbd5e1; font-size: 11px; font-weight: 700; }
+  .card-text { fill: #b6c4d8; font-size: 10.2px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .status-bg { fill: #0d1525; stroke: #2a3b55; stroke-width: 1.2; }
+  .status-title { fill: #94a3b8; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; }
+  .status-text { fill: #cbd5e1; font-size: 10.5px; }
+  .lane-note { fill: #64748b; font-size: 10px; text-anchor: middle; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div>
+      <h1>DQVN submission sync: summary-assisted catch-up and compare descent</h1>
+      <p class="subtitle">
+        Node A holds 2,000 records distributed over 18 buckets (6 buckets in each of
+        three distant depth-12 blocks 0x0a3, 0x4d7 and 0xc9e, with random-looking
+        bucket selection and counts 57..156).
+        Node B holds 20 records, all unique to B, one per bucket, distributed over
+        20 buckets across the same three blocks (7, 7 and 6 buckets; disjoint from A).
+        Both serve the same unsharded tree (shard mask 0x0000, value 0x0000; depth 16).
+        B runs a summary sweep because its store is less than half the peer's size; A discovers
+        B's unique buckets with a compare descent.  Passes run concurrently on a live link;
+        this walkthrough shows B's pass first and then A's, as docs/sync.md does.
+      </p>
+    </div>
+    <div class="step-counter">Step <b id="stepNow">1</b> / <span id="stepTotal">?</span></div>
+  </header>
+
+  <section class="controls" aria-label="Animation controls">
+    <button id="restartBtn" type="button">Restart</button>
+    <button id="prevBtn" type="button">Prev</button>
+    <button id="playBtn" type="button">Play</button>
+    <button id="nextBtn" type="button">Next</button>
+    <label class="delay" for="delayRange">
+      Delay between steps
+      <input id="delayRange" type="range" min="300" max="5000" step="100" value="1600">
+      <span id="delayLabel">1.6 s</span>
+    </label>
+    <label class="progress" for="stepRange">
+      Scenario step
+      <input id="stepRange" type="range" min="1" max="1" step="1" value="1">
+      <span id="stepRangeLabel">1 / 1</span>
+    </label>
+    <div class="legend" aria-label="Colour legend">
+      <span><i class="swatch sw-read"></i>Read / compared / sent target</span>
+      <span><i class="swatch sw-write"></i>Written / inserted / recomputed</span>
+      <span><i class="swatch sw-done"></i>Converged root</span>
+      <span><i class="swatch sw-req"></i>Request arrow</span>
+      <span><i class="swatch sw-resp"></i>Response arrow</span>
+      <span><i class="dot-a"></i>records originated on A</span>
+      <span><i class="dot-b"></i>records originated on B</span>
+    </div>
+  </section>
+
+  <main class="stage-wrap">
+    <svg id="scene" viewBox="0 0 1600 900" role="img"
+         aria-label="Animated DQVN node-to-node submission sync walkthrough">
+      <defs>
+        <marker id="arrow-req" viewBox="0 0 10 10" refX="8.5" refY="5"
+                markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#38bdf8"></path>
+        </marker>
+        <marker id="arrow-resp" viewBox="0 0 10 10" refX="8.5" refY="5"
+                markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#c084fc"></path>
+        </marker>
+      </defs>
+      <rect class="bg" x="0" y="0" width="1600" height="900"></rect>
+      <g id="dynamic"></g>
+    </svg>
+  </main>
+
+  <section class="caption" aria-live="polite">
+    <div class="phase" id="phaseLabel"></div>
+    <h2 id="stepTitle"></h2>
+    <p id="stepDetail"></p>
+  </section>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  // =========================================================================
+  // 1. Scenario
+  // =========================================================================
+  // Illustrative numbers chosen to match the task:
+  //   Node A: moderate store of 2,000 records distributed over 18 buckets
+  //           (6 buckets in each of three distant depth-12 bucket blocks,
+  //           two 3-bucket runs per block, counts 57..156).
+  //   Node B: 20 records unique to B, one record in each of 20 buckets,
+  //           distributed over the same three depth-12 blocks (7, 7 and 6
+  //           buckets; the A and B bucket sets are disjoint).
+  // The three depth-12 blocks are 0x0a3 (buckets 0x0a30..0x0a3f), 0x4d7
+  // (0x4d70..0x4d7f) and 0xc9e (0xc9e0..0xc9ef).  They fall in summary
+  // ranges #0, #2 and #6, so the fixed eight-range summary sweep visits them
+  // as separate responses.  All 18 + 20 buckets across the union fit in the
+  // three rendered tree columns (13, 13 and 12 buckets per column).
+  // Tree geometry: depth 16, bucket id = top 16 bits of the match hash.
+  // Shard: unsharded, shardBitmask = 0, shardValue = 0, root depth 0.
+  // Defaults from lib/src/config/config-default.jsonc:
+  //   syncMaxBuckets = 8192 -> 65536 / 8192 = 8 summary ranges.
+  //   syncMaxRecords = 250  -> one fetch page carries at most 250 entries.
+  //   syncMaxBytes   = 972800.
+  // Epochs are local commit counters (docs/sync.md section 2, docs/hash-storage.md
+  // 8.2).  A starts at 41 and commits one batch when it inserts B's records
+  // across its 6 fetch ranges; B starts at 40 and commits one batch per fetch
+  // page response.  They are deliberately unequal and are never compared for
+  // correctness.
+  const SCENARIO = {
+    shardMask: 0x0000,
+    shardValue: 0x0000,
+    depth: 16,
+    syncMaxBuckets: 8192,
+    syncMaxRecords: 250,
+    syncMaxBytes: 972800,
+    summaryRangeCount: 8,
+    A: {
+      label: 'Node A',
+      bucketCounts: new Map([
+        [0x0a32, 57], [0x0a33, 76], [0x0a34, 116],
+        [0x0a3a, 156], [0x0a3b, 146], [0x0a3c, 118],
+        [0x4d74, 110], [0x4d75, 148], [0x4d76, 119],
+        [0x4d7c, 72], [0x4d7d, 134], [0x4d7e, 96],
+        [0xc9e3, 147], [0xc9e4, 97], [0xc9e5, 71],
+        [0xc9ec, 122], [0xc9ed, 62], [0xc9ee, 153]
+      ]),
+      epoch: 41
+    },
+    B: {
+      label: 'Node B',
+      bucketCounts: new Map([
+        [0x0a36, 1], [0x0a37, 1], [0x0a38, 1], [0x0a39, 1],
+        [0x0a3d, 1], [0x0a3e, 1], [0x0a3f, 1],
+        [0x4d71, 1], [0x4d72, 1], [0x4d73, 1], [0x4d78, 1],
+        [0x4d79, 1], [0x4d7a, 1], [0x4d7b, 1],
+        [0xc9e0, 1], [0xc9e1, 1], [0xc9e2, 1],
+        [0xc9e9, 1], [0xc9ea, 1], [0xc9eb, 1]
+      ]),
+      epoch: 40
+    }
+  };
+
+  const A_BUCKETS = [...SCENARIO.A.bucketCounts.keys()].sort((a, b) => a - b);
+  const B_BUCKETS = [...SCENARIO.B.bucketCounts.keys()].sort((a, b) => a - b);
+  const ALL_BUCKETS = [...A_BUCKETS, ...B_BUCKETS];
+
+  // Depth-12 parent positions for the buckets in the scenario.  A bucket's
+  // position at depth L is its top L bits: bucket >> (16 - L).  The union is
+  // fixed for the whole animation so a column does not move when a node gains
+  // buckets; only columns with buckets are drawn for a given node at a time.
+  const ALL_D12 = [...new Set(ALL_BUCKETS.map(b => b >> 4))].sort((a, b) => a - b);
+  const COL_LEFT = 120;
+  const COL_RIGHT = 500;
+  const PANEL_W = 620;
+  const PANEL_D = 860;
+  const PANEL = {
+    A: { x: 24, y: 20, w: PANEL_W, h: PANEL_D },
+    B: { x: 956, y: 20, w: PANEL_W, h: PANEL_D }
+  };
+
+  // =========================================================================
+  // 2. Small formatting and geometry helpers
+  // =========================================================================
+  function hexBucket(b) {
+    return '0x' + b.toString(16).padStart(4, '0');
+  }
+  function hexArbitrary(n) {
+    return '0x' + n.toString(16);
+  }
+  function digestOf(b) {
+    return 'L_' + b.toString(16).padStart(4, '0');
+  }
+  function rangeText(start, end) {
+    return hexBucket(start) + '..' + hexBucket(end);
+  }
+  function inRange(bucket, start, end) {
+    return bucket >= start && bucket <= end;
+  }
+  function compressBuckets(list) {
+    const sorted = [...list].sort((a, b) => a - b);
+    if (sorted.length === 0) return 'none';
+    const parts = [];
+    let i = 0;
+    while (i < sorted.length) {
+      let j = i;
+      while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j++;
+      if (j - i >= 1) {
+        parts.push(rangeText(sorted[i], sorted[j]));
+      } else {
+        parts.push(hexBucket(sorted[i]));
+      }
+      i = j + 1;
+    }
+    return parts.join(', ');
+  }
+  function summaryRange(index) {
+    const width = SCENARIO.syncMaxBuckets;
+    return { start: index * width, end: (index + 1) * width - 1 };
+  }
+  function colRelX(d12Pos) {
+    const index = ALL_D12.indexOf(d12Pos);
+    if (index < 0) return PANEL_W / 2;
+    if (ALL_D12.length === 1) return PANEL_W / 2;
+    return COL_LEFT + (COL_RIGHT - COL_LEFT) * (index / (ALL_D12.length - 1));
+  }
+  function d6RelX(pos) {
+    // A depth-6 node covers 64 depth-12 nodes; average the columns of its
+    // present depth-12 children.  For the scenario this puts pos 4 over the
+    // 0x100 column and pos 36 over the midpoint of 0x900 and 0x901.
+    const children = ALL_D12.filter(p => (p >> 6) === pos);
+    if (children.length === 0) return PANEL_W / 2;
+    let sum = 0;
+    for (const p of children) sum += colRelX(p);
+    return sum / children.length;
+  }
+  function esc(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+  function splitLines(text) {
+    return String(text).split('\n');
+  }
+
+  // =========================================================================
+  // 3. State model and highlight helpers
+  // =========================================================================
+  // State is always rebuilt by replaying step.apply over a fresh clone.  A
+  // bucket entry is:
+  //   { count, expected, digest, origin }   origin is 'A' or 'B'
+  // pending is the driver's pending_buckets set (the fetch candidates found
+  // by a summary or compare); wave tracks one fetch wave for the footer.
+  function makeNodeState(side) {
+    const spec = SCENARIO[side];
+    const buckets = new Map();
+    for (const [bucket, count] of spec.bucketCounts) {
+      buckets.set(bucket, {
+        count: count,
+        expected: count,
+        digest: digestOf(bucket),
+        origin: side
+      });
+    }
+    return {
+      side: side,
+      buckets: buckets,
+      root: side === 'A' ? 'R_A' : 'R_B',
+      epoch: spec.epoch,
+      pending: new Set(),
+      wave: { active: false, page: 0, total: 0 },
+      passDone: false
+    };
+  }
+  function makeInitialState() {
+    return { A: makeNodeState('A'), B: makeNodeState('B') };
+  }
+  function addRecords(node, bucket, addCount, origin, expected) {
+    let entry = node.buckets.get(bucket);
+    if (!entry) {
+      entry = {
+        count: 0,
+        expected: expected,
+        digest: digestOf(bucket),
+        origin: origin
+      };
+      node.buckets.set(bucket, entry);
+    }
+    entry.count += addCount;
+    if (expected != null) entry.expected = expected;
+  }
+  function updateRoots(state) {
+    // R_A = A's 2,000 records alone; R_B = B's 20 records alone; R_AB =
+    // the union.  R_partial is the transient root B has while some A buckets
+    // are inserted and others have not arrived yet (insert_batch commits per
+    // fetch page).  The numeric hash values are symbolic here.
+    const aHasAllB = B_BUCKETS.every(b => {
+      const e = state.A.buckets.get(b);
+      return e && e.count === 1;
+    });
+    state.A.root = aHasAllB ? 'R_AB' : 'R_A';
+
+    const bHasAllA = A_BUCKETS.every(b => {
+      const e = state.B.buckets.get(b);
+      return e && e.count === SCENARIO.A.bucketCounts.get(b);
+    });
+    const bHasSomeA = A_BUCKETS.some(b => state.B.buckets.has(b));
+    if (bHasAllA) state.B.root = 'R_AB';
+    else if (bHasSomeA) state.B.root = 'R_partial';
+    else state.B.root = 'R_B';
+  }
+
+  // A highlight object has one slot per mode/side.  Each slot lists leaf
+  // buckets, compressed tree node keys, an optional summary range, and a
+  // flag for the panel's pending-fetch footer.
+  //   Node keys: 'root', 'd6:<pos>', 'd12:<pos>'
+  function newSideHighlight() {
+    return { buckets: [], nodes: [], range: null, pending: false };
+  }
+  function newHighlight() {
+    return {
+      read:  { A: newSideHighlight(), B: newSideHighlight() },
+      write: { A: newSideHighlight(), B: newSideHighlight() },
+      done:  { A: newSideHighlight(), B: newSideHighlight() }
+    };
+  }
+  function addNode(slot, key) {
+    if (!slot.nodes.includes(key)) slot.nodes.push(key);
+  }
+  function addBucket(slot, bucket) {
+    if (!slot.buckets.includes(bucket)) slot.buckets.push(bucket);
+  }
+  // Highlight the bucket chips and the leaf-to-root path that is read or
+  // recomputed.  addPath() is the usual way to mark tree data.
+  function addPath(hl, side, mode, buckets) {
+    const slot = hl[mode][side];
+    for (const b of buckets) {
+      addBucket(slot, b);
+      addNode(slot, 'root');
+      addNode(slot, 'd6:' + (b >> 10));
+      addNode(slot, 'd12:' + (b >> 4));
+    }
+  }
+  function addTreeNodes(hl, side, mode, keys) {
+    const slot = hl[mode][side];
+    for (const key of keys) addNode(slot, key);
+  }
+  function setRange(hl, side, mode, range) {
+    hl[mode][side].range = range;
+  }
+  function markPending(hl, side, mode) {
+    hl[mode][side].pending = true;
+  }
+
+  // =========================================================================
+  // 4. Protocol simulation helpers and generated steps
+  // =========================================================================
+  // The steps are generated from SCENARIO rather than hand-written for one
+  // fixed bucket set.  These helpers mirror the decision logic of
+  // node/src/NodeSyncDriver.cpp and node/src/dqvn-node.cpp:
+  //   - groupContiguousRuns() mirrors start_fetch_wave(): pending buckets sorted
+  //     ascending are merged into contiguous ranges no wider than
+  //     node.syncMaxBuckets.
+  //   - simulateRangePages() mirrors SyncFetchPageVisitor: entries stream in
+  //     bucket order then entry id order, at most node.syncMaxRecords per page,
+  //     and nextCursor is present only when records remain after the page.
+  //   - simulateComparePlan() mirrors begin_compare()/send_compare_next()/
+  //     handle_compare_response(): the requester names non-empty descendants
+  //     at level + span, the responder returns all of its non-empty
+  //     descendants there, and the requester descends differing non-leaf
+  //     children or queues differing leaf buckets.
+  const STEPS = [];
+  function addStep(def) {
+    const step = Object.assign({
+      phase: '',
+      title: '',
+      detail: '',
+      msg: null,
+      cardTitle: '',
+      cardLines: [],
+      hl: newHighlight(),
+      apply: null,
+      bStatus: '',
+      aStatus: ''
+    }, def);
+    STEPS.push(step);
+    return step;
+  }
+  function reqMsg(from, to, syncType, lines) {
+    return {
+      from: from, to: to, kind: 'request', syncType: syncType,
+      type: 'submissionsSyncReq_v1', lines: lines
+    };
+  }
+  function respMsg(from, to, syncType, lines) {
+    return {
+      from: from, to: to, kind: 'response', syncType: syncType,
+      type: 'submissionsSyncResp_v1', lines: lines
+    };
+  }
+  function statusPair(requester, requesterText, responderText) {
+    if (requester === 'B') {
+      return { bStatus: requesterText, aStatus: responderText };
+    }
+    return { aStatus: requesterText, bStatus: responderText };
+  }
+  function shortBucket(b) {
+    return b.toString(16).padStart(4, '0');
+  }
+  function cursorText(bucket) {
+    // Full cursor is four hex bucket digits, a colon, and 64 hex entry-id
+    // digits; the entry id is abbreviated here for readability.
+    return '"' + shortBucket(bucket) + ':<id>"';
+  }
+  function posText(level, pos) {
+    // Compare level 12 positions are shown in hex like the wire examples
+    // (0x0a3); level 0 and level 6 positions are small decimals.
+    return level >= 12 ? hexArbitrary(pos) : String(pos);
+  }
+  function plural(n, word) {
+    if (n === 1) return n + ' ' + word;
+    if (word.endsWith('child')) {
+      return n + ' ' + word.slice(0, -5) + 'children';
+    }
+    if (word.endsWith('leaf')) {
+      return n + ' ' + word.slice(0, -4) + 'leaves';
+    }
+    if (word.endsWith('entry')) {
+      return n + ' ' + word.slice(0, -5) + 'entries';
+    }
+    return n + ' ' + word + 's';
+  }
+  function capitalizeFirst(text) {
+    return text.length === 0 ? text : text.charAt(0).toUpperCase() + text.slice(1);
+  }
+
+  const A_COUNTS = new Map(A_BUCKETS.map(b => [b, SCENARIO.A.bucketCounts.get(b)]));
+  const B_COUNTS = new Map(B_BUCKETS.map(b => [b, SCENARIO.B.bucketCounts.get(b)]));
+  const UNION_COUNTS = new Map([...A_COUNTS.entries(), ...B_COUNTS.entries()]);
+  const A_TOTAL = [...A_COUNTS.values()].reduce((sum, n) => sum + n, 0);
+  const B_TOTAL = [...B_COUNTS.values()].reduce((sum, n) => sum + n, 0);
+
+  // start_fetch_wave(): group sorted pending buckets into contiguous ranges.
+  function groupContiguousRuns(buckets, maxBuckets) {
+    const sorted = [...buckets].sort((a, b) => a - b);
+    const ranges = [];
+    let i = 0;
+    while (i < sorted.length) {
+      const runBuckets = [sorted[i]];
+      const start = sorted[i];
+      let end = sorted[i];
+      i++;
+      while (i < sorted.length && sorted[i] === end + 1 &&
+             runBuckets.length < maxBuckets) {
+        end = sorted[i];
+        runBuckets.push(end);
+        i++;
+      }
+      ranges.push({ start: start, end: end, buckets: runBuckets });
+    }
+    return ranges;
+  }
+
+  // SyncFetchPageVisitor: split the records of one range into pages.  `offsets`
+  // remembers how many records of each bucket were sent on earlier pages of
+  // the same range.  A page stops at maxRecords; nextCursor is the last sent
+  // bucket only when records remain after the page, matching the visitor's
+  // check when it visits the next entry.
+  function simulateRangePages(rangeStart, rangeEnd, countsMap, maxRecords) {
+    const offsets = new Map();
+    const pages = [];
+    let rangeTotal = 0;
+    for (let b = rangeStart; b <= rangeEnd; b++) {
+      rangeTotal += countsMap.get(b) || 0;
+    }
+    let sentTotal = 0;
+    let cursorBefore = null;
+    while (sentTotal < rangeTotal) {
+      const page = {
+        segments: [],
+        records: 0,
+        cursorBefore: cursorBefore,
+        nextCursor: null
+      };
+      let budget = maxRecords;
+      for (let b = rangeStart; b <= rangeEnd && budget > 0; b++) {
+        const full = countsMap.get(b) || 0;
+        if (full === 0) continue;
+        const used = offsets.get(b) || 0;
+        const avail = full - used;
+        if (avail <= 0) continue;
+        const take = Math.min(avail, budget);
+        page.segments.push({
+          bucket: b,
+          take: take,
+          from: used,
+          to: used + take,
+          expected: full
+        });
+        offsets.set(b, used + take);
+        budget -= take;
+        page.records += take;
+        sentTotal += take;
+      }
+      let left = 0;
+      for (let b = rangeStart; b <= rangeEnd; b++) {
+        left += (countsMap.get(b) || 0) - (offsets.get(b) || 0);
+      }
+      if (left > 0 && page.segments.length > 0) {
+        page.nextCursor = page.segments[page.segments.length - 1].bucket;
+        cursorBefore = page.nextCursor;
+      } else {
+        page.nextCursor = null;
+        cursorBefore = null;
+      }
+      pages.push(page);
+      if (pages.length > 1000) {
+        throw new Error('fetch pagination did not terminate');
+      }
+    }
+    return pages;
+  }
+
+  function makeFetchPlan(buckets, responderCounts) {
+    const pending = [...buckets].sort((a, b) => a - b);
+    const ranges = groupContiguousRuns(pending, SCENARIO.syncMaxBuckets);
+    const pages = [];
+    for (let ri = 0; ri < ranges.length; ri++) {
+      const range = ranges[ri];
+      const rangePages = simulateRangePages(range.start, range.end,
+                                            responderCounts,
+                                            SCENARIO.syncMaxRecords);
+      for (let pi = 0; pi < rangePages.length; pi++) {
+        pages.push({
+          range: range,
+          rangeIndex: ri,
+          page: rangePages[pi],
+          pageInRange: pi + 1,
+          pagesInRange: rangePages.length,
+          globalIndex: pages.length
+        });
+      }
+    }
+    let totalRecords = 0;
+    for (const b of pending) totalRecords += responderCounts.get(b) || 0;
+    return {
+      pending: pending,
+      ranges: ranges,
+      pages: pages,
+      totalRecords: totalRecords,
+      totalPages: pages.length
+    };
+  }
+
+  // Compare helpers.  A "snapshot" for compare planning is just a Map of
+  // bucket -> record count for all buckets the node holds at that moment.
+  function childIndexesUnder(countsMap, level, pos, span) {
+    const descLevel = level + span;
+    const prefixShift = SCENARIO.depth - level;
+    const childShift = SCENARIO.depth - descLevel;
+    const base = pos << span;
+    const limit = 1 << span;
+    const found = new Set();
+    for (const b of countsMap.keys()) {
+      if ((b >> prefixShift) !== pos) continue;
+      const childPos = b >> childShift;
+      const index = childPos - base;
+      if (index >= 0 && index < limit) found.add(index);
+    }
+    return [...found].sort((a, b) => a - b);
+  }
+  function subtreeEqual(localCounts, peerCounts, level, pos) {
+    const shift = SCENARIO.depth - level;
+    const local = [];
+    const peer = [];
+    for (const [b, c] of localCounts) {
+      if ((b >> shift) === pos) local.push([b, c]);
+    }
+    for (const [b, c] of peerCounts) {
+      if ((b >> shift) === pos) peer.push([b, c]);
+    }
+    if (local.length !== peer.length) return false;
+    local.sort((a, b) => a[0] - b[0]);
+    peer.sort((a, b) => a[0] - b[0]);
+    for (let i = 0; i < local.length; i++) {
+      if (local[i][0] !== peer[i][0] || local[i][1] !== peer[i][1]) return false;
+    }
+    return true;
+  }
+  function subtreeHashSymbol(peerCounts, peerTag, level, pos) {
+    if (level === SCENARIO.depth) return digestOf(pos);
+    if (level === 6) return 'N6_' + pos + '_' + peerTag;
+    if (level === 12) return 'N12_' + hexArbitrary(pos).slice(2) + '_' + peerTag;
+    return 'N' + level + '_' + pos + '_' + peerTag;
+  }
+  function nodeKeyFor(level, pos) {
+    if (level === 0) return 'root';
+    if (level === 6) return 'd6:' + pos;
+    if (level === 12) return 'd12:' + pos;
+    return null;
+  }
+  function queueText(queue) {
+    if (queue.length === 0) return 'empty';
+    return queue.map(item => '(L' + item[0] + ', pos ' +
+      posText(item[0], item[1]) + ')').join(', ');
+  }
+
+  // simulateComparePlan(): run the driver's compare queue against a peer's
+  // tree snapshot.  `peerTag` labels interior hashes so differing subtrees on
+  // the two sides are visibly different in the cards (A, B, or AB).
+  function simulateComparePlan(localCounts, peerCounts, peerTag) {
+    const queue = [[0, 0]];
+    const exchanges = [];
+    const pending = new Set();
+    while (queue.length > 0) {
+      const node = queue.shift();
+      const level = node[0];
+      const pos = node[1];
+      const span = Math.min(6, SCENARIO.depth - level);
+      const descLevel = level + span;
+      const base = pos << span;
+      const localChildren = childIndexesUnder(localCounts, level, pos, span);
+      const peerChildren = childIndexesUnder(peerCounts, level, pos, span);
+      const peerEntries = peerChildren.map(index => {
+        const childPos = base + index;
+        return {
+          index: index,
+          childPos: childPos,
+          equal: subtreeEqual(localCounts, peerCounts, descLevel, childPos),
+          hash: subtreeHashSymbol(peerCounts, peerTag, descLevel, childPos)
+        };
+      });
+      const pendingAdded = [];
+      for (const entry of peerEntries) {
+        if (entry.equal) continue;
+        if (descLevel === SCENARIO.depth) {
+          if (!pending.has(entry.childPos)) {
+            pending.add(entry.childPos);
+            pendingAdded.push(entry.childPos);
+          }
+        } else {
+          queue.push([descLevel, entry.childPos]);
+        }
+      }
+      exchanges.push({
+        level: level,
+        pos: pos,
+        span: span,
+        descLevel: descLevel,
+        base: base,
+        localChildren: localChildren,
+        peerEntries: peerEntries,
+        pendingAdded: pendingAdded,
+        pendingAfter: [...pending].sort((a, b) => a - b),
+        queueAfter: queue.map(item => [item[0], item[1]])
+      });
+    }
+    return {
+      exchanges: exchanges,
+      pending: [...pending].sort((a, b) => a - b)
+    };
+  }
+
+  function wrapListLines(label, values, width) {
+    const lines = [];
+    let line = label + '[';
+    for (let i = 0; i < values.length; i++) {
+      const piece = values[i] + (i < values.length - 1 ? ', ' : ']');
+      if (line.length + piece.length > width && line.length > label.length + 1) {
+        lines.push(line);
+        line = '  ' + values[i] + (i < values.length - 1 ? ', ' : ']');
+      } else {
+        line += piece;
+      }
+    }
+    lines.push(line);
+    return lines;
+  }
+
+  // Precompute the two fetch plans and both compare descents from SCENARIO.
+  // B's pass chooses summary because B_TOTAL < A_TOTAL / 2; the summary rows
+  // from A are all A buckets (the bucket sets are disjoint), so B's pending
+  // set is A_BUCKETS.  B's re-compare after its fetch wave compares its union
+  // tree against A's original tree.  A's pass compares its tree against B's
+  // post-fetch union tree.
+  const B_PASS_PENDING = A_BUCKETS.slice();
+  const B_FETCH_PLAN = makeFetchPlan(B_PASS_PENDING, A_COUNTS);
+  const B_EPOCH_AFTER_FETCH = SCENARIO.B.epoch + B_FETCH_PLAN.totalPages;
+  const B_RE_COMPARE_PLAN = simulateComparePlan(UNION_COUNTS, A_COUNTS, 'A');
+  const A_PASS_COMPARE_PLAN = simulateComparePlan(A_COUNTS, UNION_COUNTS, 'AB');
+  const A_FETCH_PLAN = makeFetchPlan(A_PASS_COMPARE_PLAN.pending, B_COUNTS);
+  const A_EPOCH_AFTER_FETCH = SCENARIO.A.epoch + A_FETCH_PLAN.totalPages;
+
+  // Generate one fetch wave: a local start_fetch_wave() step followed by a
+  // request/response pair for every page in the plan.  `opts` carries the
+  // pass identity, roots/epochs/counts, the origin tag for inserted records,
+  // and the responder's pass-status line shown in the centre lane.
+  function addFetchWaveSteps(plan, opts) {
+    const requester = opts.requester;
+    const responder = opts.responder;
+    const rangeSummary = plan.ranges.map(range => {
+      let count = 0;
+      for (const b of range.buckets) count += opts.responderCounts.get(b) || 0;
+      return rangeText(range.start, range.end) + ' (' + plural(count, 'record') + ')';
+    }).join('; ');
+
+    {
+      const hl = newHighlight();
+      markPending(hl, requester, 'read');
+      const status = statusPair(requester,
+        'pass: fetch wave\npages 0/' + plan.totalPages,
+        opts.responderStatus);
+      addStep(Object.assign({
+        phase: opts.phase,
+        title: requester + ' starts fetch wave: ' + plural(plan.pending.length, 'pending bucket') +
+          ' -> ' + plural(plan.ranges.length, 'range') + ', ' +
+          plural(plan.totalPages, 'page'),
+        detail:
+          'start_fetch_wave() copies the ' + plan.pending.length +
+          ' pending bucket(s) into wave_buckets and clears pending_buckets. ' +
+          'start_fetch_wave() merges contiguous bucket ids into ranges no ' +
+          'wider than node.syncMaxBuckets (' + SCENARIO.syncMaxBuckets + '). ' +
+          'The ranges are: ' + rangeSummary + '. The wave carries ' +
+          plan.totalRecords + ' record(s); at node.syncMaxRecords ' +
+          SCENARIO.syncMaxRecords + ' per page that is ' +
+          plural(plan.totalPages, 'fetch page') + ', sent one range and one ' +
+          'cursor at a time.',
+        cardTitle: 'local driver: start_fetch_wave()',
+        cardLines: [
+          'pending buckets: ' + plan.pending.length,
+          'contiguous ranges: ' + plan.ranges.length,
+          'range width <= ' + SCENARIO.syncMaxBuckets,
+          'records to pull: ' + plan.totalRecords,
+          'maxRecords ' + SCENARIO.syncMaxRecords + ' -> ' +
+            plural(plan.totalPages, 'page'),
+          'clear pending; start fetch'
+        ],
+        hl: hl,
+        apply: function (state) {
+          state[requester].pending.clear();
+          state[requester].wave = {
+            active: true,
+            page: 0,
+            total: plan.totalPages
+          };
+        }
+      }, status));
+    }
+
+    let cumulative = 0;
+    for (let pi = 0; pi < plan.pages.length; pi++) {
+      const pageObj = plan.pages[pi];
+      const page = pageObj.page;
+      const range = pageObj.range;
+      const g = pageObj.globalIndex;
+      const totalPages = plan.totalPages;
+      const epochBefore = opts.requesterEpochStart + g;
+      const countBefore = opts.requesterCountStart + cumulative;
+      const cursorBefore = page.cursorBefore;
+      const nextCursor = page.nextCursor;
+
+      {
+        const hl = newHighlight();
+        addPath(hl, responder, 'read', range.buckets);
+        const cursorLine = cursorBefore === null
+          ? 'cursor: (absent)'
+          : 'cursor: ' + cursorText(cursorBefore);
+        const status = statusPair(requester,
+          'pass: fetch wave\npage ' + (g + 1) + '/' + totalPages + ' request',
+          opts.responderStatus);
+        addStep(Object.assign({
+          phase: opts.phase,
+          title: requester + ' -> ' + responder + ': fetch ' +
+            rangeText(range.start, range.end) + ' (page ' + (g + 1) + '/' +
+            totalPages + (cursorBefore === null
+              ? ', no cursor)'
+              : ', cursor ' + hexBucket(cursorBefore) + ')'),
+          detail:
+            requester + ' sends a fetch for range ' +
+            rangeText(range.start, range.end) + ' (' +
+            plural(range.buckets.length, 'contiguous bucket') + '), page ' +
+            pageObj.pageInRange + '/' + pageObj.pagesInRange + ' of this ' +
+            'range and page ' + (g + 1) + '/' + totalPages + ' overall. ' +
+            (cursorBefore === null
+              ? 'This is the first request of the range, so cursor is absent. '
+              : 'The cursor names the last entry sent on the previous page ' +
+                '(bucket ' + hexBucket(cursorBefore) + ' plus its entry id); ' +
+                'the responder resumes after that entry in bucket order, then ' +
+                'entry id order. ') +
+            'Fetch requests carry no rootHash; ' + requester + ' reports ' +
+            'its current treeSizeRecords ' + countBefore + ' and local epoch ' +
+            epochBefore + '.',
+          msg: reqMsg(requester, responder, 'fetch', [
+            'syncType: "fetch"',
+            'fetch: ' + rangeText(range.start, range.end),
+            cursorLine,
+            'rootEpoch: ' + epochBefore,
+            'treeSizeRecords: ' + countBefore
+          ]),
+          hl: hl
+        }, status));
+      }
+
+      {
+        const hl = newHighlight();
+        addPath(hl, responder, 'read', page.segments.map(seg => seg.bucket));
+        addPath(hl, requester, 'write', page.segments.map(seg => seg.bucket));
+        const segDetail = page.segments.map(seg => {
+          const b = hexBucket(seg.bucket);
+          if (seg.from === 0 && seg.to === seg.expected) {
+            return 'all ' + plural(seg.take, 'record') + ' of ' + b;
+          }
+          if (seg.from === 0) {
+            return seg.take + ' of ' + seg.expected + ' record(s) from ' + b;
+          }
+          if (seg.to === seg.expected) {
+            return 'the remaining ' + plural(seg.take, 'record') + ' of ' + b +
+              ' (completing ' + seg.to + '/' + seg.expected + ')';
+          }
+          return seg.take + ' more record(s) from ' + b +
+            ' (now ' + seg.to + '/' + seg.expected + ')';
+        }).join('; ');
+        const insertDetail = page.segments.map(seg => {
+          const b = hexBucket(seg.bucket);
+          if (seg.from === 0 && seg.to === seg.expected) {
+            return 'creates new bucket file ' + b + ' with ' +
+              plural(seg.to, 'record');
+          }
+          if (seg.from === 0) {
+            return 'creates new bucket file ' + b + ' with ' + seg.to + '/' +
+              seg.expected + ' record(s) so far';
+          }
+          if (seg.to === seg.expected) {
+            return 'appends to ' + b + ', completing it at ' + seg.to + '/' +
+              seg.expected;
+          }
+          return 'appends to ' + b + ', now ' + seg.to + '/' + seg.expected;
+        }).join('; ');
+        const nextCursorSentence = nextCursor === null
+          ? 'The range is exhausted, so nextCursor is absent. '
+          : 'The page stops while records remain in the range, so nextCursor ' +
+            'names the last sent entry in ' + hexBucket(nextCursor) + '; the ' +
+            'next request repeats this range with that cursor. ';
+        const isLastWavePage = g === plan.totalPages - 1;
+        const lastSentence = isLastWavePage
+          ? ' This is the last page of the wave, so ' + requester +
+            '\'s root reaches R_AB.'
+          : '';
+        const nextCursorLine = nextCursor === null
+          ? 'nextCursor: (absent)'
+          : 'nextCursor: ' + cursorText(nextCursor);
+        const segCardLine = '  ' + page.segments.map(seg =>
+          seg.take + '@' + shortBucket(seg.bucket)).join(' + ');
+        const status = statusPair(requester,
+          'pass: fetch wave\npage ' + (g + 1) + '/' + totalPages +
+            ' done; epoch ' + (epochBefore + 1),
+          opts.responderStatus);
+        addStep(Object.assign({
+          phase: opts.phase,
+          title: responder + ' -> ' + requester + ': fetch response page ' +
+            (g + 1) + '/' + totalPages + ' - ' +
+            plural(page.records, 'record') + ' in ' +
+            page.segments.map(seg => hexBucket(seg.bucket)).join(', '),
+          detail:
+            responder + ' streams ' + plural(page.records, 'record') + ' from ' +
+            rangeText(range.start, range.end) + ': ' + segDetail + '. ' +
+            nextCursorSentence + requester + ' decodes each record and calls ' +
+            'insert_batch() as one commit: ' + insertDetail + '. The affected ' +
+            'leaf digests and path to the root are recomputed; ' + requester +
+            '\'s epoch increments ' + epochBefore + ' -> ' + (epochBefore + 1) +
+            '.' + lastSentence,
+          msg: respMsg(responder, requester, 'fetch', [
+            'syncType: "fetch"',
+            'records: ' + page.records,
+            segCardLine,
+            nextCursorLine,
+            'rootHash: ' + opts.responderRoot + '  rootEpoch: ' +
+              opts.responderEpoch,
+            'maxRecords: ' + SCENARIO.syncMaxRecords,
+            'maxBytes: ' + SCENARIO.syncMaxBytes
+          ]),
+          hl: hl,
+          apply: function (state) {
+            const nodeState = state[requester];
+            for (const seg of page.segments) {
+              addRecords(nodeState, seg.bucket, seg.take, opts.originTag,
+                         seg.expected);
+            }
+            nodeState.epoch += 1;
+            nodeState.wave.page = g + 1;
+          }
+        }, status));
+      }
+      cumulative += page.records;
+    }
+  }
+
+  // Generate a compare descent: one request/response pair per exchange in
+  // the plan.  The requester sends its non-empty child indexes; the responder
+  // returns all of its non-empty descendants with hashes.  The requester
+  // queues differing non-leaf children or adds differing leaf buckets to its
+  // pending set.
+  function addCompareSteps(plan, opts) {
+    const requester = opts.requester;
+    const responder = opts.responder;
+    for (let ei = 0; ei < plan.exchanges.length; ei++) {
+      const ex = plan.exchanges[ei];
+
+      // Request step.
+      {
+        const hl = newHighlight();
+        const targetKey = nodeKeyFor(ex.level, ex.pos);
+        if (targetKey) addTreeNodes(hl, responder, 'read', [targetKey]);
+        if (ex.level === SCENARIO.depth) addPath(hl, responder, 'read', [ex.pos]);
+        if (ex.descLevel === SCENARIO.depth) {
+          addPath(hl, requester, 'read',
+                  ex.localChildren.map(idx => ex.base + idx));
+        } else {
+          for (const idx of ex.localChildren) {
+            const key = nodeKeyFor(ex.descLevel, ex.base + idx);
+            if (key) addTreeNodes(hl, requester, 'read', [key]);
+          }
+        }
+        const childTitle = ex.localChildren.length <= 6
+          ? 'children [' + ex.localChildren.join(', ') + ']'
+          : 'children (' + ex.localChildren.length + ' non-empty indexes)';
+        const childrenLines = wrapListLines('children: ', ex.localChildren, 42);
+        const firstNote = (ei === 0 && opts.firstNote) ? opts.firstNote + ' ' : '';
+        const status = statusPair(requester,
+          'pass: compare\nL' + ex.level + ' sent',
+          opts.responderStatus);
+        addStep(Object.assign({
+          phase: opts.phase,
+          title: requester + ' -> ' + responder + ': compare level ' + ex.level +
+            ' pos ' + posText(ex.level, ex.pos) + ' span ' + ex.span + ', ' +
+            childTitle,
+          detail:
+            firstNote + requester + ' pops (level ' + ex.level + ', pos ' +
+            posText(ex.level, ex.pos) + ') from compare_queue and sends ' +
+            'compare with span ' + ex.span + ' = compare_span_for_level(' +
+            ex.level + ') = min(6, 16 - ' + ex.level + '). local ' +
+            'child_values(' + ex.level + ', ' + posText(ex.level, ex.pos) +
+            ', ' + ex.span + ') returns ' +
+            plural(ex.localChildren.length, 'non-empty descendant') +
+            ' at depth ' + ex.descLevel + ': indexes [' +
+            ex.localChildren.join(', ') + ']. The request carries rootHash ' +
+            opts.requesterRoot + ', epoch ' + opts.requesterEpoch +
+            ', treeSizeRecords ' + opts.requesterCount + '.',
+          msg: reqMsg(requester, responder, 'compare', [
+            'syncType: "compare"',
+            'compare: level=' + ex.level + ' pos=' + posText(ex.level, ex.pos) +
+              ' span=' + ex.span,
+            ...childrenLines,
+            'rootHash: ' + opts.requesterRoot + '  rootEpoch: ' +
+              opts.requesterEpoch,
+            'treeSizeRecords: ' + opts.requesterCount
+          ]),
+          hl: hl
+        }, status));
+      }
+
+      // Response step.
+      {
+        const hl = newHighlight();
+        const targetKey = nodeKeyFor(ex.level, ex.pos);
+        if (targetKey) addTreeNodes(hl, responder, 'read', [targetKey]);
+        if (ex.descLevel === SCENARIO.depth) {
+          addPath(hl, responder, 'read', ex.peerEntries.map(e => e.childPos));
+          const localBuckets = new Set(ex.localChildren.map(idx => ex.base + idx));
+          for (const entry of ex.peerEntries) {
+            if (localBuckets.has(entry.childPos)) {
+              addPath(hl, requester, 'read', [entry.childPos]);
+            }
+          }
+        } else {
+          for (const entry of ex.peerEntries) {
+            const key = nodeKeyFor(ex.descLevel, entry.childPos);
+            if (key) addTreeNodes(hl, responder, 'read', [key]);
+            if (ex.localChildren.includes(entry.index) && key) {
+              addTreeNodes(hl, requester, 'read', [key]);
+            }
+          }
+        }
+        if (ex.pendingAdded.length > 0) {
+          markPending(hl, requester, 'write');
+        }
+
+        const n = ex.peerEntries.length;
+        const lines = [
+          'syncType: "compare"',
+          'childHashes: ' + (n === 0 ? '[]' : plural(n, 'entry'))
+        ];
+        if (n > 0 && n <= 4) {
+          for (const entry of ex.peerEntries) {
+            lines.push('  {index: ' + entry.index + ', hash: ' + entry.hash + '}');
+          }
+        } else if (n > 4) {
+          lines.push('  idx ' + ex.peerEntries[0].index + ' -> ' +
+            ex.peerEntries[0].hash);
+          lines.push('  idx ' + ex.peerEntries[1].index + ' -> ' +
+            ex.peerEntries[1].hash);
+          lines.push('  ... ' + (n - 4) + ' more ...');
+          lines.push('  idx ' + ex.peerEntries[n - 2].index + ' -> ' +
+            ex.peerEntries[n - 2].hash);
+          lines.push('  idx ' + ex.peerEntries[n - 1].index + ' -> ' +
+            ex.peerEntries[n - 1].hash);
+        }
+        lines.push('rootHash: ' + opts.responderRoot + '  rootEpoch: ' +
+          opts.responderEpoch);
+
+        const equalIndexes = ex.peerEntries.filter(e => e.equal)
+          .map(e => e.index);
+        const diff = ex.peerEntries.filter(e => !e.equal);
+        let resultSentence;
+        if (diff.length === 0) {
+          resultSentence =
+            'All ' + plural(n, 'returned peer child') +
+            ' match ' + requester + '\'s local values (equal indexes: [' +
+            equalIndexes.join(', ') + ']), so nothing is queued or added to ' +
+            'pending_buckets.';
+        } else if (ex.descLevel === SCENARIO.depth) {
+          const pendingText = diff.map(e => hexBucket(e.childPos)).join(', ');
+          resultSentence =
+            (equalIndexes.length > 0
+              ? plural(equalIndexes.length, 'returned peer leaf') +
+                ' match local values (indexes [' + equalIndexes.join(', ') +
+                ']); '
+              : '') +
+            'differing or missing peer leaves at depth 16 are added to ' +
+            'pending_buckets: ' + pendingText + ' (' +
+            plural(ex.pendingAdded.length, 'new bucket') + ').';
+        } else {
+          const queueList = diff.map(e =>
+            '(L' + ex.descLevel + ', pos ' +
+            posText(ex.descLevel, e.childPos) + ')').join(', ');
+          resultSentence =
+            (equalIndexes.length > 0
+              ? plural(equalIndexes.length, 'returned peer child') +
+                ' match local values (indexes [' + equalIndexes.join(', ') +
+                ']); '
+              : '') +
+            'differing or missing peer children are queued for deeper compare: ' +
+            queueList + '.';
+        }
+        const childValuesSentence = n === 0
+          ? responder + ' has no non-empty descendants under this node, so ' +
+            'childHashes is empty.'
+          : responder + '\'s child_values(' + ex.level + ', ' +
+            posText(ex.level, ex.pos) + ', ' + ex.span + ') returns ' +
+            plural(n, 'non-empty descendant') + ' at depth ' + ex.descLevel +
+            ': indexes [' + ex.peerEntries.map(e => e.index).join(', ') + '].';
+        const status = statusPair(requester,
+          'pass: compare\nqueue ' + ex.queueAfter.length + '; pending ' +
+            ex.pendingAfter.length,
+          opts.responderStatus);
+        const applyPending = ex.pendingAdded.length > 0
+          ? function (state) {
+              for (const bucket of ex.pendingAdded) {
+                state[requester].pending.add(bucket);
+              }
+            }
+          : null;
+        addStep(Object.assign({
+          phase: opts.phase,
+          title: responder + ' -> ' + requester + ': compare response ' +
+            plural(n, 'child') + ' at depth ' + ex.descLevel,
+          detail:
+            childValuesSentence + ' ' + requester + ' compares each returned ' +
+            'peer child with its local subtree. ' +
+            capitalizeFirst(resultSentence) +
+            ' After this exchange compare_queue holds ' + ex.queueAfter.length +
+            ' ' + (ex.queueAfter.length === 1 ? 'node' : 'nodes') + ' (' +
+            queueText(ex.queueAfter) + ') and pending_buckets ' +
+            'holds ' + plural(ex.pendingAfter.length, 'bucket') + '.',
+          msg: respMsg(responder, requester, 'compare', lines),
+          hl: hl,
+          apply: applyPending
+        }, status));
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // 4.1 Probes (both ends send immediately when the connection is up)
+  // ---------------------------------------------------------------------
+  // node/src/NodeSyncDriver.cpp on_peer_established() -> request_pass() ->
+  // start_pass() -> send_probe().  Both nodes are same-shard (mask 0 and
+  // value 0 match), so neither side skips the peer.  The responder path is
+  // dqvn-node.cpp handle_submissions_sync_req() probe branch.
+  {
+    const hl = newHighlight();
+    addTreeNodes(hl, 'B', 'read', ['root']);
+    addStep({
+      phase: 'Connection - probes',
+      title: 'B -> A: probe request (root R_B, ' + B_TOTAL + ' records)',
+      detail:
+        'On connection establishment both ends call request_pass() and send a ' +
+        'submissionsSyncReq_v1 probe immediately, without waiting for discovery. ' +
+        'Node B reports its shard root R_B, local epoch ' + SCENARIO.B.epoch +
+        ', and its ' + B_TOTAL + ' records. The request also gives A the peer ' +
+        'count treeSizeRecords ' + B_TOTAL + ', which A stores for its own ' +
+        'descent choice.',
+      msg: reqMsg('B', 'A', 'probe', [
+        'syncType: "probe"',
+        'rootHash: R_B',
+        'rootEpoch: ' + SCENARIO.B.epoch,
+        'treeSizeRecords: ' + B_TOTAL
+      ]),
+      hl: hl,
+      bStatus: 'pass: probe sent\nawaiting response',
+      aStatus: 'idle before probe arrives'
+    });
+  }
+  {
+    const hl = newHighlight();
+    addTreeNodes(hl, 'A', 'read', ['root']);
+    addStep({
+      phase: 'Connection - probes',
+      title: 'A -> B: probe request (root R_A, ' + A_TOTAL + ' records)',
+      detail:
+        'Node A also sends its probe immediately. It reports root R_A, epoch ' +
+        SCENARIO.A.epoch + ', and treeSizeRecords ' + A_TOTAL + '. The two ' +
+        'probes cross on the link. Each side has at most one outstanding ' +
+        'request on the connection.',
+      msg: reqMsg('A', 'B', 'probe', [
+        'syncType: "probe"',
+        'rootHash: R_A',
+        'rootEpoch: ' + SCENARIO.A.epoch,
+        'treeSizeRecords: ' + A_TOTAL
+      ]),
+      hl: hl,
+      bStatus: 'pass: probe sent\nwaiting for response',
+      aStatus: 'pass: probe sent\nwaiting for response'
+    });
+  }
+  {
+    const hl = newHighlight();
+    addTreeNodes(hl, 'A', 'read', ['root']);
+    addStep({
+      phase: 'Connection - probes',
+      title: 'A -> B: probe response (inSync false)',
+      detail:
+        'A compares B\'s requested root R_B with its own root R_A and answers ' +
+        'inSync: false with R_A and epoch ' + SCENARIO.A.epoch + '. As ' +
+        'responder, A marks that the peer\'s hashes disagreed and arms a 500 ms ' +
+        'reverse-sync debounce (on_sync_request_from_peer); every further ' +
+        'request from B resets it. B now knows A has ' + A_TOTAL +
+        ' records and the roots differ.',
+      msg: respMsg('A', 'B', 'probe', [
+        'syncType: "probe"',
+        'inSync: false',
+        'rootHash: R_A',
+        'rootEpoch: ' + SCENARIO.A.epoch
+      ]),
+      hl: hl,
+      bStatus: 'probe response: roots differ\npeer_records = ' + A_TOTAL,
+      aStatus: 'pass: probe sent\nwaiting for response'
+    });
+  }
+  {
+    const hl = newHighlight();
+    addTreeNodes(hl, 'B', 'read', ['root']);
+    addStep({
+      phase: 'Connection - probes',
+      title: 'B -> A: probe response (inSync false)',
+      detail:
+        'B answers A\'s probe: requester root R_A differs from R_B, so inSync ' +
+        'is false and B returns R_B and epoch ' + SCENARIO.B.epoch + '. A ' +
+        'records the disagreement for its reverse pass too. Both nodes now ' +
+        'run a pass: B has local ' + B_TOTAL + ' against peer ' + A_TOTAL +
+        ' (summary is eligible), while A has local ' + A_TOTAL + ' against ' +
+        'peer ' + B_TOTAL + ' (not < half), so A\'s own descent is ' +
+        'compare-based.',
+      msg: respMsg('B', 'A', 'probe', [
+        'syncType: "probe"',
+        'inSync: false',
+        'rootHash: R_B',
+        'rootEpoch: ' + SCENARIO.B.epoch
+      ]),
+      hl: hl,
+      bStatus: 'roots differ; begin descent\nsummary condition true',
+      aStatus: 'roots differ; begin descent\nsummary condition false'
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // 4.2 B's pass: summary-assisted catch-up
+  // ---------------------------------------------------------------------
+  // should_use_summary() and begin_summary() in NodeSyncDriver.cpp.
+  {
+    const hl = newHighlight();
+    addTreeNodes(hl, 'B', 'read', ['root']);
+    addStep({
+      phase: 'B pass - descent choice',
+      title: 'B chooses a summary sweep because local < half of peer',
+      detail:
+        'should_use_summary() checks the empty-store rule, then the count ' +
+        'rule: peer_records is known from A\'s probe request (' + A_TOTAL +
+        '), local records are ' + B_TOTAL + ', and ' + B_TOTAL + ' < ' +
+        A_TOTAL + ' and ' + B_TOTAL + ' < ' + A_TOTAL + ' - ' + B_TOTAL +
+        ', so local is less than half of peer. Summary is usable ' +
+        '(summary_disabled false, summary_rounds 0 < 3). begin_summary() ' +
+        'increments summary_rounds, sets summary_next_bucket to the shard ' +
+        'start (0x0000), and sweeps fixed 8192-bucket ranges with no adaptive ' +
+        'splitting or pagination.',
+      cardTitle: 'local driver: should_use_summary()',
+      cardLines: [
+        'local_records = ' + B_TOTAL,
+        'peer_records  = ' + A_TOTAL,
+        B_TOTAL + ' < ' + A_TOTAL + ' and ' + B_TOTAL + ' < (' + A_TOTAL +
+          ' - ' + B_TOTAL + ')',
+        'summary_disabled = false',
+        'summary_rounds 0 < 3',
+        '-> begin_summary()',
+        'range width 8192 -> 8 ranges'
+      ],
+      hl: hl,
+      bStatus: 'pass: summary sweep\nround 1, range 1/8',
+      aStatus: 'own pass active\n(compare; shown later)'
+    });
+  }
+
+  // The summary sweep is a loop in the driver: send_summary_next() sends one
+  // range, handle_summary_response() compares the rows, advances
+  // summary_next_bucket, and calls send_summary_next() again.  Generate one
+  // request step and one response step per range so the fixed 8-range sweep
+  // is visible in order.
+  let summaryPendingCount = 0;
+  for (let rangeIndex = 0; rangeIndex < SCENARIO.summaryRangeCount; rangeIndex++) {
+    const range = summaryRange(rangeIndex);
+    const aRows = A_BUCKETS.filter(b => inRange(b, range.start, range.end));
+    const bRows = B_BUCKETS.filter(b => inRange(b, range.start, range.end));
+
+    // Request step.
+    {
+      const hl = newHighlight();
+      if (aRows.length > 0) addPath(hl, 'A', 'read', aRows);
+      setRange(hl, 'A', 'read', range);
+      let detail;
+      if (aRows.length > 0) {
+        detail =
+          'Node B requests per-bucket counts and leaf digests for buckets ' +
+          rangeText(range.start, range.end) + ' (range ' + (rangeIndex + 1) +
+          ' of 8). A summary request carries no rootHash; it names the range, ' +
+          'B\'s epoch ' + SCENARIO.B.epoch + ', and B\'s treeSizeRecords ' +
+          B_TOTAL + '. Node A holds ' + plural(aRows.length, 'non-empty bucket') +
+          ' here: ' + aRows.map(hexBucket).join(', ') + '.';
+      } else if (bRows.length > 0) {
+        detail =
+          'Node B requests summary rows for buckets ' +
+          rangeText(range.start, range.end) + '. Node A has no records in ' +
+          'this range, but B\'s own ' + plural(bRows.length, 'unique bucket') +
+          ' (' + bRows.map(hexBucket).join(', ') + ') lie here. A summary ' +
+          'response reports only the responder\'s buckets; local-only buckets ' +
+          'are handled by A\'s own pass later.';
+      } else {
+        detail =
+          'Node B requests summary rows for buckets ' +
+          rangeText(range.start, range.end) + ' (range ' + (rangeIndex + 1) +
+          ' of 8). The driver still sends every fixed-width range in order; ' +
+          'there is no adaptive splitting and no pagination of summary.';
+      }
+      addStep({
+        phase: 'B pass - summary sweep',
+        title: 'B -> A: summary request for ' + rangeText(range.start, range.end),
+        detail: detail,
+        msg: reqMsg('B', 'A', 'summary', [
+          'syncType: "summary"',
+          'summary: ' + rangeText(range.start, range.end),
+          'rootEpoch: ' + SCENARIO.B.epoch,
+          'treeSizeRecords: ' + B_TOTAL
+        ]),
+        hl: hl,
+        bStatus: 'pass: summary sweep\nrange ' + (rangeIndex + 1) + '/8 sent',
+        aStatus: 'own pass active\n(serving summary)'
+      });
+    }
+
+    // Response step.
+    {
+      const hl = newHighlight();
+      setRange(hl, 'A', 'read', range);
+      setRange(hl, 'B', 'read', range);
+      let lines;
+      let detail;
+      if (aRows.length > 0) {
+        lines = ['summaries: ' + plural(aRows.length, 'row')];
+        for (const b of aRows) {
+          lines.push(hexBucket(b) + ' c=' + A_COUNTS.get(b) + ' ' +
+            digestOf(b));
+        }
+        lines.push('rootHash: R_A  rootEpoch: ' + SCENARIO.A.epoch);
+        addPath(hl, 'A', 'read', aRows);
+        markPending(hl, 'B', 'write');
+        detail =
+          'Node A reads HashTree::summaries(' + rangeText(range.start, range.end) +
+          ') and returns ' + plural(aRows.length, 'row') + ': ' +
+          aRows.map(b => hexBucket(b) + ' count ' + A_COUNTS.get(b) +
+            ' digest ' + digestOf(b)).join('; ') + '. Node B compares each ' +
+          'returned row with its own local summaries for the range: none of ' +
+          'these buckets is local to B and each digest differs from the empty ' +
+          'leaf, so handle_summary_response() adds all ' +
+          plural(aRows.length, 'bucket') + ' to pending_buckets. ' +
+          (bRows.length > 0
+            ? 'B also holds local-only unique buckets in this range (' +
+              bRows.map(hexBucket).join(', ') +
+              '); A did not return them, so they are not queued. '
+            : '') +
+          'A count difference with an equal leaf digest would only be logged.';
+      } else if (bRows.length > 0) {
+        lines = [
+          'summaries: []',
+          'rootHash: R_A  rootEpoch: ' + SCENARIO.A.epoch
+        ];
+        addPath(hl, 'B', 'read', bRows);
+        detail =
+          'Node A returns summaries: []. B reads its own local summaries for ' +
+          'this range: they contain its ' + plural(bRows.length, 'unique bucket') +
+          ' (' + bRows.map(hexBucket).join(', ') + '). ' +
+          'handle_summary_response() iterates only the returned peer rows, so ' +
+          'local-only buckets are NOT queued for fetch. B does not pull its ' +
+          'own records from A; A\'s own pass later pulls them from B.';
+      } else {
+        lines = [
+          'summaries: []',
+          'rootHash: R_A  rootEpoch: ' + SCENARIO.A.epoch
+        ];
+        detail =
+          'Node A returns summaries: []. Node B also has no local buckets in ' +
+          'this range; the comparison leaves pending_buckets unchanged. ' +
+          'summary_next_bucket advances past the range and the driver sends ' +
+          'the next fixed range.';
+      }
+      if (aRows.length > 0) summaryPendingCount += aRows.length;
+      const addPending = aRows.length > 0
+        ? function (state) {
+            for (const bucket of aRows) state.B.pending.add(bucket);
+          }
+        : null;
+      addStep({
+        phase: 'B pass - summary sweep',
+        title: 'A -> B: summary response for ' + rangeText(range.start, range.end) +
+          (aRows.length > 0 ? ' (' + plural(aRows.length, 'row') + ')' : ''),
+        detail: detail,
+        msg: respMsg('A', 'B', 'summary', lines),
+        hl: hl,
+        apply: addPending,
+        bStatus: 'pass: summary sweep\nrange ' + (rangeIndex + 1) + '/8 done' +
+          (aRows.length > 0 ? '; pending ' + summaryPendingCount : ''),
+        aStatus: 'own pass active\n(serving summary)'
+      });
+    }
+  }
+
+  // B's fetch wave: pending A buckets -> contiguous ranges -> pages.
+  addFetchWaveSteps(B_FETCH_PLAN, {
+    requester: 'B',
+    responder: 'A',
+    responderCounts: A_COUNTS,
+    responderRoot: 'R_A',
+    responderEpoch: SCENARIO.A.epoch,
+    responderStatus: 'own pass active\n(serving fetch)',
+    requesterEpochStart: SCENARIO.B.epoch,
+    requesterCountStart: B_TOTAL,
+    originTag: 'A',
+    phase: 'B pass - fetch wave'
+  });
+
+  // finish_fetch_wave() -> begin_descent() -> begin_compare().
+  {
+    const hl = newHighlight();
+    addTreeNodes(hl, 'B', 'read', ['root']);
+    const localAfter = B_TOTAL + A_TOTAL;
+    addStep({
+      phase: 'B pass - re-descent',
+      title: 'B finishes the fetch wave and re-compares; still not equal to A',
+      detail:
+        'finish_fetch_wave() sees ' + A_TOTAL + ' records received and ' +
+        A_TOTAL + ' accepted in the wave, records the attempted_buckets ' +
+        'digests, and checks roots: B\'s R_AB differs from A\'s R_A (the ' +
+        'latest response from A while B fetched still carried R_A). ' +
+        'begin_descent() is called again. Now local records are ' + localAfter +
+        ' and peer_records is ' + A_TOTAL + ', so local is not less than half ' +
+        'of peer; should_use_summary() is false, and begin_compare() queues ' +
+        'the root again. B has not sent its own ' + B_TOTAL + ' records to A: ' +
+        'sync never deletes or pushes, it only pulls peer data.',
+      cardTitle: 'local driver: finish_fetch_wave()',
+      cardLines: [
+        'wave received ' + A_TOTAL + ', accepted ' + A_TOTAL,
+        'root R_AB != peer root R_A',
+        'local ' + localAfter + ', peer ' + A_TOTAL,
+        'should_use_summary: false',
+        '-> begin_compare(level 0,pos 0)',
+        'no delete; no push of B records'
+      ],
+      hl: hl,
+      apply: function (state) {
+        state.B.wave.active = false;
+        state.B.wave.page = B_FETCH_PLAN.totalPages;
+        state.B.wave.total = B_FETCH_PLAN.totalPages;
+      },
+      bStatus: 'pass: compare\nroot queued',
+      aStatus: 'own pass active\n(compare; shown after B)'
+    });
+  }
+
+  // B re-compare: B's union tree against A's original tree.  Note that A
+  // returns interior hashes for the same depth-6 and depth-12 nodes, but they
+  // differ from B's because B now holds extra unique buckets under them, so
+  // B descends all the way to the leaves; at the leaves A's buckets all match.
+  addCompareSteps(B_RE_COMPARE_PLAN, {
+    requester: 'B',
+    responder: 'A',
+    requesterRoot: 'R_AB',
+    requesterEpoch: B_EPOCH_AFTER_FETCH,
+    requesterCount: B_TOTAL + A_TOTAL,
+    responderRoot: 'R_A',
+    responderEpoch: SCENARIO.A.epoch,
+    phase: 'B pass - re-compare',
+    responderStatus: 'own pass active\n(serving compare)',
+    firstNote:
+      'After finish_fetch_wave() sees R_AB still differs from A\'s R_A, ' +
+      'begin_compare() queues the root again.'
+  });
+
+  // complete_pass() for B.
+  {
+    const hl = newHighlight();
+    addPath(hl, 'B', 'read', B_BUCKETS);
+    addStep({
+      phase: 'B pass - completion',
+      title: 'B pass completes: B is a superset of A',
+      detail:
+        'compare_queue and pending_buckets are empty, so complete_pass() ends ' +
+        'B\'s pass: ' + A_TOTAL + ' records received, ' + A_TOTAL +
+        ' changes applied. propagate_after_pass is set because the store ' +
+        'changed, so B requests passes with its other same-shard peers ' +
+        'immediately (none in this two-node example); synced records are ' +
+        'never re-flooded as broadcasts (DQ12). B\'s root R_AB still differs ' +
+        'from A\'s R_A; B keeps its ' + B_TOTAL + ' unique records until A ' +
+        'pulls them in A\'s own pass.',
+      cardTitle: 'local driver: complete_pass()',
+      cardLines: [
+        'B pass complete',
+        'received ' + A_TOTAL + ', accepted ' + A_TOTAL,
+        'B root R_AB != A root R_A',
+        'propagate_after_pass: true',
+        'other same-shard peers: none',
+        'B ' + B_TOTAL + ' unique records stay on B'
+      ],
+      hl: hl,
+      apply: function (state) {
+        state.B.passDone = true;
+      },
+      bStatus: 'pass complete\nreceived ' + A_TOTAL + ', applied ' + A_TOTAL,
+      aStatus: 'own pass active\n(compare; shown next)'
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // 4.4 A's pass: compare descent into B's unique buckets
+  // ---------------------------------------------------------------------
+  // A's pass started at connection setup too; it is serialized after B's here
+  // solely for readability (docs/sync.md section 2 explains the concurrent
+  // live interleaving).  At this point B has completed its pass and its
+  // responses carry R_AB and epoch B_EPOCH_AFTER_FETCH.
+  {
+    const hl = newHighlight();
+    addTreeNodes(hl, 'A', 'read', ['root']);
+    addStep({
+      phase: 'A pass - descent choice',
+      title: 'A starts its own pass: compare descent (not summary)',
+      detail:
+        'A\'s probe crossed at the start and its own pass begins then on a ' +
+        'live link; for readability the walkthrough shows it after B\'s, as ' +
+        'docs/sync.md section 2 does. Both passes run concurrently on the ' +
+        'wire and their frames interleave; each side has at most one ' +
+        'outstanding request. Now B has finished with root R_AB (' +
+        (B_TOTAL + A_TOTAL) + ' records) and A still has root R_A (' +
+        A_TOTAL + ' records). A\'s count is not less than half of B\'s count, ' +
+        'so should_use_summary() is false; begin_compare() queues A\'s root ' +
+        'at (level 0, pos 0).',
+      cardTitle: 'local driver: A pass begins',
+      cardLines: [
+        'A pass (serialized after B)',
+        'A root R_A, B root R_AB',
+        'local ' + A_TOTAL + ', peer ' + B_TOTAL,
+        'should_use_summary: false',
+        '-> begin_compare(level 0,pos 0)'
+      ],
+      hl: hl,
+      bStatus: 'pass complete\n(serving A compare)',
+      aStatus: 'pass: compare\nroot queued'
+    });
+  }
+
+  addCompareSteps(A_PASS_COMPARE_PLAN, {
+    requester: 'A',
+    responder: 'B',
+    requesterRoot: 'R_A',
+    requesterEpoch: SCENARIO.A.epoch,
+    requesterCount: A_TOTAL,
+    responderRoot: 'R_AB',
+    responderEpoch: B_EPOCH_AFTER_FETCH,
+    phase: 'A pass - compare descent',
+    responderStatus: 'pass complete\n(serving compare)',
+    firstNote:
+      'A\'s own pass started at connection setup; for readability it is ' +
+      'shown after B\'s pass, as docs/sync.md section 2 does.'
+  });
+
+  // A's fetch wave: pending B unique buckets -> contiguous ranges -> pages.
+  addFetchWaveSteps(A_FETCH_PLAN, {
+    requester: 'A',
+    responder: 'B',
+    responderCounts: B_COUNTS,
+    responderRoot: 'R_AB',
+    responderEpoch: B_EPOCH_AFTER_FETCH,
+    responderStatus: 'pass complete\n(serving fetch)',
+    requesterEpochStart: SCENARIO.A.epoch,
+    requesterCountStart: A_TOTAL,
+    originTag: 'B',
+    phase: 'A pass - fetch wave'
+  });
+
+  // Final convergence.
+  {
+    const hl = newHighlight();
+    addPath(hl, 'A', 'done', ALL_BUCKETS);
+    addPath(hl, 'B', 'done', ALL_BUCKETS);
+    const totalRecords = A_TOTAL + B_TOTAL;
+    const totalBuckets = A_BUCKETS.length + B_BUCKETS.length;
+    addStep({
+      phase: 'Converged',
+      title: 'Both nodes hold the same ' + totalBuckets + ' buckets and root R_AB',
+      detail:
+        'Both nodes now hold the ' + A_TOTAL + ' A-origin records in ' +
+        plural(A_BUCKETS.length, 'bucket') + ' and the ' + B_TOTAL +
+        ' B-origin unique records in ' + plural(B_BUCKETS.length, 'bucket') +
+        ' (the same three depth-12 regions with random bucket selection): ' +
+        totalRecords + ' records in ' + totalBuckets + ' buckets each, the ' +
+        'same leaf digests and the same root R_AB. A\'s epoch is ' +
+        A_EPOCH_AFTER_FETCH + ' (' + A_FETCH_PLAN.totalPages +
+        ' fetch-page commits) and B\'s is ' + B_EPOCH_AFTER_FETCH + ' (' +
+        B_FETCH_PLAN.totalPages + ' commits); rootEpoch is a local commit ' +
+        'counter, not a network clock, and is never compared (docs/sync.md ' +
+        'section 2). Synced records are not re-flooded: A\'s ' +
+        'propagate_after_pass starts passes only with other same-shard peers ' +
+        '(none here). A later periodic or debounced reverse probe sees ' +
+        'inSync: true and ends with no compare or fetch.',
+      cardTitle: 'final state',
+      cardLines: [
+        'A: ' + totalRecords + ' records, ' + totalBuckets + ' buckets, R_AB',
+        'B: ' + totalRecords + ' records, ' + totalBuckets + ' buckets, R_AB',
+        'roots_equal: true',
+        'epochs: A ' + A_EPOCH_AFTER_FETCH + ', B ' + B_EPOCH_AFTER_FETCH +
+          ' (not compared)',
+        'next probe: inSync: true',
+        'synced records: never re-flooded'
+      ],
+      hl: hl,
+      apply: function (state) {
+        state.A.passDone = true;
+        state.B.passDone = true;
+      },
+      bStatus: 'pass complete\nin sync: R_AB',
+      aStatus: 'pass complete\nin sync: R_AB'
+    });
+  }
+
+  // =========================================================================
+  // 5. Renderer
+  // =========================================================================
+  // Every step is redrawn from the state produced by replaying apply() from
+  // the initial clone through the current step index.  Nothing is animated
+  // with CSS keyframes: the only moving element is the message dot, driven by
+  // the single requestAnimationFrame loop below so Pause freezes it exactly.
+  function computeStateAt(index) {
+    const state = makeInitialState();
+    for (let i = 0; i <= index && i < STEPS.length; i++) {
+      const apply = STEPS[i].apply;
+      if (apply) apply(state);
+      updateRoots(state);
+    }
+    return state;
+  }
+
+  function buildHighlights(hl, side) {
+    const out = {
+      readNodes: new Set(), writeNodes: new Set(), doneNodes: new Set(),
+      readBuckets: new Set(), writeBuckets: new Set(), doneBuckets: new Set(),
+      rangeRead: null, rangeWrite: null,
+      pendingRead: false, pendingWrite: false
+    };
+    for (const mode of ['read', 'write', 'done']) {
+      const slot = hl[mode][side];
+      for (const key of slot.nodes) out[mode + 'Nodes'].add(key);
+      for (const bucket of slot.buckets) out[mode + 'Buckets'].add(bucket);
+      if (slot.range && mode === 'read') out.rangeRead = slot.range;
+      if (slot.range && mode === 'write') out.rangeWrite = slot.range;
+      if (slot.pending) {
+        if (mode === 'read') out.pendingRead = true;
+        if (mode === 'write') out.pendingWrite = true;
+      }
+    }
+    return out;
+  }
+  function nodeHlClass(key, h) {
+    if (h.writeNodes.has(key)) return 'hl-write';
+    if (h.readNodes.has(key)) return 'hl-read';
+    if (h.doneNodes.has(key)) return 'hl-done';
+    return '';
+  }
+  function bucketHlClass(bucket, h) {
+    if (h.writeBuckets.has(bucket)) return 'hl-write';
+    if (h.readBuckets.has(bucket)) return 'hl-read';
+    if (h.doneBuckets.has(bucket)) return 'hl-done';
+    return '';
+  }
+  function formatInt(n) {
+    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+
+  function renderPanel(side, state, step) {
+    const p = PANEL[side];
+    const node = state[side];
+    const h = buildHighlights(step.hl, side);
+    const buckets = [...node.buckets.keys()].sort((a, b) => a - b);
+    let recordCount = 0;
+    let originA = 0;
+    let originB = 0;
+    for (const entry of node.buckets.values()) {
+      recordCount += entry.count;
+      if (entry.origin === 'A') originA += entry.count;
+      else originB += entry.count;
+    }
+
+    let out = '<g>';
+    out += `<rect class="panel-bg" x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="16"/>`;
+    out += `<text class="panel-title" x="${p.x + 20}" y="${p.y + 38}">` +
+      (side === 'A' ? 'Node A' : 'Node B') + '</text>';
+    out += `<text class="panel-stats" x="${p.x + p.w - 20}" y="${p.y + 37}" ` +
+      'text-anchor="end">' + formatInt(recordCount) + ' records | ' +
+      buckets.length + ' buckets</text>';
+    out += `<text class="panel-sub" x="${p.x + 20}" y="${p.y + 61}">root ` +
+      esc(node.root) + ' | shard mask 0x0000 / value 0x0000 | epoch ' +
+      node.epoch + '</text>';
+
+    // Bucket-space strip: 8 equal summary ranges over 0x0000..0xffff.
+    // Segments with local buckets get the "has" fill; a summary request or
+    // response highlights the range segment in read/write colour.
+    const stripX = p.x + 20;
+    const stripY = p.y + 74;
+    const stripW = p.w - 40;
+    const segW = stripW / SCENARIO.summaryRangeCount;
+    for (let i = 0; i < SCENARIO.summaryRangeCount; i++) {
+      const r = summaryRange(i);
+      const has = buckets.some(b => inRange(b, r.start, r.end));
+      let cls = 'seg';
+      if (has) cls += ' has';
+      if (h.rangeRead && h.rangeRead.start <= r.end && h.rangeRead.end >= r.start) {
+        cls += ' hl-read';
+      }
+      if (h.rangeWrite && h.rangeWrite.start <= r.end && h.rangeWrite.end >= r.start) {
+        cls += ' hl-write';
+      }
+      const sx = stripX + i * segW;
+      out += `<rect class="${cls}" x="${sx.toFixed(1)}" y="${stripY}" ` +
+        `width="${(segW - 1).toFixed(1)}" height="22" rx="3"/>`;
+      out += `<text class="strip-label" x="${(sx + segW / 2).toFixed(1)}" ` +
+        `y="${stripY + 15}" text-anchor="middle">#${i}</text>`;
+    }
+    out += `<text class="panel-note" x="${p.x + 20}" y="${p.y + 113}">` +
+      'bucket space 0x0000..0xffff (8 ranges of 8,192 buckets)</text>';
+
+    // Tree layout constants (all relative to panel top-left).
+    const rootCX = PANEL_W / 2;
+    const rootY = 135;
+    const d6Y = 235;
+    const d12Y = 345;
+    const leafY = 430;
+    const rootW = 176, rootH = 52;
+    const d6W = 150, d6H = 46;
+    const d12W = 148, d12H = 44;
+
+    // Derive the sparse Tree: depth 12 groups -> depth 6 parents -> root.
+    const d12Groups = new Map();
+    for (const bucket of buckets) {
+      const pos12 = bucket >> 4;
+      if (!d12Groups.has(pos12)) d12Groups.set(pos12, []);
+      d12Groups.get(pos12).push(bucket);
+    }
+    const d12Positions = [...d12Groups.keys()].sort((a, b) => a - b);
+    const d6Positions = [...new Set(d12Positions.map(pos => pos >> 6))]
+      .sort((a, b) => a - b);
+
+    // Edges first, so boxes and leaf trays draw over their ends.  All
+    // geometry helpers return panel-relative coordinates, so add the panel
+    // origin here.  (Forgetting p.x/p.y drew B's lines left of its panel and
+    // shifted A's lines by (24, 20); that is fixed below.)
+    for (const pos6 of d6Positions) {
+      const x6 = p.x + d6RelX(pos6);
+      const cls6 = nodeHlClass('d6:' + pos6, h);
+      out += `<path class="edge ${cls6}" d="M ${p.x + rootCX} ${p.y + rootY + rootH} ` +
+        `L ${x6.toFixed(1)} ${p.y + d6Y}"/>`;
+    }
+    for (const pos12 of d12Positions) {
+      const x12 = p.x + colRelX(pos12);
+      const parent6 = pos12 >> 6;
+      const x6 = p.x + d6RelX(parent6);
+      const cls12 = nodeHlClass('d12:' + pos12, h);
+      out += `<path class="edge ${cls12}" d="M ${x6.toFixed(1)} ${p.y + d6Y + d6H} ` +
+        `L ${x12.toFixed(1)} ${p.y + d12Y}"/>`;
+      const groupBuckets = d12Groups.get(pos12);
+      let blockCls = '';
+      if (groupBuckets.some(b => h.writeBuckets.has(b))) blockCls = 'hl-write';
+      else if (groupBuckets.some(b => h.readBuckets.has(b))) blockCls = 'hl-read';
+      else if (groupBuckets.some(b => h.doneBuckets.has(b))) blockCls = 'hl-done';
+      const edgeCls = cls12 || blockCls;
+      out += `<path class="edge ${edgeCls}" d="M ${x12.toFixed(1)} ` +
+        `${p.y + d12Y + d12H} L ${x12.toFixed(1)} ${p.y + leafY}"/>`;
+    }
+
+    // Root box.
+    {
+      const cls = nodeHlClass('root', h);
+      const x = p.x + rootCX - rootW / 2;
+      const y = p.y + rootY;
+      out += `<g class="node-box ${cls}">`;
+      out += `<rect x="${x}" y="${y}" width="${rootW}" height="${rootH}" rx="8"/>`;
+      out += `<text class="box-sub" x="${p.x + rootCX}" y="${y + 16}">root depth 0</text>`;
+      out += `<text class="box-main" x="${p.x + rootCX}" y="${y + 36}" ` +
+        'style="font-size:15px">' + esc(node.root) + '</text>';
+      out += '</g>';
+    }
+
+    // Depth-6 boxes.
+    for (const pos6 of d6Positions) {
+      const cls = nodeHlClass('d6:' + pos6, h);
+      const cx = p.x + d6RelX(pos6);
+      const x = cx - d6W / 2;
+      const y = p.y + d6Y;
+      out += `<g class="node-box ${cls}">`;
+      out += `<rect x="${x}" y="${y}" width="${d6W}" height="${d6H}" rx="8"/>`;
+      out += `<text class="box-main" x="${cx}" y="${y + 19}">depth 6 pos ${pos6}</text>`;
+      out += `<text class="box-sub" x="${cx}" y="${y + 35}">hash N6_${pos6}</text>`;
+      out += '</g>';
+    }
+
+    // Depth-12 boxes.
+    for (const pos12 of d12Positions) {
+      const cls = nodeHlClass('d12:' + pos12, h);
+      const cx = p.x + colRelX(pos12);
+      const x = cx - d12W / 2;
+      const y = p.y + d12Y;
+      out += `<g class="node-box ${cls}">`;
+      out += `<rect x="${x}" y="${y}" width="${d12W}" height="${d12H}" rx="8"/>`;
+      out += `<text class="box-main" x="${cx}" y="${y + 18}">depth 12 ` +
+        hexArbitrary(pos12) + '</text>';
+      out += `<text class="box-sub" x="${cx}" y="${y + 34}">hash N12_` +
+        hexArbitrary(pos12) + '</text>';
+      out += '</g>';
+    }
+
+    // Leaf bucket chips: three chips per row under each depth-12 parent.
+    // A chip shows bucket id, count (current/expected while partial), digest
+    // symbol, and an origin dot (blue = A-origin, pink = B-origin).
+    for (const pos12 of d12Positions) {
+      const groupBuckets = d12Groups.get(pos12).slice().sort((a, b) => a - b);
+      const cx = p.x + colRelX(pos12);
+      const rows = Math.ceil(groupBuckets.length / 3);
+      const blockW = 168;
+      const blockH = rows * 40 + (rows - 1) * 4 + 10;
+      const blockX = cx - blockW / 2;
+      const blockY = p.y + leafY;
+      let blockCls = '';
+      if (groupBuckets.some(b => h.writeBuckets.has(b))) blockCls = 'hl-write';
+      else if (groupBuckets.some(b => h.readBuckets.has(b))) blockCls = 'hl-read';
+      else if (groupBuckets.some(b => h.doneBuckets.has(b))) blockCls = 'hl-done';
+      out += `<rect class="leaf-block ${blockCls}" x="${blockX}" y="${blockY}" ` +
+        `width="${blockW}" height="${blockH}" rx="8"/>`;
+      for (let i = 0; i < groupBuckets.length; i++) {
+        const bucket = groupBuckets[i];
+        const entry = node.buckets.get(bucket);
+        const cx2 = blockX + 5 + (i % 3) * 54;
+        const cy2 = blockY + 5 + Math.floor(i / 3) * 44;
+        const partial = entry.count < entry.expected;
+        const cls = bucketHlClass(bucket, h);
+        const countText = partial
+          ? entry.count + '/' + entry.expected
+          : entry.count + ' rec';
+        out += `<g class="chip ${cls}">`;
+        out += `<rect x="${cx2}" y="${cy2}" width="50" height="40" rx="5"` +
+          (partial ? ' class="partial"' : '') + '/>';
+        out += `<text class="chip-b" x="${cx2 + 25}" y="${cy2 + 13}" ` +
+          'text-anchor="middle">' + hexBucket(bucket) + '</text>';
+        out += `<text class="chip-c" x="${cx2 + 25}" y="${cy2 + 25}" ` +
+          'text-anchor="middle">' + countText + '</text>';
+        out += `<text class="chip-d" x="${cx2 + 25}" y="${cy2 + 35}" ` +
+          'text-anchor="middle">' + entry.digest + '</text>';
+        out += `<circle class="${entry.origin === 'A' ? 'origin-a' : 'origin-b'}" ` +
+          `cx="${cx2 + 45}" cy="${cy2 + 34}" r="3"/>`;
+        out += '</g>';
+      }
+    }
+
+    // Pending/wave footer.
+    let footerCls = '';
+    if (h.pendingWrite) footerCls = 'hl-write';
+    else if (h.pendingRead) footerCls = 'hl-read';
+    const fy = p.y + 730;
+    out += `<rect class="footer-box ${footerCls}" x="${p.x + 20}" y="${fy}" ` +
+      'width="580" height="105" rx="9"/>';
+    out += `<text class="footer-label" x="${p.x + 32}" y="${fy + 20}">` +
+      'pending fetch / fetch wave</text>';
+    let pendingLine;
+    if (node.pending.size > 0) {
+      pendingLine = 'pending fetch: ' + compressBuckets(node.pending);
+    } else if (node.wave.total > 0) {
+      const stateText = node.wave.active
+        ? 'active'
+        : (node.wave.page >= node.wave.total ? 'complete' : 'idle');
+      pendingLine = 'wave: page ' + node.wave.page + '/' + node.wave.total +
+        ' (' + stateText + ')';
+    } else {
+      pendingLine = 'pending fetch: none';
+    }
+    out += `<text class="footer-text" x="${p.x + 32}" y="${fy + 43}">` +
+      esc(pendingLine) + '</text>';
+    out += `<text class="footer-text" x="${p.x + 32}" y="${fy + 64}">origins: ` +
+      'A ' + formatInt(originA) + ' records | B ' + formatInt(originB) +
+      ' records</text>';
+    out += `<text class="footer-text" x="${p.x + 32}" y="${fy + 85}">` +
+      'local epoch ' + node.epoch + ' | ' + buckets.length + ' bucket file(s)' +
+      '</text>';
+    out += '</g>';
+    return out;
+  }
+
+  function renderStatusBox(x, y, w, h, title, text) {
+    let out = `<rect class="status-bg" x="${x}" y="${y}" width="${w}" height="${h}" rx="10"/>`;
+    out += `<text class="status-title" x="${x + 12}" y="${y + 20}">${esc(title)}</text>`;
+    const lines = splitLines(text);
+    for (let i = 0; i < lines.length && i < 4; i++) {
+      out += `<text class="status-text" x="${x + 12}" y="${y + 40 + i * 15}">` +
+        esc(lines[i]) + '</text>';
+    }
+    return out;
+  }
+
+  // Centre lane geometry.  Panels occupy x 24..644 and 956..1576; the link
+  // lane is the 312 px between them.  Request arrows run on the lane's single
+  // y line in the direction from->to; the message card shows fields verbatim.
+  const LANE_X = 656;
+  const LANE_W = 288;
+  const ARROW_Y = 142;
+  const ARROW_A_TO_B_X1 = 660, ARROW_A_TO_B_X2 = 940;
+
+  function renderCenter(state, step) {
+    const cx = 800;
+    let out = '<g>';
+    out += `<text class="lane-title" x="${cx}" y="44">node-to-node link</text>`;
+    out += `<text class="lane-sub" x="${cx}" y="63">same shard: mask 0x0000, value 0x0000</text>`;
+    out += `<text class="lane-sub" x="${cx}" y="80">one hop, signed, never relayed</text>`;
+
+    if (step.msg) {
+      const m = step.msg;
+      const fromA = m.from === 'A';
+      const x1 = fromA ? ARROW_A_TO_B_X1 : ARROW_A_TO_B_X2;
+      const x2 = fromA ? ARROW_A_TO_B_X2 : ARROW_A_TO_B_X1;
+      const color = m.kind === 'request' ? '#38bdf8' : '#c084fc';
+      const marker = m.kind === 'request' ? 'arrow-req' : 'arrow-resp';
+      const label = (m.kind === 'request' ? 'REQUEST' : 'RESPONSE') +
+        ' - ' + m.type;
+      out += `<text class="msg-label" x="${cx}" y="${ARROW_Y - 12}" ` +
+        `fill="${color}">${esc(label)}</text>`;
+      out += `<line x1="${x1}" y1="${ARROW_Y}" x2="${x2}" y2="${ARROW_Y}" ` +
+        `stroke="${color}" stroke-width="8" opacity="0.14"/>`;
+      out += `<line x1="${x1}" y1="${ARROW_Y}" x2="${x2}" y2="${ARROW_Y}" ` +
+        `stroke="${color}" stroke-width="3" marker-end="url(#${marker})"/>`;
+      out += `<circle id="msgDot" cx="${x1}" cy="${ARROW_Y}" r="4.5" ` +
+        'fill="#ffffff" stroke="#0b1220" stroke-width="1"/>';
+    }
+
+    // Message / local-decision card.
+    const cardTitle = step.msg
+      ? (step.msg.type + ' - ' + step.msg.syncType)
+      : (step.cardTitle || 'local driver');
+    const lines = step.msg ? step.msg.lines : step.cardLines;
+    out += `<rect class="card-bg" x="${LANE_X}" y="162" width="${LANE_W}" ` +
+      'height="238" rx="12"/>';
+    out += `<text class="card-title" x="${LANE_X + 16}" y="184">` +
+      esc(cardTitle) + '</text>';
+    for (let i = 0; i < lines.length && i < 14; i++) {
+      out += `<text class="card-text" x="${LANE_X + 16}" y="${204 + i * 13.5}">` +
+        esc(lines[i]) + '</text>';
+    }
+
+    // Pass-state boxes make the two concurrent passes legible while the
+    // walkthrough serializes them.
+    out += renderStatusBox(LANE_X, 414, LANE_W, 112, 'Node B pass', step.bStatus);
+    out += renderStatusBox(LANE_X, 538, LANE_W, 112, 'Node A pass', step.aStatus);
+
+    out += `<text class="lane-note" x="${cx}" y="678">Both sides send probes on connect and run their passes</text>`;
+    out += `<text class="lane-note" x="${cx}" y="696">concurrently. For readability this walkthrough shows B's pass,</text>`;
+    out += `<text class="lane-note" x="${cx}" y="714">then A's pass, as docs/sync.md does. Each side has at most</text>`;
+    out += `<text class="lane-note" x="${cx}" y="732">one outstanding sync request on the connection.</text>`;
+    out += '</g>';
+    return out;
+  }
+
+  // =========================================================================
+  // 6. Controls and playback loop
+  // =========================================================================
+  const svgDynamic = document.getElementById('dynamic');
+  const stepNowEl = document.getElementById('stepNow');
+  const stepTotalEl = document.getElementById('stepTotal');
+  const phaseEl = document.getElementById('phaseLabel');
+  const titleEl = document.getElementById('stepTitle');
+  const detailEl = document.getElementById('stepDetail');
+  const prevBtn = document.getElementById('prevBtn');
+  const playBtn = document.getElementById('playBtn');
+  const nextBtn = document.getElementById('nextBtn');
+  const restartBtn = document.getElementById('restartBtn');
+  const delayRange = document.getElementById('delayRange');
+  const delayLabel = document.getElementById('delayLabel');
+  const stepRange = document.getElementById('stepRange');
+  const stepRangeLabel = document.getElementById('stepRangeLabel');
+
+  let current = 0;
+  let playing = false;
+  let delayMs = 1600;
+  let stepElapsed = 0;
+  let arrowPhase = 0;
+  let lastTs = 0;
+  let currentArrow = null;
+
+  function updateDot() {
+    if (!currentArrow) return;
+    const dot = document.getElementById('msgDot');
+    if (!dot) return;
+    const x = currentArrow.x1 + (currentArrow.x2 - currentArrow.x1) * arrowPhase;
+    dot.setAttribute('cx', x.toFixed(1));
+  }
+
+  function updateButtons() {
+    prevBtn.disabled = current <= 0;
+    nextBtn.disabled = current >= STEPS.length - 1;
+    if (playing) playBtn.textContent = 'Pause';
+    else if (current >= STEPS.length - 1) playBtn.textContent = 'Replay';
+    else playBtn.textContent = 'Play';
+    stepNowEl.textContent = String(current + 1);
+    stepTotalEl.textContent = String(STEPS.length);
+    stepRange.min = String(1);
+    stepRange.max = String(STEPS.length);
+    stepRange.value = String(current + 1);
+    stepRangeLabel.textContent = (current + 1) + ' / ' + STEPS.length;
+  }
+
+  function render() {
+    const step = STEPS[current];
+    const state = computeStateAt(current);
+    let html = '';
+    html += renderPanel('A', state, step);
+    html += renderPanel('B', state, step);
+    html += renderCenter(state, step);
+    svgDynamic.innerHTML = html;
+
+    phaseEl.textContent = step.phase;
+    titleEl.textContent = step.title;
+    detailEl.textContent = step.detail;
+
+    if (step.msg) {
+      const fromA = step.msg.from === 'A';
+      currentArrow = {
+        x1: fromA ? ARROW_A_TO_B_X1 : ARROW_A_TO_B_X2,
+        x2: fromA ? ARROW_A_TO_B_X2 : ARROW_A_TO_B_X1
+      };
+    } else {
+      currentArrow = null;
+    }
+    updateDot();
+    updateButtons();
+  }
+
+  function setCurrent(index) {
+    current = Math.max(0, Math.min(STEPS.length - 1, index));
+    stepElapsed = 0;
+    arrowPhase = 0;
+    render();
+  }
+
+  function togglePlay() {
+    if (playing) {
+      playing = false;
+    } else {
+      if (current >= STEPS.length - 1) {
+        setCurrent(0);
+      }
+      playing = true;
+      stepElapsed = 0;
+    }
+    updateButtons();
+  }
+
+  function stepBy(delta) {
+    playing = false;
+    setCurrent(current + delta);
+  }
+
+  function frame(ts) {
+    if (!lastTs) lastTs = ts;
+    const dt = Math.min(120, ts - lastTs);
+    lastTs = ts;
+    if (playing) {
+      stepElapsed += dt;
+      arrowPhase = (arrowPhase + dt / 1100) % 1;
+      updateDot();
+      if (stepElapsed >= delayMs) {
+        if (current < STEPS.length - 1) {
+          setCurrent(current + 1);
+        } else {
+          playing = false;
+          updateButtons();
+        }
+      }
+    }
+    window.requestAnimationFrame(frame);
+  }
+
+  function updateDelayLabel() {
+    delayMs = Number(delayRange.value);
+    delayLabel.textContent = (delayMs / 1000).toFixed(1) + ' s';
+  }
+
+  prevBtn.addEventListener('click', function () { stepBy(-1); });
+  nextBtn.addEventListener('click', function () { stepBy(1); });
+  playBtn.addEventListener('click', togglePlay);
+  restartBtn.addEventListener('click', function () {
+    playing = false;
+    setCurrent(0);
+  });
+  delayRange.addEventListener('input', updateDelayLabel);
+  stepRange.addEventListener('input', function () {
+    playing = false;
+    setCurrent(Number(stepRange.value) - 1);
+  });
+
+  document.addEventListener('keydown', function (event) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const tag = event.target && event.target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (event.key === ' ') {
+      event.preventDefault();
+      togglePlay();
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      stepBy(-1);
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      stepBy(1);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      playing = false;
+      setCurrent(0);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      playing = false;
+      setCurrent(STEPS.length - 1);
+    }
+  });
+
+  updateDelayLabel();
+  setCurrent(0);
+  window.requestAnimationFrame(frame);
+
+})();
+</script>
+</body>
+</html>
