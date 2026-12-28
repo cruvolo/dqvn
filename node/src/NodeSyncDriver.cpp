@@ -40,6 +40,15 @@ namespace
 // complete" without adding a session-end message.
 constexpr int kReverseSyncDebounceMs = 500;
 
+// A compare response that leaves this many nodes queued is a broad
+// disagreement; switch to a summary sweep over the shard instead of
+// descending each subtree with compares.
+constexpr std::size_t kSummaryFanoutThreshold = 8;
+
+// Cap summary rounds within one pass so a peer whose data never converges
+// falls back to compare and the no-progress rules rather than looping.
+constexpr unsigned kMaxSummaryRounds = 3;
+
 // The compare span for a node at `level`: at most six levels (64 child
 // references per response) and never past the leaves.  The span does not depend
 // on record counts, so both peers agree on it for a given level.
@@ -107,6 +116,8 @@ request_kind_name(int kind)
         return "compare";
     case 3:
         return "fetch";
+    case 4:
+        return "summary";
     }
     return "unknown";
 }
@@ -118,7 +129,8 @@ enum class NodeSyncDriver::RequestKind
     none,
     probe,
     compare,
-    fetch
+    fetch,
+    summary
 };
 
 struct NodeSyncDriver::PeerState
@@ -157,6 +169,11 @@ struct NodeSyncDriver::PeerState
     dqvn::Hash256 peer_root;
     uint64_t peer_epoch = 0;
 
+    // The peer's record count from its latest sync request, when one has
+    // arrived on this connection.  Used to choose summary catch-up.
+    bool peer_records_known = false;
+    uint64_t peer_records = 0;
+
     // Compare descent state: the node the outstanding compare asks about, the
     // pending nodes to ask about, and the leaf buckets a disagreeing compare
     // found whose peer records are to be fetched.
@@ -170,6 +187,16 @@ struct NodeSyncDriver::PeerState
     // so a bucket whose records we already held (we are the superset) is not
     // fetched again for the same peer digest.
     std::map<uint16_t, dqvn::Hash256> attempted_buckets;
+
+    // Summary sweep state: the next bucket range to ask for and the range
+    // currently in flight.  The sweep covers the shard in fixed ranges of at
+    // most syncMaxBuckets, with no adaptive splitting on an oversized response
+    // (a refused summary range falls back to compare).
+    bool summary_disabled = false;
+    unsigned summary_rounds = 0;
+    uint32_t summary_next_bucket = 0;
+    uint16_t summary_start = 0;
+    uint16_t summary_end = 0;
 
     // Fetch wave state: the buckets this wave is fetching, the contiguous
     // ranges they were grouped into, the range and cursor in flight, and the
@@ -333,7 +360,8 @@ NodeSyncDriver::on_reverse_timer(const std::string& peer_id,
 
 void
 NodeSyncDriver::on_sync_request_from_peer(const std::string& peer_id,
-                                          bool hashes_disagreed)
+                                          bool hashes_disagreed,
+                                          uint64_t peer_records)
 {
     const auto it = peers_.find(peer_id);
     if (it == peers_.end())
@@ -341,6 +369,8 @@ NodeSyncDriver::on_sync_request_from_peer(const std::string& peer_id,
     PeerState& peer = *it->second;
     if (!peer.same_shard)
         return;
+    peer.peer_records = peer_records;
+    peer.peer_records_known = true;
     if (hashes_disagreed)
         peer.reverse_needed = true;
     if (peer.reverse_needed)
@@ -401,6 +431,10 @@ NodeSyncDriver::start_pass(PeerState& peer)
     peer.fetch_ranges.clear();
     peer.fetch_cursor.clear();
     peer.no_progress_rounds = 0;
+    peer.summary_rounds = 0;
+    peer.summary_next_bucket = 0;
+    peer.summary_start = 0;
+    peer.summary_end = 0;
     peer.waiting = RequestKind::none;
     peer.outstanding_msg_id.clear();
     Log::info() << "sync: peer " << peer.peer_id << ": starting sync pass";
@@ -423,6 +457,9 @@ NodeSyncDriver::complete_pass(PeerState& peer)
     peer.wave_buckets.clear();
     peer.fetch_ranges.clear();
     peer.fetch_cursor.clear();
+    peer.summary_next_bucket = 0;
+    peer.summary_start = 0;
+    peer.summary_end = 0;
 
     if (propagate) {
         // DQ12: after a sync that changed the store, start a pass with the
@@ -465,6 +502,9 @@ NodeSyncDriver::abort_pass(PeerState& peer,
     peer.wave_buckets.clear();
     peer.fetch_ranges.clear();
     peer.fetch_cursor.clear();
+    peer.summary_next_bucket = 0;
+    peer.summary_start = 0;
+    peer.summary_end = 0;
     if (unavailable)
         peer.unavailable = true;
 }
@@ -513,6 +553,135 @@ NodeSyncDriver::send_probe(PeerState& peer)
     } catch (const std::exception& e) {
         abort_pass(peer, std::string("could not build probe request: ") + e.what());
     }
+}
+
+bool
+NodeSyncDriver::can_use_summary(const PeerState& peer) const
+{
+    return !peer.summary_disabled && peer.summary_rounds < kMaxSummaryRounds;
+}
+
+bool
+NodeSyncDriver::should_use_summary(const PeerState& peer) const
+{
+    if (!can_use_summary(peer))
+        return false;
+    const uint64_t local_records = store_.stats().records;
+    // An empty store has no local subtrees to compare against, so the whole
+    // shard has to be discovered.
+    if (local_records == 0)
+        return true;
+    // When the peer's count is known and the local store has less than half as
+    // many records, the counts differ by more than 50 percent and a summary
+    // sweep finds every differing bucket in one pass over the bucket space.
+    if (peer.peer_records_known && local_records < peer.peer_records
+        && local_records < peer.peer_records - local_records)
+        return true;
+    return false;
+}
+
+void
+NodeSyncDriver::begin_descent(PeerState& peer)
+{
+    if (should_use_summary(peer))
+        begin_summary(peer);
+    else
+        begin_compare(peer);
+}
+
+void
+NodeSyncDriver::begin_summary(PeerState& peer)
+{
+    peer.compare_queue.clear();
+    peer.pending_buckets.clear();
+    ++peer.summary_rounds;
+    peer.summary_next_bucket = store_.shard().first_bucket();
+    Log::debug() << "sync: peer " << peer.peer_id
+                 << ": starting summary sweep (round " << peer.summary_rounds
+                 << ", local records " << store_.stats().records << ")";
+    send_summary_next(peer);
+}
+
+void
+NodeSyncDriver::send_summary_next(PeerState& peer)
+{
+    try {
+        const dqvn::HashTree::ShardMask shard = store_.shard();
+        const uint32_t last_bucket = static_cast<uint32_t>(shard.first_bucket())
+            + shard.bucket_count() - 1;
+        if (peer.summary_next_bucket > last_bucket) {
+            if (!peer.pending_buckets.empty())
+                start_fetch_wave(peer);
+            else
+                complete_pass(peer);
+            return;
+        }
+        const uint32_t remaining = last_bucket - peer.summary_next_bucket + 1;
+        const uint32_t width = static_cast<uint32_t>(
+            std::min<uint64_t>(max_buckets_, remaining));
+        const uint32_t start = peer.summary_next_bucket;
+        const uint32_t end = start + width - 1;
+        peer.summary_start = static_cast<uint16_t>(start);
+        peer.summary_end = static_cast<uint16_t>(end);
+
+        const dqvn::HashTree::ShardMask current = store_.shard();
+        auto req = std::make_unique<dqvn::SubmissionsSyncReqPayload>();
+        fill_request_common(*req, store_, current);
+        req->syncType = "summary";
+        dqvn::SyncSummaryRequest body;
+        body.bucketStart = peer.summary_start;
+        body.bucketEnd = peer.summary_end;
+        req->summary = std::move(body);
+        if (!send_request(peer, std::move(req), RequestKind::summary))
+            abort_pass(peer, "could not send summary request");
+    } catch (const std::exception& e) {
+        abort_pass(peer, std::string("could not build summary request: ") + e.what());
+    }
+}
+
+void
+NodeSyncDriver::handle_summary_response(
+    PeerState& peer,
+    const dqvn::SubmissionsSyncRespPayload& resp)
+{
+    if (!resp.summaries) {
+        abort_pass(peer, "summary response has no summaries array");
+        return;
+    }
+    std::vector<dqvn::HashTree::BucketSummary> local_rows;
+    store_.summaries(peer.summary_start, peer.summary_end, local_rows);
+    std::map<uint16_t, dqvn::HashTree::BucketSummary> local_by_bucket;
+    for (const dqvn::HashTree::BucketSummary& row : local_rows)
+        local_by_bucket.emplace(row.bucket, row);
+
+    for (const dqvn::SyncBucketSummary& row : *resp.summaries) {
+        if (row.bucket < peer.summary_start || row.bucket > peer.summary_end) {
+            abort_pass(peer,
+                       "summary response bucket " + std::to_string(row.bucket)
+                           + " is outside the requested range");
+            return;
+        }
+        const dqvn::Hash256 peer_digest = dqvn::Hash256::from_base64(row.leafDigest);
+        const auto local_it = local_by_bucket.find(row.bucket);
+        if (local_it != local_by_bucket.end()
+            && local_it->second.leaf_digest == peer_digest) {
+            if (local_it->second.count != row.count) {
+                Log::debug() << "sync: peer " << peer.peer_id << ": summary bucket "
+                             << row.bucket << " has matching leaf digest but peer "
+                             << "count " << row.count << " differs from local "
+                             << local_it->second.count;
+            }
+            continue;
+        }
+        const auto attempted = peer.attempted_buckets.find(row.bucket);
+        if (attempted != peer.attempted_buckets.end()
+            && attempted->second == peer_digest)
+            continue;
+        peer.pending_buckets[row.bucket] = peer_digest;
+    }
+
+    peer.summary_next_bucket = static_cast<uint32_t>(peer.summary_end) + 1;
+    send_summary_next(peer);
 }
 
 void
@@ -788,10 +957,10 @@ NodeSyncDriver::finish_fetch_wave(PeerState& peer)
         complete_pass(peer);
         return;
     }
-    // Re-run the compare descent: buckets fetched in this wave are skipped
-    // through attempted_buckets when the peer's leaf digest is unchanged, so
-    // the descent only finds what still differs.
-    begin_compare(peer);
+    // Re-run the descent: buckets fetched in this wave are skipped through
+    // attempted_buckets when the peer's leaf digest is unchanged, so the next
+    // compare or summary only finds what still differs.
+    begin_descent(peer);
 }
 
 void
@@ -834,7 +1003,7 @@ NodeSyncDriver::on_sync_response(const std::string& peer_id,
                 complete_pass(peer);
                 return;
             }
-            begin_compare(peer);
+            begin_descent(peer);
             return;
         }
 
@@ -846,7 +1015,24 @@ NodeSyncDriver::on_sync_response(const std::string& peer_id,
             handle_compare_response(peer, resp);
             if (!peer.pass_active)
                 return;
+            if (peer.compare_queue.size() >= kSummaryFanoutThreshold
+                && can_use_summary(peer)) {
+                Log::debug() << "sync: peer " << peer_id << ": compare fan-out "
+                             << peer.compare_queue.size()
+                             << " node(s); switching to summary sweep";
+                begin_summary(peer);
+                return;
+            }
             send_compare_next(peer);
+            return;
+        }
+
+        if (waiting == RequestKind::summary) {
+            if (resp.syncType != "summary") {
+                abort_pass(peer, "expected a summary response, got " + resp.syncType);
+                return;
+            }
+            handle_summary_response(peer, resp);
             return;
         }
 
@@ -876,6 +1062,17 @@ NodeSyncDriver::on_sync_error(const std::string& peer_id,
     if (!peer.pass_active || err.inResponseTo != peer.outstanding_msg_id)
         return;
     const int error_num = err.errorNum;
+    if (peer.waiting == RequestKind::summary
+        && error_num == dqvn::ERR_SYNC_RANGE_INVALID) {
+        Log::warn() << "sync: peer " << peer_id
+                    << ": summary request refused (" << dqvn::sanitize_log_text(err.errorMsg)
+                    << "); falling back to compare";
+        peer.summary_disabled = true;
+        peer.waiting = RequestKind::none;
+        peer.outstanding_msg_id.clear();
+        begin_compare(peer);
+        return;
+    }
     if (error_num == dqvn::ERR_SYNC_UNAVAILABLE) {
         abort_pass(peer, "peer does not serve this shard: " + err.errorMsg, true);
     } else if (error_num == dqvn::ERR_SYNC_RANGE_INVALID) {

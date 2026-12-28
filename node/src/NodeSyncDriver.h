@@ -97,12 +97,13 @@ public:
                        const dqvn::ErrorPayload& err);
 
     // A submissionsSyncReq_v1 from `peer_id` was answered; `hashes_disagreed`
-    // is true when the requester's root hash (probe/compare) or the served
-    // fetch records showed that its tree differed from ours.  Called for every
-    // answered sync request so the reverse-sync debounce follows the whole
-    // transaction.
+    // is true when the requester's root hash (probe/compare), count mismatch or
+    // served fetch records showed that its tree differed from ours.  Called for
+    // every answered sync request so the reverse-sync debounce follows the
+    // whole transaction.  `peer_records` is the requester's treeSizeRecords.
     void on_sync_request_from_peer(const std::string& peer_id,
-                                   bool hashes_disagreed);
+                                   bool hashes_disagreed,
+                                   uint64_t peer_records);
 
     // The store resumed after a quiesce: query every same-shard peer.
     void on_store_resumed();
@@ -122,6 +123,13 @@ private:
                     bool unavailable = false);
 
     void send_probe(PeerState& peer);
+    bool can_use_summary(const PeerState& peer) const;
+    bool should_use_summary(const PeerState& peer) const;
+    void begin_descent(PeerState& peer);
+    void begin_summary(PeerState& peer);
+    void send_summary_next(PeerState& peer);
+    void handle_summary_response(PeerState& peer,
+                                 const dqvn::SubmissionsSyncRespPayload& resp);
     void begin_compare(PeerState& peer);
     void send_compare_next(PeerState& peer);
     void handle_compare_response(PeerState& peer,
@@ -151,7 +159,7 @@ private:
     NodeState& node_;
     dqvn::HashTree& store_;
     int sync_interval_sec_ = 300;
-    std::size_t max_buckets_ = 512;
+    std::size_t max_buckets_ = 8192;
     SendToPeer send_callback_;
     std::map<std::string, std::unique_ptr<PeerState>> peers_;
 };

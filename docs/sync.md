@@ -232,6 +232,27 @@ bucket to fetch.  A's local child index 0 (`0x12a0`, which B lacks) is not fetch
 in this direction.  The compare queue is now empty and the fetchable set is not,
 so A starts a fetch wave.
 
+### 3.1 Summary-assisted catch-up
+
+For a broad gap a compare descent can still queue many subtrees.  The driver instead runs
+a summary sweep when:
+
+- the local store is empty;
+- the peer's record count, learned from its sync requests, is more than twice the local
+  count; or
+- a compare response leaves at least eight subtrees queued.
+
+A sweep requests the shard's bucket range in fixed ranges of at most
+`node.syncMaxBuckets` buckets (default 8192, so eight requests cover the unsharded tree) and
+compares each returned `(bucket, count, leafDigest)` with the local
+`HashTree::summaries()` rows for the same range.  A bucket missing locally or with a
+different leaf digest joins the pending fetch set; a count difference with an equal leaf
+digest is only logged.  The driver then runs the normal fetch wave.  There is no adaptive
+splitting or summary pagination: if the responder refuses a summary range with
+`ERR_SYNC_RANGE_INVALID` (for example because its `syncMaxBuckets` is smaller), the driver
+disables summary for that connection and falls back to the compare descent rather than
+aborting the pass.
+
 ## 4. Fetch and the first change to A
 
 A asks for the range containing the diverging bucket.  The request carries no
@@ -390,8 +411,9 @@ by entry id and time register.
 ### 6.2 Reverse sync after serving a peer
 
 When a node answers a peer's sync request and the peer's merkle tree disagrees
-with ours -- its probe or compare carries a different `rootHash`, or a fetch
-response sends records -- the responder marks a reverse pass for that peer.  Each
+with ours -- its probe or compare carries a different `rootHash`, a summary
+request carries a different `treeSizeRecords`, or a fetch response sends records
+-- the responder marks a reverse pass for that peer.  Each
 subsequent sync request from that peer resets a 500 ms debounce timer; when the
 peer's requests stop, the node probes the peer and runs its own compare/fetch
 pass.  That is what lets a peer that initiated only one direction finish with both

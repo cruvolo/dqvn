@@ -151,7 +151,7 @@
     "syncMaxBytes": 972800,
 
     // Most bucket ranges one sync request may ask for at a time.
-    "syncMaxBuckets": 512,
+    "syncMaxBuckets": 8192,
 
     // How long a node that paused its store for an export waits for the resume
     // before it writes again.  The reply is the handshake; this is the safety

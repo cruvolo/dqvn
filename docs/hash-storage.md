@@ -1246,7 +1246,7 @@ the remaining depth.
   is what makes two partially partitioned nodes converge in one session rather than two.
 
 **Phase C -- leaf transfer.** The requester asks for bucket ranges
-(`bucketStart..bucketEnd`, at most `node.syncMaxBuckets` per request, default 512) and the
+(`bucketStart..bucketEnd`, at most `node.syncMaxBuckets` per request, default 8192) and the
 responder streams the matching entries with pagination per DQ7: a budget of
 `node.syncMaxRecords` and `node.syncMaxBytes`, a cursor in the response, and the rule that one
 record over budget is still sent so a large record cannot wedge the walk. Records are inserted
@@ -1264,6 +1264,21 @@ through the normal `insert_or_append` path of the receiver, with the merge rules
 The local `(matchHash, revision, fingerprint)` NACK is deliberately not applied on the sync
 path: refusing there would let two nodes that received different framings keep different sets
 forever. Records are not re-flooded (DQ12).
+
+**Summary-assisted catch-up.** The driver uses the summary mode instead of the compare
+descent when the local store is empty, when the peer's count is known from its requests and
+the local store holds less than half as many records, or when a compare response leaves at
+least eight subtrees queued. A summary sweep asks for the shard's bucket space in fixed
+ranges of at most `node.syncMaxBuckets` buckets (default 8192; eight requests cover the
+unsharded tree) with no adaptive splitting or pagination. The requester compares each
+returned `(bucket, count, leafDigest)` row with its own `HashTree::summaries()` output for
+the same range; a missing bucket or differing leaf digest becomes a pending bucket for the
+normal fetch wave, and a count difference with an equal digest is logged only. A summary
+request carries no `rootHash`, so the responder uses a `treeSizeRecords` mismatch as its
+disagreement signal for reverse sync. A summary range refused with
+`ERR_SYNC_RANGE_INVALID` disables summary for that connection's passes and falls back to
+the compare descent, so a requester with a wider `syncMaxBuckets` than the responder does
+not abort the session.
 
 **Correction and termination.** After inserting a response batch, the receiver recomputes its
 affected leaf digests and its root. If the root now equals the peer's, the session is in sync;
@@ -2615,7 +2630,7 @@ proposals for review, not edits made to those files:
   `node.bucketIndexCacheMiB` (64), `node.maxEntriesPerBucket` (1000000),
   `node.compactionThreshold` (20, a percentage), `node.maxBucketBytes` (64 MiB),
   `node.checkpointJournalMiB` (16), `node.checkpointIntervalSec` (300),
-  `node.syncMaxBuckets` (512), and the ones the plan already names (`node.storeMinFreeMiB`,
+  `node.syncMaxBuckets` (8192), and the ones the plan already names (`node.storeMinFreeMiB`,
   `node.storeMaxMiB`, `node.syncMaxRecords`, `node.syncMaxBytes`). Each needs a default in
   `config-default.jsonc` and a test in `test_config.cpp`, per the plan's own rule.
   `node.storeMinFreeMiB` and `node.storeMaxMiB` are read and enforced by the store (7.3,

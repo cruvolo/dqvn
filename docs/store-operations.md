@@ -248,7 +248,7 @@ Sync and transport:
 | `node.syncInterval` | 300 | Seconds between periodic same-shard sync passes per peer |
 | `node.syncMaxRecords` | 250 | Record budget per sync fetch response |
 | `node.syncMaxBytes` | 972800 | Byte budget per sync fetch response (950 KiB) |
-| `node.syncMaxBuckets` | 512 | Most bucket ranges one sync request may ask for |
+| `node.syncMaxBuckets` | 8192 | Most bucket ranges one sync request may ask for |
 | `node.maxTtl`, `node.maxNodes`, `node.maxClients` | | Other transport limits; see `config-default.jsonc` |
 
 QSL, catch-up and key query (M6):

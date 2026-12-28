@@ -879,7 +879,7 @@ and the getters/setters follow the existing patterns:
  * `node.syncInterval` (300)
  * `node.syncMaxRecords` (250)
  * `node.syncMaxBytes` (950 KiB)
- * `node.syncMaxBuckets` (512)
+ * `node.syncMaxBuckets` (8192)
  * `node.quiesceTimeoutSec` (600)
  * `client.callsignKeyDir` (`%%CONFIGDIR%%/callsignKeys`)
  * `client.submitAckTimeout` (25)

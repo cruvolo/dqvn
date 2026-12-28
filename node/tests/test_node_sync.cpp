@@ -724,7 +724,7 @@ void
 NodeSyncSuite::testProbeComparesRoots()
 {
     TempConfigHome home;
-    const std::string config_path = write_sync_config(home, 250, 972800, 512);
+    const std::string config_path = write_sync_config(home, 250, 972800, 8192);
     const StoreFacts facts = prepare_store(
         home, config_path, {entry_in_bucket(0x1234, 1)}, false);
     CPPUNIT_ASSERT_EQUAL(uint64_t(1), facts.records);
@@ -772,7 +772,7 @@ void
 NodeSyncSuite::testProbeRefusesOtherShardAndM5PolicyFields()
 {
     TempConfigHome home;
-    const std::string config_path = write_sync_config(home, 250, 972800, 512);
+    const std::string config_path = write_sync_config(home, 250, 972800, 8192);
     const StoreFacts facts = prepare_store(
         home, config_path, {entry_in_bucket(0x1234, 1)}, false);
 
@@ -809,7 +809,7 @@ void
 NodeSyncSuite::testCompareReturnsChildValues()
 {
     TempConfigHome home;
-    const std::string config_path = write_sync_config(home, 250, 972800, 512);
+    const std::string config_path = write_sync_config(home, 250, 972800, 8192);
     const std::string root = home.path() + "/submissions";
     const uint16_t bucket = 0x1234;
     const unsigned level = 6;
@@ -907,7 +907,7 @@ void
 NodeSyncSuite::testCompareRefusesOutOfRangeSpanAndBadNode()
 {
     TempConfigHome home;
-    const std::string config_path = write_sync_config(home, 250, 972800, 512);
+    const std::string config_path = write_sync_config(home, 250, 972800, 8192);
     prepare_store(home, config_path, {entry_in_bucket(0x1234, 1)}, false);
 
     NodeProcess proc = start_node(home, config_path);
@@ -1203,6 +1203,7 @@ class NodeSyncDriverSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testFetchMergeReplacesOlderCopy);
     CPPUNIT_TEST(testOutboundConnectProbesPeer);
     CPPUNIT_TEST(testTwoNodesConverge);
+    CPPUNIT_TEST(testSummaryUsedWhenPeerCountFarLarger);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -1214,6 +1215,7 @@ public:
     void testFetchMergeReplacesOlderCopy();
     void testOutboundConnectProbesPeer();
     void testTwoNodesConverge();
+    void testSummaryUsedWhenPeerCountFarLarger();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(NodeSyncDriverSuite);
@@ -1222,7 +1224,7 @@ void
 NodeSyncDriverSuite::testProbeOnConnectAndFetchConverges()
 {
     TempConfigHome home;
-    const std::string config_path = write_sync_config(home, 250, 20000, 512);
+    const std::string config_path = write_sync_config(home, 250, 20000, 8192);
     const uint16_t bucket = 0x2300;
     const std::vector<dqvn::Entry> entries = {
         entry_in_bucket(bucket, 1), entry_in_bucket(bucket, 2)};
@@ -1256,6 +1258,8 @@ NodeSyncDriverSuite::testProbeOnConnectAndFetchConverges()
         kPeerId, test_keypair(), node_id, probe_resp));
 
     bool sent_second_page = false;
+    std::size_t summary_requests = 0;
+    uint32_t next_summary_bucket = 0;
     for (int step = 0; step < 200; ++step) {
         const std::string line = peer.recv_line_raw(3000);
         const nlohmann::json hdr = nlohmann::json::parse(line);
@@ -1263,6 +1267,30 @@ NodeSyncDriverSuite::testProbeOnConnectAndFetchConverges()
                              hdr.at("msgType").get<std::string>());
         const nlohmann::json req = decode_payload_json(line);
         const std::string type = req.at("syncType").get<std::string>();
+        if (type == "summary") {
+            const nlohmann::json& body = req.at("summary");
+            const uint32_t start = static_cast<uint32_t>(body.at("bucketStart").get<int>());
+            const uint32_t end = static_cast<uint32_t>(body.at("bucketEnd").get<int>());
+            CPPUNIT_ASSERT_EQUAL(next_summary_bucket, start);
+            CPPUNIT_ASSERT(end >= start);
+            CPPUNIT_ASSERT(end - start + 1 <= 8192);
+            next_summary_bucket = end + 1;
+            ++summary_requests;
+            dqvn::SubmissionsSyncRespPayload resp =
+                sync_response_base(facts.root_b64, 2);
+            resp.syncType = "summary";
+            resp.summaries = std::vector<dqvn::SyncBucketSummary>();
+            if (start <= bucket && bucket <= end) {
+                dqvn::SyncBucketSummary row;
+                row.bucket = bucket;
+                row.count = 2;
+                row.leafDigest = facts.leaf_digest_b64;
+                resp.summaries->push_back(row);
+            }
+            peer.send_line(make_sync_response(
+                kPeerId, test_keypair(), node_id, resp));
+            continue;
+        }
         if (type == "compare") {
             const nlohmann::json& body = req.at("compare");
             const unsigned level = body.at("level").get<unsigned>();
@@ -1307,6 +1335,8 @@ NodeSyncDriverSuite::testProbeOnConnectAndFetchConverges()
         CPPUNIT_FAIL("unexpected sync request type " + type);
     }
     CPPUNIT_ASSERT(sent_second_page);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(8), summary_requests);
+    CPPUNIT_ASSERT_EQUAL(uint32_t(65536), next_summary_bucket);
     CPPUNIT_ASSERT(proc.wait_for_output("2 record(s) received, 2 change(s) applied", 3000));
     const std::string bucket_path = dqvn::HashTree::bucket_file_path(
         home.path() + "/submissions", bucket).string();
@@ -1322,7 +1352,7 @@ void
 NodeSyncDriverSuite::testSkipsPeerAdvertisingAnotherShard()
 {
     TempConfigHome home;
-    const std::string config_path = write_sync_config(home, 250, 20000, 512);
+    const std::string config_path = write_sync_config(home, 250, 20000, 8192);
     NodeProcess proc = start_node(home, config_path);
     TcpClient peer(AF_INET, kTestPort);
     const std::string hello = peer.recv_line_raw(3000);
@@ -1343,7 +1373,7 @@ void
 NodeSyncDriverSuite::testPeriodicProbe()
 {
     TempConfigHome home;
-    const std::string config_path = write_sync_config(home, 250, 20000, 512);
+    const std::string config_path = write_sync_config(home, 250, 20000, 8192);
     // The config helper does not set syncInterval; rewrite with 1 second.
     {
         nlohmann::json config = nlohmann::json::parse(read_file(config_path));
@@ -1379,7 +1409,7 @@ void
 NodeSyncDriverSuite::testQuiesceResumeProbesPeers()
 {
     TempConfigHome home;
-    const std::string config_path = write_sync_config(home, 250, 20000, 512);
+    const std::string config_path = write_sync_config(home, 250, 20000, 8192);
     NodeProcess proc = start_node(home, config_path);
     TcpClient peer(AF_INET, kTestPort);
     const std::string node_id = join_node_peer_raw(
@@ -1416,7 +1446,7 @@ void
 NodeSyncDriverSuite::testReverseSyncAfterServingDisagreeingPeer()
 {
     TempConfigHome home;
-    const std::string config_path = write_sync_config(home, 250, 20000, 512);
+    const std::string config_path = write_sync_config(home, 250, 20000, 8192);
     NodeProcess proc = start_node(home, config_path);
     TcpClient peer(AF_INET, kTestPort);
     const std::string node_id = join_node_peer_raw(
@@ -1453,7 +1483,7 @@ void
 NodeSyncDriverSuite::testFetchMergeReplacesOlderCopy()
 {
     TempConfigHome home;
-    const std::string config_path = write_sync_config(home, 250, 20000, 512);
+    const std::string config_path = write_sync_config(home, 250, 20000, 8192);
     const uint16_t bucket = 0x2400;
     const dqvn::Entry earlier = entry_in_bucket(bucket, 9, kIssuedAt);
     dqvn::Entry later = earlier;
@@ -1534,7 +1564,7 @@ NodeSyncDriverSuite::testOutboundConnectProbesPeer()
     FakePeerServer peer(fake_port);
 
     TempConfigHome home;
-    const std::string config_path = write_sync_config(home, 250, 20000, 512);
+    const std::string config_path = write_sync_config(home, 250, 20000, 8192);
     std::filesystem::create_directories(home.path());
     write_file(home.path() + "/peer-cache.json",
                "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
@@ -1585,8 +1615,8 @@ NodeSyncDriverSuite::testTwoNodesConverge()
 
     TempConfigHome home_a;
     TempConfigHome home_b;
-    const std::string config_a = write_sync_config(home_a, 250, 20000, 512);
-    const std::string config_b = write_sync_config(home_b, 250, 20000, 512);
+    const std::string config_a = write_sync_config(home_a, 250, 20000, 8192);
+    const std::string config_b = write_sync_config(home_b, 250, 20000, 8192);
     const uint16_t bucket_a = 0x2500;
     const uint16_t bucket_b = 0x2501;
     const dqvn::Entry entry_a = entry_in_bucket(bucket_a, 1);
@@ -1624,6 +1654,56 @@ NodeSyncDriverSuite::testTwoNodesConverge()
 }
 
 
+// The peer's probe records a much larger record count than the local store.
+// The local store is non-empty, so only the count-gap trigger selects summary.
+void
+NodeSyncDriverSuite::testSummaryUsedWhenPeerCountFarLarger()
+{
+    TempConfigHome home;
+    const std::string config_path = write_sync_config(home, 250, 20000, 8192);
+    prepare_store(home, config_path, {entry_in_bucket(0x1000, 1)}, false);
+
+    NodeProcess proc = start_node(home, config_path);
+    TcpClient peer(AF_INET, kTestPort);
+    const std::string node_id = join_node_peer_raw(
+        peer, proc, kPeerId, test_keypair());
+
+    const std::string probe_line = peer.recv_line_raw(3000);
+    const nlohmann::json probe = decode_payload_json(probe_line);
+    CPPUNIT_ASSERT_EQUAL(std::string("probe"),
+                         probe.at("syncType").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(uint64_t(1), probe.at("treeSizeRecords").get<uint64_t>());
+
+    dqvn::SubmissionsSyncReqPayload peer_probe = base_request("probe");
+    peer_probe.treeSizeRecords = 1000;
+    peer.send_line(make_sync_request(kPeerId, test_keypair(), node_id, peer_probe));
+    const SyncReply probe_reply = recv_sync_reply(peer);
+    CPPUNIT_ASSERT_EQUAL(std::string("submissionsSyncResp_v1"),
+                         probe_reply.msg_type);
+
+    dqvn::SubmissionsSyncRespPayload probe_resp =
+        sync_response_base(dqvn::Hash256().to_base64(), 2);
+    probe_resp.syncType = "probe";
+    probe_resp.inSync = false;
+    peer.send_line(make_sync_response(kPeerId, test_keypair(), node_id, probe_resp));
+
+    for (std::size_t i = 0; i < 8; ++i) {
+        const std::string line = peer.recv_line_raw(3000);
+        const nlohmann::json req = decode_payload_json(line);
+        CPPUNIT_ASSERT_EQUAL(std::string("summary"),
+                             req.at("syncType").get<std::string>());
+        dqvn::SubmissionsSyncRespPayload resp =
+            sync_response_base(dqvn::Hash256().to_base64(), 2);
+        resp.syncType = "summary";
+        resp.summaries = std::vector<dqvn::SyncBucketSummary>();
+        peer.send_line(make_sync_response(kPeerId, test_keypair(), node_id, resp));
+    }
+    CPPUNIT_ASSERT(proc.wait_for_output("pass complete", 3000));
+
+    peer.close();
+    proc.stop(2000);
+}
+
 class NodeSyncT34Suite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(NodeSyncT34Suite);
@@ -1633,6 +1713,8 @@ class NodeSyncT34Suite : public CppUnit::TestFixture
     CPPUNIT_TEST(testLostRecordRestoredOnNextPass);
     CPPUNIT_TEST(testDifferenceLocalizedToOneSubtree);
     CPPUNIT_TEST(testSameIdMergeKeepsGreaterIssuedAt);
+    CPPUNIT_TEST(testSummaryRangeRefusalFallsBackToCompare);
+    CPPUNIT_TEST(testSummarySwitchesOnHighCompareFanout);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -1642,6 +1724,8 @@ public:
     void testLostRecordRestoredOnNextPass();
     void testDifferenceLocalizedToOneSubtree();
     void testSameIdMergeKeepsGreaterIssuedAt();
+    void testSummaryRangeRefusalFallsBackToCompare();
+    void testSummarySwitchesOnHighCompareFanout();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(NodeSyncT34Suite);
@@ -1656,8 +1740,8 @@ NodeSyncT34Suite::testLargeNewNodeSync()
     const uint16_t port_b = pick_free_port();
     TempConfigHome home_a;
     TempConfigHome home_b;
-    const std::string config_a = write_sync_config(home_a, 250, 20000, 512);
-    const std::string config_b = write_sync_config(home_b, 8, 20000, 512);
+    const std::string config_a = write_sync_config(home_a, 250, 20000, 8192);
+    const std::string config_b = write_sync_config(home_b, 8, 20000, 8192);
     const uint16_t start_bucket = 0x4000;
     const std::size_t count = 96;
     const std::vector<dqvn::Entry> entries = entries_in_range(start_bucket, count);
@@ -1677,14 +1761,19 @@ NodeSyncT34Suite::testLargeNewNodeSync()
     proc_b.stop(2000);
     proc_a.stop(2000);
 
-    // Span 6 makes the empty node's descent proportional to differing subtrees
-    // at six-level steps, not to every non-empty internal node.
+    // An empty node uses the summary sweep: eight 8192-bucket ranges cover the
+    // shard, and the compare count stays small.
     const std::size_t compares_a = count_substring(proc_a.err(), "sending compare");
     const std::size_t compares_b = count_substring(proc_b.err(), "sending compare");
+    const std::size_t summaries_b = count_substring(proc_b.err(), "sending summary");
     CPPUNIT_ASSERT_MESSAGE(
         "empty-node sync used too many compare requests: "
             + std::to_string(compares_a) + " + " + std::to_string(compares_b),
         compares_a + compares_b <= 12);
+    CPPUNIT_ASSERT_MESSAGE("empty-node sync did not use summary catch-up",
+                           summaries_b > 0);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("empty-node summary sweep did not cover the shard",
+                                 std::size_t(8), summaries_b);
 }
 
 // T34: the two pre-populated stores model nodes that accepted different
@@ -1697,8 +1786,8 @@ NodeSyncT34Suite::testLargeMutualSync()
     const uint16_t port_b = pick_free_port();
     TempConfigHome home_a;
     TempConfigHome home_b;
-    const std::string config_a = write_sync_config(home_a, 8, 20000, 512);
-    const std::string config_b = write_sync_config(home_b, 8, 20000, 512);
+    const std::string config_a = write_sync_config(home_a, 8, 20000, 8192);
+    const std::string config_b = write_sync_config(home_b, 8, 20000, 8192);
     const uint16_t start_a = 0x5000;
     const uint16_t start_b = 0x6000;
     const std::size_t buckets_each = 4;
@@ -1737,8 +1826,8 @@ NodeSyncT34Suite::testRestartDoesNotDuplicateRecords()
     const uint16_t port_b = pick_free_port();
     TempConfigHome home_a;
     TempConfigHome home_b;
-    const std::string config_a = write_sync_config(home_a, 16, 20000, 512);
-    const std::string config_b = write_sync_config(home_b, 16, 20000, 512);
+    const std::string config_a = write_sync_config(home_a, 16, 20000, 8192);
+    const std::string config_b = write_sync_config(home_b, 16, 20000, 8192);
     const uint16_t start_bucket = 0x4800;
     const std::size_t count = 32;
     const std::vector<dqvn::Entry> entries = entries_in_range(start_bucket, count);
@@ -1774,8 +1863,8 @@ NodeSyncT34Suite::testLostRecordRestoredOnNextPass()
     const uint16_t port_b = pick_free_port();
     TempConfigHome home_a;
     TempConfigHome home_b;
-    const std::string config_a = write_sync_config(home_a, 8, 20000, 512);
-    const std::string config_b = write_sync_config(home_b, 8, 20000, 512);
+    const std::string config_a = write_sync_config(home_a, 8, 20000, 8192);
+    const std::string config_b = write_sync_config(home_b, 8, 20000, 8192);
     const uint16_t start_bucket = 0x4900;
     const std::size_t count = 20;
     const std::vector<dqvn::Entry> entries = entries_in_range(start_bucket, count);
@@ -1826,8 +1915,8 @@ NodeSyncT34Suite::testDifferenceLocalizedToOneSubtree()
     const uint16_t port_b = pick_free_port();
     TempConfigHome home_a;
     TempConfigHome home_b;
-    const std::string config_a = write_sync_config(home_a, 250, 20000, 512);
-    const std::string config_b = write_sync_config(home_b, 250, 20000, 512);
+    const std::string config_a = write_sync_config(home_a, 250, 20000, 8192);
+    const std::string config_b = write_sync_config(home_b, 250, 20000, 8192);
     const uint16_t start_bucket = 0x4100;
     const std::size_t count = 100;
     const std::vector<dqvn::Entry> entries = entries_in_range(start_bucket, count);
@@ -1850,12 +1939,16 @@ NodeSyncT34Suite::testDifferenceLocalizedToOneSubtree()
     // compares (levels 0, 6 and 12 to the leaves), so about six in total.
     const std::size_t compares_a = count_substring(proc_a.err(), "sending compare");
     const std::size_t compares_b = count_substring(proc_b.err(), "sending compare");
+    const std::size_t summaries_a = count_substring(proc_a.err(), "sending summary");
+    const std::size_t summaries_b = count_substring(proc_b.err(), "sending summary");
     CPPUNIT_ASSERT_MESSAGE("localized sync sent no compare requests",
                            compares_a + compares_b > 0);
     CPPUNIT_ASSERT_MESSAGE(
         "a one-record difference walked too much of the tree: "
             + std::to_string(compares_a) + " + " + std::to_string(compares_b),
         compares_a + compares_b <= 10);
+    CPPUNIT_ASSERT_MESSAGE("localized difference triggered a summary sweep",
+                           summaries_a + summaries_b == 0);
 }
 
 // T34: two nodes holding the same entry id with different issuedAt values
@@ -1866,8 +1959,8 @@ NodeSyncT34Suite::testSameIdMergeKeepsGreaterIssuedAt()
     const uint16_t port_b = pick_free_port();
     TempConfigHome home_a;
     TempConfigHome home_b;
-    const std::string config_a = write_sync_config(home_a, 250, 20000, 512);
-    const std::string config_b = write_sync_config(home_b, 250, 20000, 512);
+    const std::string config_a = write_sync_config(home_a, 250, 20000, 8192);
+    const std::string config_b = write_sync_config(home_b, 250, 20000, 8192);
     const uint16_t bucket = 0x2a00;
     const dqvn::Entry earlier = entry_in_bucket(bucket, 5, kIssuedAt);
     const dqvn::Entry later = later_copy_of(earlier, kIssuedAt + 100,
@@ -1891,4 +1984,84 @@ NodeSyncT34Suite::testSameIdMergeKeepsGreaterIssuedAt()
 
     proc_b.stop(2000);
     proc_a.stop(2000);
+}
+
+// A requester whose syncMaxBuckets is wider than the responder's gets
+// ERR_SYNC_RANGE_INVALID for its summary range and falls back to compare
+// instead of aborting the pass.
+void
+NodeSyncT34Suite::testSummaryRangeRefusalFallsBackToCompare()
+{
+    const uint16_t port_b = pick_free_port();
+    TempConfigHome home_a;
+    TempConfigHome home_b;
+    const std::string config_a = write_sync_config(home_a, 250, 20000, 512);
+    const std::string config_b = write_sync_config(home_b, 8, 20000, 8192);
+    const uint16_t start_bucket = 0x4400;
+    const std::size_t count = 24;
+    const std::vector<dqvn::Entry> entries = entries_in_range(start_bucket, count);
+    prepare_store(home_a, config_a, entries, false);
+    prepare_store(home_b, config_b, {}, false);
+    write_peer_cache_pointing_at(home_b, kTestPort);
+
+    NodeProcess proc_a = start_node(home_a, config_a);
+    NodeProcess proc_b = start_node_on_port(home_b, config_b, port_b);
+    const std::string dir_a = home_a.path() + "/submissions";
+    const std::string dir_b = home_b.path() + "/submissions";
+    CPPUNIT_ASSERT_MESSAGE("fallback after summary refusal did not converge",
+                           wait_for_converged(proc_a, dir_a, proc_b, dir_b,
+                                              count, 20000));
+    proc_b.stop(2000);
+    proc_a.stop(2000);
+
+    CPPUNIT_ASSERT(proc_b.err().find("falling back to compare") != std::string::npos);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1),
+                         count_substring(proc_b.err(), "sending summary"));
+}
+
+// Equal-ish record counts but broadly different bucket sets: the first compare
+// response queues many differing subtrees and switches the pass to summary.
+void
+NodeSyncT34Suite::testSummarySwitchesOnHighCompareFanout()
+{
+    const uint16_t port_b = pick_free_port();
+    TempConfigHome home_a;
+    TempConfigHome home_b;
+    const std::string config_a = write_sync_config(home_a, 250, 20000, 8192);
+    const std::string config_b = write_sync_config(home_b, 250, 20000, 8192);
+    std::vector<dqvn::Entry> entries_a;
+    std::vector<dqvn::Entry> entries_b;
+    for (std::size_t i = 0; i < 12; ++i) {
+        const uint16_t bucket = static_cast<uint16_t>(0x0400 + i * 0x1000);
+        entries_a.push_back(entry_in_bucket(bucket, 1));
+    }
+    for (std::size_t i = 0; i < 10; ++i) {
+        const uint16_t bucket = static_cast<uint16_t>(i * 0x1000);
+        entries_b.push_back(entry_in_bucket(bucket, 1));
+    }
+    prepare_store(home_a, config_a, entries_a, false);
+    prepare_store(home_b, config_b, entries_b, false);
+    write_peer_cache_pointing_at(home_b, kTestPort);
+
+    NodeProcess proc_a = start_node(home_a, config_a);
+    NodeProcess proc_b = start_node_on_port(home_b, config_b, port_b);
+    const std::string dir_a = home_a.path() + "/submissions";
+    const std::string dir_b = home_b.path() + "/submissions";
+    const std::size_t total = entries_a.size() + entries_b.size();
+    CPPUNIT_ASSERT_MESSAGE("broad difference did not converge",
+                           wait_for_converged(proc_a, dir_a, proc_b, dir_b,
+                                              total, 30000));
+    proc_b.stop(2000);
+    proc_a.stop(2000);
+
+    const std::size_t summaries_a = count_substring(proc_a.err(), "sending summary");
+    const std::size_t summaries_b = count_substring(proc_b.err(), "sending summary");
+    CPPUNIT_ASSERT_MESSAGE("high compare fan-out did not switch to summary",
+                           summaries_a + summaries_b > 0);
+    const std::size_t compares_a = count_substring(proc_a.err(), "sending compare");
+    const std::size_t compares_b = count_substring(proc_b.err(), "sending compare");
+    CPPUNIT_ASSERT_MESSAGE(
+        "high compare fan-out kept sending many compares: "
+            + std::to_string(compares_a) + " + " + std::to_string(compares_b),
+        compares_a + compares_b <= 8);
 }

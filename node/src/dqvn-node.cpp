@@ -2367,10 +2367,11 @@ SyncFetchPageVisitor::operator()(const dqvn::Entry& entry)
 void
 notify_sync_peer(dqvn::node::NodeSyncDriver* sync_driver,
                  const std::string& peer_id,
-                 bool hashes_disagreed)
+                 bool hashes_disagreed,
+                 uint64_t peer_records)
 {
     if (sync_driver)
-        sync_driver->on_sync_request_from_peer(peer_id, hashes_disagreed);
+        sync_driver->on_sync_request_from_peer(peer_id, hashes_disagreed, peer_records);
 }
 
 // Handle one submissionsSyncReq_v1 on the node's application path.  The
@@ -2426,7 +2427,7 @@ handle_submissions_sync_req(dqvn::node::NodeState& node,
                      << resp->rootHash << ")";
         const bool disagreed = (requester_root != store.shard_root());
         send_sync_response(node, conn_id, msg, reply, std::move(resp));
-        notify_sync_peer(sync_driver, msg.header().src, disagreed);
+        notify_sync_peer(sync_driver, msg.header().src, disagreed, req.treeSizeRecords);
         return;
     }
 
@@ -2466,7 +2467,7 @@ handle_submissions_sync_req(dqvn::node::NodeState& node,
         const bool disagreed =
             (dqvn::Hash256::from_base64(req.rootHash) != store.shard_root());
         send_sync_response(node, conn_id, msg, reply, std::move(resp));
-        notify_sync_peer(sync_driver, msg.header().src, disagreed);
+        notify_sync_peer(sync_driver, msg.header().src, disagreed, req.treeSizeRecords);
         return;
     }
 
@@ -2590,7 +2591,7 @@ handle_submissions_sync_req(dqvn::node::NodeState& node,
                      << applied_records << ", maxBytes " << applied_bytes
                      << (resp->nextCursor.empty() ? ", done" : ", cursor set");
         send_sync_response(node, conn_id, msg, reply, std::move(resp));
-        notify_sync_peer(sync_driver, msg.header().src, sent_records);
+        notify_sync_peer(sync_driver, msg.header().src, sent_records, req.treeSizeRecords);
         return;
     }
 
@@ -2655,7 +2656,12 @@ handle_submissions_sync_req(dqvn::node::NodeState& node,
                      << bucket_text(req.summary->bucketEnd) << ": " << rows.size()
                      << " non-empty bucket(s)";
         send_sync_response(node, conn_id, msg, reply, std::move(resp));
-        notify_sync_peer(sync_driver, msg.header().src, false);
+        // A summary request carries no rootHash; a record-count mismatch is the
+        // available signal that the requester is behind, so trigger a reverse
+        // pass.  A requester that fetches records also triggers it through the
+        // fetch path.
+        const bool disagreed = (req.treeSizeRecords != store.stats().records);
+        notify_sync_peer(sync_driver, msg.header().src, disagreed, req.treeSizeRecords);
         return;
     }
 

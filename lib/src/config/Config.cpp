@@ -1491,7 +1491,7 @@ int
 Config::node_sync_max_buckets() const
 {
     return document_["node"].value(
-        "syncMaxBuckets", default_document()["node"].value("syncMaxBuckets", 512));
+        "syncMaxBuckets", default_document()["node"].value("syncMaxBuckets", 8192));
 }
 
 void
