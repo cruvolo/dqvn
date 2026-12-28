@@ -9,12 +9,14 @@
 #include <JsonParse.h>
 #include <Log.h>
 #include <Message.h>
+#include <Platform.h>
 
 #include <nlohmann/json.hpp>
 
 #include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <random>
 #include <sstream>
 #include <string>
@@ -67,55 +69,11 @@ namespace dqvn
     std::string
     read_file(const std::string& path)
     {
-        // Reject anything that is not a regular file before opening it.  On
-        // POSIX systems a directory opens for reading and only fails when it is
-        // read, but the stream layer cannot be relied on to report that:
-        // libc++'s basic_filebuf never checks ferror() and treats a failed read
-        // as end of file, so a directory would come back as an empty string.
-        // libstdc++ instead throws ios_base::failure from the file buffer,
-        // which basic_istream::read turns into badbit.  The type check gives the
-        // same result with both libraries, and refusing non-regular files also
-        // keeps the open from blocking on a FIFO or a device.
-        std::error_code ec;
-        const std::filesystem::file_status status = std::filesystem::status(path, ec);
-        // A missing file, a dangling symlink, or a path whose parent is not a
-        // directory reports file_type::not_found, and both libstdc++ and libc++
-        // leave ENOENT or ENOTDIR in `ec` alongside it, so the not_found test
-        // has to come first to report the usual "cannot open" case.  Any other
-        // failure, such as a permission error, leaves the type unknown and is
-        // reported with the operating system's message.  status() follows
-        // symlinks, so a symlink to a regular file is read normally.
-        if (status.type() == std::filesystem::file_type::not_found)
-            throw std::runtime_error("Util::read_file: cannot open " + path + " for reading");
-        if (ec)
-            throw std::runtime_error("Util::read_file: cannot stat " + path + ": " + ec.message());
-        if (!std::filesystem::is_regular_file(status))
-            throw std::runtime_error("Util::read_file: not a regular file: " + path);
-
-        std::ifstream in(path, std::ios::binary);
-        if (!in)
-            throw std::runtime_error("Util::read_file: cannot open " + path + " for reading");
-
-        // Copy with an explicit loop rather than `contents << in.rdbuf()`.  The
-        // streambuf insertion reports a failure to read the source by setting a
-        // bit on the *destination* stream and leaves `in` untouched, so the
-        // `in.bad()` test used here before was dead code and a partial read came
-        // back as a silently truncated string.  A destination check cannot
-        // replace it either: the insertion also sets failbit when the source is
-        // a legitimately empty file.  The source stream's own state does
-        // distinguish them under libstdc++, where read() turns a streambuf
-        // exception (how basic_filebuf reports an I/O error) into badbit, while
-        // a clean end of file leaves eofbit set with failbit.  libc++ does not
-        // report read errors through the stream at all, so this check is
-        // best-effort there; the regular file check above handles directories.
-        std::ostringstream contents;
-        char buffer[4096];
-        while (in.read(buffer, static_cast<std::streamsize>(sizeof(buffer))))
-            contents.write(buffer, in.gcount());
-        if (in.bad() || (in.fail() && !in.eof()))
-            throw std::runtime_error("Util::read_file: failed to read " + path);
-        contents.write(buffer, in.gcount()); // the final, short read
-        return contents.str();
+        // Platform::read_file_bounded() performs the regular-file check and
+        // opens the file with share-delete on Windows, so a concurrent
+        // write_file_atomic() can replace it while this read is open.
+        return Platform::instance().read_file_bounded(
+            path, std::numeric_limits<std::size_t>::max(), "Util::read_file");
     }
 
     // ---------------------------------------------------------------------------

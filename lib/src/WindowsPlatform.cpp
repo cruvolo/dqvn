@@ -665,15 +665,119 @@ namespace dqvn
                 + std::to_string(static_cast<unsigned long>(acl_error)));
         }
 
-        if (::MoveFileExA(temp_name, path.c_str(),
-                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0) {
-            const DWORD move_error = ::GetLastError();
+        // A concurrent reader of the destination is the common transient
+        // refusal: the record stores allow a reader to run while a writer
+        // replaces the file, and another process (an indexer or a scanner) may
+        // hold a handle briefly.  Retry such conflicts for a short window
+        // before giving up; a failure that is not about sharing (a read-only
+        // destination, for example) is reported at once.
+        DWORD move_error = 0;
+        const auto move_deadline = std::chrono::steady_clock::now()
+            + std::chrono::milliseconds(2000);
+        for (;;) {
+            if (::MoveFileExA(temp_name, path.c_str(),
+                              MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0) {
+                break;
+            }
+            move_error = ::GetLastError();
+            const bool transient = move_error == ERROR_ACCESS_DENIED
+                || move_error == ERROR_SHARING_VIOLATION
+                || move_error == ERROR_LOCK_VIOLATION;
+            if (!transient || std::chrono::steady_clock::now() >= move_deadline)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (move_error != 0) {
             ::DeleteFileA(temp_name);
             throw std::runtime_error(
                 "WindowsPlatform::write_file_atomic: cannot replace " + path
                 + ": error "
                 + std::to_string(static_cast<unsigned long>(move_error)));
         }
+    }
+
+    // Read the whole file through a CreateFileA handle that allows delete
+    // sharing, so a concurrent write_file_atomic() can rename a temporary over
+    // it while the read is open (the default Platform implementation uses
+    // std::ifstream, whose CRT sharing mode denies delete on Windows).  The
+    // path is resolved through std::filesystem::status() first, so a link to a
+    // regular file is read and anything else is refused with the same messages
+    // as the default implementation.
+    std::string
+    WindowsPlatform::read_file_bounded(const std::string& path,
+                                       std::size_t max_bytes,
+                                       const char* caller) const
+    {
+        std::error_code ec;
+        const std::filesystem::file_status status =
+            std::filesystem::status(path, ec);
+        if (status.type() == std::filesystem::file_type::not_found) {
+            throw std::runtime_error(
+                std::string(caller) + ": cannot open " + path + " for reading");
+        }
+        if (ec) {
+            throw std::runtime_error(
+                std::string(caller) + ": cannot stat " + path + ": " + ec.message());
+        }
+        if (!std::filesystem::is_regular_file(status)) {
+            throw std::runtime_error(
+                std::string(caller) + ": not a regular file: " + path);
+        }
+
+        const HANDLE handle = ::CreateFileA(
+            path.c_str(), GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) {
+            const DWORD error = ::GetLastError();
+            throw std::runtime_error(
+                std::string(caller) + ": cannot open " + path
+                + " for reading: error "
+                + std::to_string(static_cast<unsigned long>(error)) + ": "
+                + std::system_category().message(static_cast<int>(error)));
+        }
+
+        LARGE_INTEGER size {};
+        if (!::GetFileSizeEx(handle, &size)) {
+            const DWORD error = ::GetLastError();
+            ::CloseHandle(handle);
+            throw std::runtime_error(
+                std::string(caller) + ": cannot stat " + path + ": error "
+                + std::to_string(static_cast<unsigned long>(error)) + ": "
+                + std::system_category().message(static_cast<int>(error)));
+        }
+        if (size.QuadPart < 0
+            || static_cast<std::uint64_t>(size.QuadPart) > max_bytes) {
+            ::CloseHandle(handle);
+            throw std::runtime_error(
+                std::string(caller) + ": " + path + " exceeds the "
+                + std::to_string(max_bytes) + "-byte read limit");
+        }
+
+        std::string contents;
+        char buffer[4096];
+        for (;;) {
+            DWORD got = 0;
+            if (!::ReadFile(handle, buffer, sizeof(buffer), &got, nullptr)) {
+                const DWORD error = ::GetLastError();
+                ::CloseHandle(handle);
+                throw std::runtime_error(
+                    std::string(caller) + ": failed to read " + path + ": error "
+                    + std::to_string(static_cast<unsigned long>(error)) + ": "
+                    + std::system_category().message(static_cast<int>(error)));
+            }
+            if (got == 0)
+                break;
+            if (got > max_bytes - contents.size()) {
+                ::CloseHandle(handle);
+                throw std::runtime_error(
+                    std::string(caller) + ": " + path + " exceeds the "
+                    + std::to_string(max_bytes) + "-byte read limit");
+            }
+            contents.append(buffer, got);
+        }
+        ::CloseHandle(handle);
+        return contents;
     }
 
     // Replace the file's DACL with one entry granting the current user full

@@ -11,8 +11,12 @@
 #include <cerrno>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <system_error>
 
 namespace dqvn
 {
@@ -59,6 +63,58 @@ namespace dqvn
         if (home == nullptr || *home == '\0')
             return std::string();
         return std::string(home);
+    }
+
+    std::string
+    Platform::read_file_bounded(const std::string& path,
+                                std::size_t max_bytes,
+                                const char* caller) const
+    {
+        std::error_code ec;
+        const std::filesystem::file_status status =
+            std::filesystem::status(path, ec);
+        if (status.type() == std::filesystem::file_type::not_found) {
+            throw std::runtime_error(
+                std::string(caller) + ": cannot open " + path + " for reading");
+        }
+        if (ec) {
+            throw std::runtime_error(
+                std::string(caller) + ": cannot stat " + path + ": " + ec.message());
+        }
+        if (!std::filesystem::is_regular_file(status)) {
+            throw std::runtime_error(
+                std::string(caller) + ": not a regular file: " + path);
+        }
+
+        std::ifstream in(path, std::ios::binary);
+        if (!in) {
+            throw std::runtime_error(
+                std::string(caller) + ": cannot open " + path + " for reading");
+        }
+
+        std::string contents;
+        char buffer[4096];
+        while (in.read(buffer, static_cast<std::streamsize>(sizeof(buffer)))) {
+            const std::size_t got = static_cast<std::size_t>(in.gcount());
+            if (got > max_bytes - contents.size()) {
+                throw std::runtime_error(
+                    std::string(caller) + ": " + path + " exceeds the "
+                    + std::to_string(max_bytes) + "-byte read limit");
+            }
+            contents.append(buffer, got);
+        }
+        const std::size_t got = static_cast<std::size_t>(in.gcount());
+        if (got > max_bytes - contents.size()) {
+            throw std::runtime_error(
+                std::string(caller) + ": " + path + " exceeds the "
+                + std::to_string(max_bytes) + "-byte read limit");
+        }
+        contents.append(buffer, got);
+        if (in.bad() || (in.fail() && !in.eof())) {
+            throw std::runtime_error(
+                std::string(caller) + ": failed to read " + path);
+        }
+        return contents;
     }
 
     int64_t

@@ -216,6 +216,25 @@ namespace dqvn
         virtual void write_file_atomic(const std::string& path,
                                        const std::string& text) const = 0;
 
+        // Read the complete contents of the regular file at `path`, refusing
+        // a file larger than `max_bytes`.  `caller` names the operation in the
+        // error messages, which are "<caller>: cannot open <path> for reading",
+        // "<caller>: cannot stat <path>: ...", "<caller>: not a regular file:
+        // <path>", "<caller>: <path> exceeds the <n>-byte read limit", and
+        // "<caller>: failed to read <path>".  Throws std::runtime_error on
+        // failure.
+        //
+        // This exists rather than std::ifstream because on Windows a read
+        // handle must allow delete sharing: write_file_atomic() replaces the
+        // file by renaming a temporary over it, and MoveFileEx() refuses while
+        // a reader holds the destination without FILE_SHARE_DELETE.  The
+        // default implementation uses std::ifstream (correct on POSIX, where an
+        // open file may be renamed over); WindowsPlatform overrides it with a
+        // CreateFileA() handle carrying FILE_SHARE_DELETE.
+        virtual std::string read_file_bounded(const std::string& path,
+                                              std::size_t max_bytes,
+                                              const char* caller) const;
+
         // The store's other filesystem operations are standard and are not
         // repeated here: removal is std::filesystem::remove(), and a directory
         // listing with each entry's type is a std::filesystem::directory_iterator

@@ -242,48 +242,12 @@ namespace dqvn
         std::string
         read_file_bounded(const std::string& path, std::size_t max_bytes)
         {
-            // Reject anything that is not a regular file before opening it, for
-            // the same reasons as dqvn::read_file(): a directory opens for
-            // reading on POSIX, and a FIFO or device could block.
-            std::error_code ec;
-            const fs::file_status status = fs::status(path, ec);
-            if (status.type() == fs::file_type::not_found) {
-                throw std::runtime_error(
-                    "ClientRecordFile: cannot open " + path + " for reading");
-            }
-            if (ec) {
-                throw std::runtime_error(
-                    "ClientRecordFile: cannot stat " + path + ": " + ec.message());
-            }
-            if (!fs::is_regular_file(status))
-                throw std::runtime_error("ClientRecordFile: not a regular file: " + path);
-
-            std::ifstream in(path, std::ios::binary);
-            if (!in)
-                throw std::runtime_error(
-                    "ClientRecordFile: cannot open " + path + " for reading");
-
-            std::string contents;
-            char buffer[4096];
-            while (in.read(buffer, static_cast<std::streamsize>(sizeof(buffer)))) {
-                const std::size_t got = static_cast<std::size_t>(in.gcount());
-                if (contents.size() + got > max_bytes) {
-                    throw std::runtime_error(
-                        "ClientRecordFile: " + path + " exceeds the "
-                        + std::to_string(max_bytes) + "-byte read limit");
-                }
-                contents.append(buffer, got);
-            }
-            const std::size_t got = static_cast<std::size_t>(in.gcount());
-            if (contents.size() + got > max_bytes) {
-                throw std::runtime_error(
-                    "ClientRecordFile: " + path + " exceeds the "
-                    + std::to_string(max_bytes) + "-byte read limit");
-            }
-            contents.append(buffer, got);
-            if (in.bad() || (in.fail() && !in.eof()))
-                throw std::runtime_error("ClientRecordFile: failed to read " + path);
-            return contents;
+            // Platform::read_file_bounded() checks that the path names a
+            // regular file and, on Windows, opens it with share-delete so a
+            // concurrent write_record_file() can replace it while this read is
+            // open.
+            return Platform::instance().read_file_bounded(path, max_bytes,
+                                                          "ClientRecordFile");
         }
 
         nlohmann::json

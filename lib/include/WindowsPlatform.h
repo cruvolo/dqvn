@@ -35,6 +35,9 @@ namespace dqvn
         uint64_t free_space_bytes(const std::string& path) const override;
         void write_file_atomic(const std::string& path,
                                const std::string& text) const override;
+        std::string read_file_bounded(const std::string& path,
+                                      std::size_t max_bytes,
+                                      const char* caller) const override;
         bool make_file_private(const std::string& path) const override;
         bool file_is_private(const std::string& path) const override;
         bool make_file_public(const std::string& path) const override;
