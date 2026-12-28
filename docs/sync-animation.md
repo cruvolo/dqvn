@@ -23,18 +23,23 @@ The animation uses one concrete two-node example with scattered bucket sets:
   3-bucket runs with random-looking selection and counts 57..156.
   A starts at epoch 41.
 - Node B: 20 records unique to B, one record per bucket, distributed over
-  20 buckets across the same three depth-12 blocks (7, 7 and 6 buckets).
-  A's and B's bucket sets are disjoint.  B starts at epoch 40.
+  20 buckets across the same three depth-12 blocks (7, 7 and 6 buckets), with
+  three bucket ids overlapping A's buckets: `0x0a32`, `0x4d7c` and `0xc9ed`.
+  An overlapping bucket holds A's records on A and B's distinct record on B;
+  the two sides have different leaf digests and later merge into mixed-source
+  buckets.  B starts at epoch 40.
 - Both serve the unsharded tree: `shardBitmask` 0, `shardValue` 0, depth 16.
 - Defaults from `lib/src/config/config-default.jsonc`:
   `syncMaxBuckets` 8192 (8 summary ranges over 65536 buckets),
   `syncMaxRecords` 250, `syncMaxBytes` 972800.
 
 The three depth-12 blocks fall in summary ranges #0, #2 and #6, so the fixed
-eight-range sweep visits them in separate requests and responses.  Buckets in
-the union fit in three rendered leaf columns (13, 13 and 12 chips).
+eight-range sweep visits them in separate requests and responses.  The union is
+35 unique buckets and fits in three rendered leaf columns (12, 12 and 11 chips).
+Mixed-source buckets show a circle split on a 45-225 degree diameter, rotated
+90 degrees clockwise, with a blue A-origin half and a pink B-origin half.
 
-The exchange has 89 steps generated from the scenario by the simulation
+The exchange has 95 steps generated from the scenario by the simulation
 helpers in section 4 of the HTML script:
 
 1. Probes (1-4): both ends send a probe immediately on connection
@@ -44,9 +49,11 @@ helpers in section 4 of the HTML script:
      `should_use_summary()` is true.
    - B sends 8 fixed 8192-bucket summary requests, one at a time.
    - Ranges #0, #2 and #6 return A's 6 rows each; B queues all 18 A buckets.
-   - B's own unique buckets in those same ranges are local-only and are NOT
-     queued.  That asymmetry is why A later pulls from B rather than B pushing
-     to A.
+     The overlapping bucket in each range exists locally on B with its own
+     record and a different leaf digest, so the digest mismatch queues it just
+     like a missing bucket.
+   - B's other local-only buckets in those ranges are NOT queued.  That
+     asymmetry is why A later pulls from B rather than B pushing to A.
 3. B's fetch wave (22-44):
    - `start_fetch_wave()` groups the 18 pending buckets into 6 contiguous
      ranges (three 3-bucket runs per depth-12 block).
@@ -56,31 +63,40 @@ helpers in section 4 of the HTML script:
      cursor because the range is exhausted.
    - Each response is one `insert_batch()` commit: B's epoch rises from 40 to
      51 across the 11 pages, and B's root passes through a partial value
-     before reaching `R_AB` on page 11.
+     before reaching `R_AB` on page 11.  Appending A-origin records to B's
+     existing overlapping buckets makes those buckets mixed-source on B.
 4. B re-compares and completes (45-60):
    - B's root `R_AB` differs from A's `R_A`, so B re-descends.  Now B is the
      larger store, so it uses compare, not summary.
    - B and A return the same three depth-6 and three depth-12 interior nodes,
-     but their hashes differ because B holds extra unique buckets under those
-     nodes.  B therefore descends to the leaves.  At depth 16 A returns its
-     own leaves, which match B's, so nothing is queued and B's pass completes
-     as a superset of A without deleting anything.
+     but their hashes differ because B holds extra records under those nodes.
+     B therefore descends to the leaves.  At depth 16 A returns its own leaves:
+     B's A-only leaves match; the overlapping leaf differs, but its peer leaf
+     digest is already recorded in `attempted_buckets` from B's fetch wave, so
+     `handle_compare_response()` skips a refetch.  Nothing is queued and B's
+     pass completes as a superset of A without deleting anything.
 5. A's compare descent (61-75):
    - A's own pass is serialized after B's for readability; on a live link both
      passes run concurrently and frames interleave, as `docs/sync.md` section
      2 notes.  Each side has at most one outstanding request.
    - Compare starts at level 0 span 6 with children `[2, 19, 50]`, descends to
      the three depth-6 nodes, then the three depth-12 nodes with span 4.
-   - The depth-12 responses return 12 or 13 leaves per block; A matches its 6
-     leaves and adds B's unique leaves to `pending_buckets` (7, 7 and 6, for
-     20 total).
-6. A's fetch and convergence (76-89):
-   - A's 20 pending buckets form 6 ranges and fetch in 6 pages (all fit the
+   - The depth-12 responses return 12, 12 or 11 leaves per block; A matches
+     its 5 A-only leaves per block and adds B's remaining leaves (B-only plus
+     the overlapping bucket) to `pending_buckets`: 7, 7 and 6, for 20 total.
+6. A's fetch and convergence (76-95):
+   - A's 20 pending buckets form 9 ranges and fetch in 9 pages (all fit the
      250-record page budget).
-   - A inserts them into 20 new bucket files, recomputes the paths and root to
-     `R_AB`, and commits one batch per page response (epoch 41 -> 47).
-   - Final state: both nodes have 2,020 records in 38 buckets and root `R_AB`.
-     Epochs differ (A 47, B 51) and are never compared.
+   - B now holds A's records in the overlapping buckets, so fetching
+     `0x0a32`, `0x4d7c` and `0xc9ed` streams 58, 73 and 63 entries: only 1 new
+     B-origin record is inserted in each and the A-origin entries are
+     duplicates that `insert_or_append()` ignores.  Across the wave B streams
+     211 entries: 20 new, 191 ignored.
+   - A commits one batch per page response (epoch 41 -> 50), recomputes the
+     paths and root to `R_AB`, and ends with the same three mixed-source
+     buckets on both nodes.
+   - Final state: both nodes have 2,020 records in 35 unique buckets and root
+     `R_AB`.  Epochs differ (A 50, B 51) and are never compared.
 
 ## Source and document grounding
 
@@ -155,9 +171,13 @@ step text, and `summaryRangeCount`.  If the compare span rule changes in
 `compare_span_for_level()`, update `simulateComparePlan()` and the span text
 it emits.  If fetch pagination or cursor format changes, update
 `simulateRangePages()` and `cursorText()`.  Changing the scenario bucket sets
-automatically updates summary rows, ranges, pages, cursors, compare exchanges
-and epoch counts, provided the union buckets still fit the rendered columns
-and the two depth-6/depth-12 layouts stay non-overlapping.
+automatically updates summary rows, ranges, pages, cursors, compare exchanges,
+origin counts, duplicate suppression and epoch counts, provided the union
+buckets still fit the rendered columns and the two depth-6/depth-12 layouts
+stay non-overlapping.  A bucket present in both `SCENARIO.A.bucketCounts` and
+`SCENARIO.B.bucketCounts` is an overlapping bucket; it automatically gets
+mixed origin handling and the split source circle when both origin counts are
+nonzero.
 
 Style constraints: ASCII only (use `--` or `-`, never em dash or en dash), LF
 line endings, no trailing whitespace.

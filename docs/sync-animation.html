@@ -15,12 +15,16 @@
   DQVN nodes serving the same unsharded tree.  Node A holds many records: 2,000
   records distributed over 18 buckets in three distant depth-12 blocks.  Node B
   holds 20 records that are all unique to B, one record per bucket, distributed
-  over 20 buckets in the same three depth-12 blocks (the A and B bucket sets
-  are disjoint).  B is the summary-assisted catch-up requester; A later runs
-  its own compare descent to pull B's 20 unique records.  The walkthrough shows
-  probes, B's summary sweep, B's fetch pages, B's re-compare, A's compare
-  descent, and A's fetch.  Steps, fetch ranges, cursors and compare descents
-  are generated from the scenario by the simulation helpers in section 4.
+  over 20 buckets in the same three depth-12 blocks, with three bucket ids
+  overlapping A's buckets (0x0a32, 0x4d7c, 0xc9ed).  Overlapping buckets hold
+  different records on each node and become mixed-source after sync; their
+  chip shows a split blue/pink source circle.  B is the summary-assisted
+  catch-up requester; A later runs its own compare descent to pull B's unique
+  records.  The walkthrough shows probes, B's summary sweep, B's fetch pages,
+  B's re-compare, A's compare descent, A's fetch (which streams duplicate
+  A-origin entries from B's mixed buckets and ignores them), and convergence.
+  Steps, fetch ranges, cursors and compare descents are generated from the
+  scenario by the simulation helpers in section 4.
 
   WHERE THE PROTOCOL LIVES
   ------------------------
@@ -51,7 +55,7 @@
      drawn tree, chip, bucket-space strip, summary response, fetch range,
      cursor page, compare descent and counter is derived from these constants
      by the simulation helpers in section 4, not hand-drawn.
-  2. Section 4 generates the 89 steps from the scenario.  Its helpers mirror
+  2. Section 4 generates the 95 steps from the scenario.  Its helpers mirror
      the driver decisions (groupContiguousRuns, simulateRangePages,
      simulateComparePlan); the step builders are addFetchWaveSteps and
      addCompareSteps.  A step is a plain object:
@@ -87,7 +91,11 @@
   the receiver: inserted bucket chips and the leaf path recomputed to the root.
   Cyan (done) marks the final converged roots.  Request arrows are sky blue;
   response arrows are violet.  A small dot travels along the active arrow
-  while the animation is playing and freezes when paused.
+  while the animation is playing and freezes when paused.  A chip's origin
+  indicator is a solid blue dot for A-origin records, a solid pink dot for
+  B-origin records, or a circle split on a 45-225 degree diameter and rotated
+  90 degrees clockwise into a blue semicircle and a pink semicircle for a
+  mixed-source bucket.
 
   The page has no external dependencies.  Open this file in any modern browser.
 -->
@@ -332,7 +340,10 @@
         three distant depth-12 blocks 0x0a3, 0x4d7 and 0xc9e, with random-looking
         bucket selection and counts 57..156).
         Node B holds 20 records, all unique to B, one per bucket, distributed over
-        20 buckets across the same three blocks (7, 7 and 6 buckets; disjoint from A).
+        20 buckets across the same three blocks (7, 7 and 6 buckets), with three
+        bucket ids overlapping A's buckets (0x0a32, 0x4d7c, 0xc9ed).  Those buckets
+        start with different records on each node, are merged by sync, and end as
+        mixed-source buckets with a diagonally split blue/pink origin circle.
         Both serve the same unsharded tree (shard mask 0x0000, value 0x0000; depth 16).
         B runs a summary sweep because its store is less than half the peer's size; A discovers
         B's unique buckets with a compare descent.  Passes run concurrently on a live link;
@@ -406,7 +417,11 @@
   //           two 3-bucket runs per block, counts 57..156).
   //   Node B: 20 records unique to B, one record in each of 20 buckets,
   //           distributed over the same three depth-12 blocks (7, 7 and 6
-  //           buckets; the A and B bucket sets are disjoint).
+  //           buckets), with 3 of those bucket ids overlapping A's buckets:
+  //           0x0a32, 0x4d7c and 0xc9ed.  An overlapping bucket holds A's
+  //           records on A and B's distinct record on B, so the two sides
+  //           have different leaf digests; after sync each holds both sets
+  //           (a mixed-source bucket).
   // The three depth-12 blocks are 0x0a3 (buckets 0x0a30..0x0a3f), 0x4d7
   // (0x4d70..0x4d7f) and 0xc9e (0xc9e0..0xc9ef).  They fall in summary
   // ranges #0, #2 and #6, so the fixed eight-range summary sweep visits them
@@ -446,12 +461,12 @@
     B: {
       label: 'Node B',
       bucketCounts: new Map([
-        [0x0a36, 1], [0x0a37, 1], [0x0a38, 1], [0x0a39, 1],
-        [0x0a3d, 1], [0x0a3e, 1], [0x0a3f, 1],
+        [0x0a32, 1], [0x0a36, 1], [0x0a37, 1], [0x0a38, 1],
+        [0x0a39, 1], [0x0a3d, 1], [0x0a3e, 1],
         [0x4d71, 1], [0x4d72, 1], [0x4d73, 1], [0x4d78, 1],
-        [0x4d79, 1], [0x4d7a, 1], [0x4d7b, 1],
+        [0x4d79, 1], [0x4d7a, 1], [0x4d7c, 1],
         [0xc9e0, 1], [0xc9e1, 1], [0xc9e2, 1],
-        [0xc9e9, 1], [0xc9ea, 1], [0xc9eb, 1]
+        [0xc9e9, 1], [0xc9ea, 1], [0xc9ed, 1]
       ]),
       epoch: 40
     }
@@ -459,7 +474,9 @@
 
   const A_BUCKETS = [...SCENARIO.A.bucketCounts.keys()].sort((a, b) => a - b);
   const B_BUCKETS = [...SCENARIO.B.bucketCounts.keys()].sort((a, b) => a - b);
-  const ALL_BUCKETS = [...A_BUCKETS, ...B_BUCKETS];
+  const ALL_BUCKETS = [...new Set([...A_BUCKETS, ...B_BUCKETS])]
+    .sort((a, b) => a - b);
+  const OVERLAP_BUCKETS = A_BUCKETS.filter(b => SCENARIO.B.bucketCounts.has(b));
 
   // Depth-12 parent positions for the buckets in the scenario.  A bucket's
   // position at depth L is its top L bits: bucket >> (16 - L).  The union is
@@ -486,6 +503,16 @@
   }
   function digestOf(b) {
     return 'L_' + b.toString(16).padStart(4, '0');
+  }
+  function originTag(origins) {
+    return (origins.A > 0 ? 'A' : '') + (origins.B > 0 ? 'B' : '');
+  }
+  // Symbolic leaf digest: the suffix names which sources' records are in the
+  // bucket.  A bucket that overlaps between nodes starts as _A on one side
+  // and _B on the other; after sync both see the same _AB mixed digest.
+  function digestSymbol(bucket, origins) {
+    const tag = originTag(origins);
+    return digestOf(bucket) + '_' + (tag || '0');
   }
   function rangeText(start, end) {
     return hexBucket(start) + '..' + hexBucket(end);
@@ -542,18 +569,24 @@
   // =========================================================================
   // State is always rebuilt by replaying step.apply over a fresh clone.  A
   // bucket entry is:
-  //   { count, expected, digest, origin }   origin is 'A' or 'B'
+  //   { count, expected, digest, origins: { A: n, B: n } }
+  // The two origin counts make a mixed-source bucket explicit; A-origin and
+  // B-origin records have distinct entry ids, so equality of both counts means
+  // equality of the bucket's record set.
   // pending is the driver's pending_buckets set (the fetch candidates found
   // by a summary or compare); wave tracks one fetch wave for the footer.
   function makeNodeState(side) {
     const spec = SCENARIO[side];
     const buckets = new Map();
     for (const [bucket, count] of spec.bucketCounts) {
+      const origins = side === 'A'
+        ? { A: count, B: 0 }
+        : { A: 0, B: count };
       buckets.set(bucket, {
         count: count,
         expected: count,
-        digest: digestOf(bucket),
-        origin: side
+        digest: digestSymbol(bucket, origins),
+        origins: origins
       });
     }
     return {
@@ -575,30 +608,35 @@
       entry = {
         count: 0,
         expected: expected,
-        digest: digestOf(bucket),
-        origin: origin
+        digest: digestSymbol(bucket, { A: 0, B: 0 }),
+        origins: { A: 0, B: 0 }
       };
       node.buckets.set(bucket, entry);
     }
     entry.count += addCount;
+    entry.origins[origin] += addCount;
+    entry.digest = digestSymbol(bucket, entry.origins);
     if (expected != null) entry.expected = expected;
   }
   function updateRoots(state) {
     // R_A = A's 2,000 records alone; R_B = B's 20 records alone; R_AB =
-    // the union.  R_partial is the transient root B has while some A buckets
-    // are inserted and others have not arrived yet (insert_batch commits per
-    // fetch page).  The numeric hash values are symbolic here.
+    // the union.  R_partial is the transient root B has while some A-origin
+    // records are inserted and others have not arrived yet (insert_batch
+    // commits per fetch page).  The numeric hash values are symbolic here.
     const aHasAllB = B_BUCKETS.every(b => {
       const e = state.A.buckets.get(b);
-      return e && e.count === 1;
+      return e && e.origins.B === SCENARIO.B.bucketCounts.get(b);
     });
     state.A.root = aHasAllB ? 'R_AB' : 'R_A';
 
     const bHasAllA = A_BUCKETS.every(b => {
       const e = state.B.buckets.get(b);
-      return e && e.count === SCENARIO.A.bucketCounts.get(b);
+      return e && e.origins.A === SCENARIO.A.bucketCounts.get(b);
     });
-    const bHasSomeA = A_BUCKETS.some(b => state.B.buckets.has(b));
+    const bHasSomeA = A_BUCKETS.some(b => {
+      const e = state.B.buckets.get(b);
+      return e && e.origins.A > 0;
+    });
     if (bHasAllA) state.B.root = 'R_AB';
     else if (bHasSomeA) state.B.root = 'R_partial';
     else state.B.root = 'R_B';
@@ -730,7 +768,14 @@
 
   const A_COUNTS = new Map(A_BUCKETS.map(b => [b, SCENARIO.A.bucketCounts.get(b)]));
   const B_COUNTS = new Map(B_BUCKETS.map(b => [b, SCENARIO.B.bucketCounts.get(b)]));
-  const UNION_COUNTS = new Map([...A_COUNTS.entries(), ...B_COUNTS.entries()]);
+  const A_TREE = new Map(A_BUCKETS.map(b => [b, { A: A_COUNTS.get(b), B: 0 }]));
+  const B_TREE = new Map(B_BUCKETS.map(b => [b, { A: 0, B: B_COUNTS.get(b) }]));
+  const UNION_TREE = new Map(ALL_BUCKETS.map(b => [b, {
+    A: A_COUNTS.get(b) || 0,
+    B: B_COUNTS.get(b) || 0
+  }]));
+  const UNION_COUNTS = new Map(ALL_BUCKETS.map(b => [b,
+    (A_COUNTS.get(b) || 0) + (B_COUNTS.get(b) || 0)]));
   const A_TOTAL = [...A_COUNTS.values()].reduce((sum, n) => sum + n, 0);
   const B_TOTAL = [...B_COUNTS.values()].reduce((sum, n) => sum + n, 0);
 
@@ -815,15 +860,52 @@
     return pages;
   }
 
-  function makeFetchPlan(buckets, responderCounts) {
+  // makeFetchPlan() adds insertion outcomes to each streamed segment.
+  //   responderCounts       records in the responder's bucket (what is sent)
+  //   acceptedCounts        new records the requester will accept for that bucket
+  //                         (its own missing-origin records; duplicates are the rest)
+  //   requesterInitialCounts records the requester already holds in the bucket
+  //                         before the wave (nonzero for overlapping buckets)
+  // For the overlapping buckets in this scenario, A fetch streams both A-origin
+  // duplicates and B-origin new entries from B; B fetch streams only A-origin
+  // entries, all new to B.  A segment that covers a whole overlapping bucket is
+  // exact; the proportional fallback is only for a hypothetical page split.
+  function annotatePageSegments(rangePages, acceptedCounts, requesterInitialCounts) {
+    for (const page of rangePages) {
+      page.accepted = 0;
+      page.duplicates = 0;
+      for (const seg of page.segments) {
+        const acceptedForBucket = acceptedCounts.get(seg.bucket) || 0;
+        if (seg.from === 0 && seg.to === seg.expected) {
+          seg.accepted = Math.min(seg.take, acceptedForBucket);
+        } else if (acceptedForBucket === seg.expected) {
+          seg.accepted = seg.take;
+        } else if (acceptedForBucket === 0) {
+          seg.accepted = 0;
+        } else {
+          seg.accepted = Math.round(seg.take * acceptedForBucket / seg.expected);
+        }
+        seg.duplicates = seg.take - seg.accepted;
+        seg.requesterInitial = requesterInitialCounts.get(seg.bucket) || 0;
+        seg.finalTotal = seg.requesterInitial + acceptedForBucket;
+        page.accepted += seg.accepted;
+        page.duplicates += seg.duplicates;
+      }
+    }
+    return rangePages;
+  }
+
+  function makeFetchPlan(buckets, responderCounts, acceptedCounts,
+                         requesterInitialCounts) {
     const pending = [...buckets].sort((a, b) => a - b);
     const ranges = groupContiguousRuns(pending, SCENARIO.syncMaxBuckets);
     const pages = [];
     for (let ri = 0; ri < ranges.length; ri++) {
       const range = ranges[ri];
-      const rangePages = simulateRangePages(range.start, range.end,
-                                            responderCounts,
-                                            SCENARIO.syncMaxRecords);
+      const rangePages = annotatePageSegments(
+        simulateRangePages(range.start, range.end, responderCounts,
+                           SCENARIO.syncMaxRecords),
+        acceptedCounts, requesterInitialCounts);
       for (let pi = 0; pi < rangePages.length; pi++) {
         pages.push({
           range: range,
@@ -836,26 +918,37 @@
       }
     }
     let totalRecords = 0;
-    for (const b of pending) totalRecords += responderCounts.get(b) || 0;
+    let acceptedRecords = 0;
+    const expectedFinal = new Map();
+    for (const b of pending) {
+      totalRecords += responderCounts.get(b) || 0;
+      const accepted = acceptedCounts.get(b) || 0;
+      acceptedRecords += accepted;
+      expectedFinal.set(b,
+        (requesterInitialCounts.get(b) || 0) + accepted);
+    }
     return {
       pending: pending,
       ranges: ranges,
       pages: pages,
       totalRecords: totalRecords,
+      acceptedRecords: acceptedRecords,
+      duplicateRecords: totalRecords - acceptedRecords,
+      expectedFinal: expectedFinal,
       totalPages: pages.length
     };
   }
 
-  // Compare helpers.  A "snapshot" for compare planning is just a Map of
-  // bucket -> record count for all buckets the node holds at that moment.
-  function childIndexesUnder(countsMap, level, pos, span) {
+  // Compare helpers.  A "snapshot" for compare planning is a Map of bucket ->
+  // { A: n, B: n } origin counts for all buckets the node holds at that moment.
+  function childIndexesUnder(originMap, level, pos, span) {
     const descLevel = level + span;
     const prefixShift = SCENARIO.depth - level;
     const childShift = SCENARIO.depth - descLevel;
     const base = pos << span;
     const limit = 1 << span;
     const found = new Set();
-    for (const b of countsMap.keys()) {
+    for (const b of originMap.keys()) {
       if ((b >> prefixShift) !== pos) continue;
       const childPos = b >> childShift;
       const index = childPos - base;
@@ -863,26 +956,31 @@
     }
     return [...found].sort((a, b) => a - b);
   }
-  function subtreeEqual(localCounts, peerCounts, level, pos) {
+  function subtreeEqual(localMap, peerMap, level, pos) {
     const shift = SCENARIO.depth - level;
     const local = [];
     const peer = [];
-    for (const [b, c] of localCounts) {
+    for (const [b, c] of localMap) {
       if ((b >> shift) === pos) local.push([b, c]);
     }
-    for (const [b, c] of peerCounts) {
+    for (const [b, c] of peerMap) {
       if ((b >> shift) === pos) peer.push([b, c]);
     }
     if (local.length !== peer.length) return false;
     local.sort((a, b) => a[0] - b[0]);
     peer.sort((a, b) => a[0] - b[0]);
     for (let i = 0; i < local.length; i++) {
-      if (local[i][0] !== peer[i][0] || local[i][1] !== peer[i][1]) return false;
+      if (local[i][0] !== peer[i][0]) return false;
+      if (local[i][1].A !== peer[i][1].A ||
+          local[i][1].B !== peer[i][1].B) return false;
     }
     return true;
   }
-  function subtreeHashSymbol(peerCounts, peerTag, level, pos) {
-    if (level === SCENARIO.depth) return digestOf(pos);
+  function subtreeHashSymbol(peerMap, peerTag, level, pos) {
+    if (level === SCENARIO.depth) {
+      const origins = peerMap.get(pos) || { A: 0, B: 0 };
+      return digestSymbol(pos, origins);
+    }
     if (level === 6) return 'N6_' + pos + '_' + peerTag;
     if (level === 12) return 'N12_' + hexArbitrary(pos).slice(2) + '_' + peerTag;
     return 'N' + level + '_' + pos + '_' + peerTag;
@@ -902,7 +1000,10 @@
   // simulateComparePlan(): run the driver's compare queue against a peer's
   // tree snapshot.  `peerTag` labels interior hashes so differing subtrees on
   // the two sides are visibly different in the cards (A, B, or AB).
-  function simulateComparePlan(localCounts, peerCounts, peerTag) {
+  // `attemptedDigests` models PeerState::attempted_buckets from B's fetch wave:
+  // a differing peer leaf whose digest was already attempted for that bucket is
+  // skipped instead of being queued for another fetch.
+  function simulateComparePlan(localMap, peerMap, peerTag, attemptedDigests) {
     const queue = [[0, 0]];
     const exchanges = [];
     const pending = new Set();
@@ -913,21 +1014,27 @@
       const span = Math.min(6, SCENARIO.depth - level);
       const descLevel = level + span;
       const base = pos << span;
-      const localChildren = childIndexesUnder(localCounts, level, pos, span);
-      const peerChildren = childIndexesUnder(peerCounts, level, pos, span);
+      const localChildren = childIndexesUnder(localMap, level, pos, span);
+      const peerChildren = childIndexesUnder(peerMap, level, pos, span);
       const peerEntries = peerChildren.map(index => {
         const childPos = base + index;
         return {
           index: index,
           childPos: childPos,
-          equal: subtreeEqual(localCounts, peerCounts, descLevel, childPos),
-          hash: subtreeHashSymbol(peerCounts, peerTag, descLevel, childPos)
+          equal: subtreeEqual(localMap, peerMap, descLevel, childPos),
+          hash: subtreeHashSymbol(peerMap, peerTag, descLevel, childPos)
         };
       });
       const pendingAdded = [];
+      const attemptedSkipped = [];
       for (const entry of peerEntries) {
         if (entry.equal) continue;
         if (descLevel === SCENARIO.depth) {
+          if (attemptedDigests &&
+              attemptedDigests.get(entry.childPos) === entry.hash) {
+            attemptedSkipped.push(entry);
+            continue;
+          }
           if (!pending.has(entry.childPos)) {
             pending.add(entry.childPos);
             pendingAdded.push(entry.childPos);
@@ -945,6 +1052,7 @@
         localChildren: localChildren,
         peerEntries: peerEntries,
         pendingAdded: pendingAdded,
+        attemptedSkipped: attemptedSkipped,
         pendingAfter: [...pending].sort((a, b) => a - b),
         queueAfter: queue.map(item => [item[0], item[1]])
       });
@@ -972,18 +1080,34 @@
   }
 
   // Precompute the two fetch plans and both compare descents from SCENARIO.
-  // B's pass chooses summary because B_TOTAL < A_TOTAL / 2; the summary rows
-  // from A are all A buckets (the bucket sets are disjoint), so B's pending
-  // set is A_BUCKETS.  B's re-compare after its fetch wave compares its union
-  // tree against A's original tree.  A's pass compares its tree against B's
-  // post-fetch union tree.
-  const B_PASS_PENDING = A_BUCKETS.slice();
-  const B_FETCH_PLAN = makeFetchPlan(B_PASS_PENDING, A_COUNTS);
+  // B's summary sweep queues every A bucket whose leaf digest differs from
+  // B's local summary row (missing or overlapping with different contents);
+  // B then fetches all of them.  B's re-compare after its fetch wave compares
+  // its union tree against A's original tree; differing overlapping leaves are
+  // suppressed by attempted_buckets.  A's pass compares its tree against B's
+  // post-fetch union tree and queues all B buckets, including the overlaps.
+  const B_PASS_PENDING = A_BUCKETS.filter(b => {
+    const peerDigest = digestSymbol(b, A_TREE.get(b));
+    const local = B_TREE.get(b);
+    return !local || digestSymbol(b, local) !== peerDigest;
+  });
+  const B_FETCH_PLAN = makeFetchPlan(B_PASS_PENDING, A_COUNTS, A_COUNTS,
+                                     B_COUNTS);
   const B_EPOCH_AFTER_FETCH = SCENARIO.B.epoch + B_FETCH_PLAN.totalPages;
-  const B_RE_COMPARE_PLAN = simulateComparePlan(UNION_COUNTS, A_COUNTS, 'A');
-  const A_PASS_COMPARE_PLAN = simulateComparePlan(A_COUNTS, UNION_COUNTS, 'AB');
-  const A_FETCH_PLAN = makeFetchPlan(A_PASS_COMPARE_PLAN.pending, B_COUNTS);
+  const B_ATTEMPTED_DIGESTS = new Map(B_PASS_PENDING.map(b => [
+    b, digestSymbol(b, A_TREE.get(b))
+  ]));
+  const B_RE_COMPARE_PLAN = simulateComparePlan(UNION_TREE, A_TREE, 'A',
+                                                B_ATTEMPTED_DIGESTS);
+  const A_PASS_COMPARE_PLAN = simulateComparePlan(A_TREE, UNION_TREE, 'AB',
+                                                  null);
+  // B holds every A bucket after B's pass, so overlapping B buckets stream
+  // both A-origin duplicates and B-origin entries to A.  A accepts only the
+  // B-origin entries and ignores the duplicates.
+  const A_FETCH_PLAN = makeFetchPlan(A_PASS_COMPARE_PLAN.pending,
+                                     UNION_COUNTS, B_COUNTS, A_COUNTS);
   const A_EPOCH_AFTER_FETCH = SCENARIO.A.epoch + A_FETCH_PLAN.totalPages;
+
 
   // Generate one fetch wave: a local start_fetch_wave() step followed by a
   // request/response pair for every page in the plan.  `opts` carries the
@@ -995,8 +1119,15 @@
     const rangeSummary = plan.ranges.map(range => {
       let count = 0;
       for (const b of range.buckets) count += opts.responderCounts.get(b) || 0;
-      return rangeText(range.start, range.end) + ' (' + plural(count, 'record') + ')';
+      return rangeText(range.start, range.end) + ' (' +
+        plural(count, 'stored entry') + ')';
     }).join('; ');
+    const duplicateNote = plan.duplicateRecords > 0
+      ? ' Of those, ' + plan.acceptedRecords + ' are new to ' + requester +
+        ' and ' + plan.duplicateRecords + ' are duplicates of entries ' +
+        requester + ' already holds in overlapping buckets; insert_or_append() ' +
+        'ignores the duplicates.'
+      : ' All ' + plan.totalRecords + ' are new to ' + requester + '.';
 
     {
       const hl = newHighlight();
@@ -1004,6 +1135,21 @@
       const status = statusPair(requester,
         'pass: fetch wave\npages 0/' + plan.totalPages,
         opts.responderStatus);
+      const startLines = [
+        'pending buckets: ' + plan.pending.length,
+        'contiguous ranges: ' + plan.ranges.length,
+        'range width <= ' + SCENARIO.syncMaxBuckets
+      ];
+      if (plan.duplicateRecords > 0) {
+        startLines.push('stored entries: ' + plan.totalRecords);
+        startLines.push('new inserts: ' + plan.acceptedRecords + ' (dups ' +
+          plan.duplicateRecords + ')');
+      } else {
+        startLines.push('records to pull: ' + plan.totalRecords);
+      }
+      startLines.push('maxRecords ' + SCENARIO.syncMaxRecords + ' -> ' +
+        plural(plan.totalPages, 'page'));
+      startLines.push('clear pending; start fetch');
       addStep(Object.assign({
         phase: opts.phase,
         title: requester + ' starts fetch wave: ' + plural(plan.pending.length, 'pending bucket') +
@@ -1014,21 +1160,13 @@
           ' pending bucket(s) into wave_buckets and clears pending_buckets. ' +
           'start_fetch_wave() merges contiguous bucket ids into ranges no ' +
           'wider than node.syncMaxBuckets (' + SCENARIO.syncMaxBuckets + '). ' +
-          'The ranges are: ' + rangeSummary + '. The wave carries ' +
-          plan.totalRecords + ' record(s); at node.syncMaxRecords ' +
-          SCENARIO.syncMaxRecords + ' per page that is ' +
-          plural(plan.totalPages, 'fetch page') + ', sent one range and one ' +
-          'cursor at a time.',
+          'The ranges are: ' + rangeSummary + '. The wave streams ' +
+          plan.totalRecords + ' stored entries.' + duplicateNote + ' At ' +
+          'node.syncMaxRecords ' + SCENARIO.syncMaxRecords + ' per page that ' +
+          'is ' + plural(plan.totalPages, 'fetch page') + ', sent one range ' +
+          'and one cursor at a time.',
         cardTitle: 'local driver: start_fetch_wave()',
-        cardLines: [
-          'pending buckets: ' + plan.pending.length,
-          'contiguous ranges: ' + plan.ranges.length,
-          'range width <= ' + SCENARIO.syncMaxBuckets,
-          'records to pull: ' + plan.totalRecords,
-          'maxRecords ' + SCENARIO.syncMaxRecords + ' -> ' +
-            plural(plan.totalPages, 'page'),
-          'clear pending; start fetch'
-        ],
+        cardLines: startLines,
         hl: hl,
         apply: function (state) {
           state[requester].pending.clear();
@@ -1101,28 +1239,50 @@
         addPath(hl, requester, 'write', page.segments.map(seg => seg.bucket));
         const segDetail = page.segments.map(seg => {
           const b = hexBucket(seg.bucket);
+          if (seg.duplicates > 0) {
+            return seg.take + ' streamed from ' + b + ' (' + seg.accepted +
+              ' new, ' + plural(seg.duplicates, 'duplicate') + ')';
+          }
           if (seg.from === 0 && seg.to === seg.expected) {
             return 'all ' + plural(seg.take, 'record') + ' of ' + b;
           }
           if (seg.from === 0) {
-            return seg.take + ' of ' + seg.expected + ' record(s) from ' + b;
+            return seg.take + ' of ' + plural(seg.expected, 'record') + ' from ' + b;
           }
           if (seg.to === seg.expected) {
             return 'the remaining ' + plural(seg.take, 'record') + ' of ' + b +
               ' (completing ' + seg.to + '/' + seg.expected + ')';
           }
-          return seg.take + ' more record(s) from ' + b +
+          return plural(seg.take, 'more record') + ' from ' + b +
             ' (now ' + seg.to + '/' + seg.expected + ')';
         }).join('; ');
         const insertDetail = page.segments.map(seg => {
           const b = hexBucket(seg.bucket);
+          if (seg.duplicates > 0) {
+            return 'insert_batch() updates existing bucket ' + b + ': ' +
+              plural(seg.duplicates, 'duplicate entry') + ' already held by ' +
+              requester + ' are ignored and ' +
+              plural(seg.accepted, 'new ' + opts.originTag + '-origin record') +
+              (seg.accepted === 1 ? ' is inserted, making it a mixed-source ' +
+                'bucket at ' : ' are inserted, making it a mixed-source ' +
+                'bucket at ') +
+              seg.finalTotal + ' records';
+          }
+          if (seg.requesterInitial > 0) {
+            return 'insert_batch() appends ' +
+              plural(seg.accepted, 'new ' + opts.originTag + '-origin record') +
+              ' to existing bucket ' + b + ' (which already holds ' +
+              plural(seg.requesterInitial, 'local record') +
+              '), making it a mixed-source bucket at ' + seg.finalTotal +
+              ' records';
+          }
           if (seg.from === 0 && seg.to === seg.expected) {
             return 'creates new bucket file ' + b + ' with ' +
-              plural(seg.to, 'record');
+              plural(seg.accepted, 'record');
           }
           if (seg.from === 0) {
             return 'creates new bucket file ' + b + ' with ' + seg.to + '/' +
-              seg.expected + ' record(s) so far';
+              seg.expected + ' records so far';
           }
           if (seg.to === seg.expected) {
             return 'appends to ' + b + ', completing it at ' + seg.to + '/' +
@@ -1154,7 +1314,10 @@
           title: responder + ' -> ' + requester + ': fetch response page ' +
             (g + 1) + '/' + totalPages + ' - ' +
             plural(page.records, 'record') + ' in ' +
-            page.segments.map(seg => hexBucket(seg.bucket)).join(', '),
+            page.segments.map(seg => hexBucket(seg.bucket)).join(', ') +
+            (page.duplicates > 0
+              ? ' (' + page.accepted + ' new, ' + page.duplicates + ' duplicate)'
+              : ''),
           detail:
             responder + ' streams ' + plural(page.records, 'record') + ' from ' +
             rangeText(range.start, range.end) + ': ' + segDetail + '. ' +
@@ -1165,7 +1328,10 @@
             '.' + lastSentence,
           msg: respMsg(responder, requester, 'fetch', [
             'syncType: "fetch"',
-            'records: ' + page.records,
+            'records: ' + page.records +
+              (page.duplicates > 0
+                ? ' (new ' + page.accepted + ', dup ' + page.duplicates + ')'
+                : ''),
             segCardLine,
             nextCursorLine,
             'rootHash: ' + opts.responderRoot + '  rootEpoch: ' +
@@ -1177,15 +1343,15 @@
           apply: function (state) {
             const nodeState = state[requester];
             for (const seg of page.segments) {
-              addRecords(nodeState, seg.bucket, seg.take, opts.originTag,
-                         seg.expected);
+              addRecords(nodeState, seg.bucket, seg.accepted, opts.originTag,
+                         seg.finalTotal);
             }
             nodeState.epoch += 1;
             nodeState.wave.page = g + 1;
           }
         }, status));
       }
-      cumulative += page.records;
+      cumulative += page.accepted;
     }
   }
 
@@ -1313,16 +1479,28 @@
             equalIndexes.join(', ') + ']), so nothing is queued or added to ' +
             'pending_buckets.';
         } else if (ex.descLevel === SCENARIO.depth) {
-          const pendingText = diff.map(e => hexBucket(e.childPos)).join(', ');
+          const pendingText = ex.pendingAdded.map(b => hexBucket(b)).join(', ');
+          const skippedText = ex.attemptedSkipped.map(e => hexBucket(e.childPos)).join(', ');
+          const leafParts = [];
+          if (ex.attemptedSkipped.length > 0) {
+            leafParts.push('differing peer leaf' +
+              (ex.attemptedSkipped.length === 1 ? ' ' : 's ') + skippedText +
+              ' already attempted with the same peer leaf digest in ' +
+              'attempted_buckets, so handle_compare_response() skips a ' +
+              'refetch');
+          }
+          if (ex.pendingAdded.length > 0) {
+            leafParts.push('differing or missing peer leaves at depth 16 are ' +
+              'added to pending_buckets: ' + pendingText + ' (' +
+              plural(ex.pendingAdded.length, 'new bucket') + ')');
+          }
           resultSentence =
             (equalIndexes.length > 0
               ? plural(equalIndexes.length, 'returned peer leaf') +
                 ' match local values (indexes [' + equalIndexes.join(', ') +
                 ']); '
               : '') +
-            'differing or missing peer leaves at depth 16 are added to ' +
-            'pending_buckets: ' + pendingText + ' (' +
-            plural(ex.pendingAdded.length, 'new bucket') + ').';
+            leafParts.join('; ') + '.';
         } else {
           const queueList = diff.map(e =>
             '(L' + ex.descLevel + ', pos ' +
@@ -1578,27 +1756,40 @@
       let lines;
       let detail;
       if (aRows.length > 0) {
+        const overlapRows = aRows.filter(b => B_COUNTS.has(b));
+        const bOnlyRows = bRows.filter(b => !A_COUNTS.has(b));
+        const peerDigest = b => digestSymbol(b, A_TREE.get(b));
+        const localOverlapDigest = b => digestSymbol(b, B_TREE.get(b));
         lines = ['summaries: ' + plural(aRows.length, 'row')];
         for (const b of aRows) {
           lines.push(hexBucket(b) + ' c=' + A_COUNTS.get(b) + ' ' +
-            digestOf(b));
+            peerDigest(b));
         }
         lines.push('rootHash: R_A  rootEpoch: ' + SCENARIO.A.epoch);
         addPath(hl, 'A', 'read', aRows);
+        if (bRows.length > 0) addPath(hl, 'B', 'read', bRows);
         markPending(hl, 'B', 'write');
         detail =
           'Node A reads HashTree::summaries(' + rangeText(range.start, range.end) +
           ') and returns ' + plural(aRows.length, 'row') + ': ' +
           aRows.map(b => hexBucket(b) + ' count ' + A_COUNTS.get(b) +
-            ' digest ' + digestOf(b)).join('; ') + '. Node B compares each ' +
-          'returned row with its own local summaries for the range: none of ' +
-          'these buckets is local to B and each digest differs from the empty ' +
-          'leaf, so handle_summary_response() adds all ' +
+            ' digest ' + peerDigest(b)).join('; ') + '. Node B compares each ' +
+          'returned row with its own local summaries for the range: ' +
+          (overlapRows.length > 0
+            ? 'overlapping bucket(s) ' + overlapRows.map(b =>
+                hexBucket(b) + ' exist locally with B\'s ' +
+                plural(B_COUNTS.get(b), 'own record') + ' and a ' +
+                'different leaf digest (' + localOverlapDigest(b) + ' vs ' +
+                peerDigest(b) + '); a differing digest queues the bucket just ' +
+                'like a missing one, so ')
+            : 'none of these buckets is local to B and each digest differs ' +
+              'from the empty leaf, so ') +
+          'handle_summary_response() adds all ' +
           plural(aRows.length, 'bucket') + ' to pending_buckets. ' +
-          (bRows.length > 0
+          (bOnlyRows.length > 0
             ? 'B also holds local-only unique buckets in this range (' +
-              bRows.map(hexBucket).join(', ') +
-              '); A did not return them, so they are not queued. '
+              bOnlyRows.map(hexBucket).join(', ') +
+              '); A did not return those rows, so they are not queued. '
             : '') +
           'A count difference with an equal leaf digest would only be logged.';
       } else if (bRows.length > 0) {
@@ -1727,17 +1918,20 @@
       detail:
         'compare_queue and pending_buckets are empty, so complete_pass() ends ' +
         'B\'s pass: ' + A_TOTAL + ' records received, ' + A_TOTAL +
-        ' changes applied. propagate_after_pass is set because the store ' +
-        'changed, so B requests passes with its other same-shard peers ' +
-        'immediately (none in this two-node example); synced records are ' +
-        'never re-flooded as broadcasts (DQ12). B\'s root R_AB still differs ' +
-        'from A\'s R_A; B keeps its ' + B_TOTAL + ' unique records until A ' +
-        'pulls them in A\'s own pass.',
+        ' changes applied. The ' + OVERLAP_BUCKETS.length + ' overlapping ' +
+        'bucket(s) (' + OVERLAP_BUCKETS.map(hexBucket).join(', ') + ') now ' +
+        'hold both A-origin and B-origin records on B (mixed-source buckets). ' +
+        'propagate_after_pass is set because the store changed, so B requests ' +
+        'passes with its other same-shard peers immediately (none in this ' +
+        'two-node example); synced records are never re-flooded as broadcasts ' +
+        '(DQ12). B\'s root R_AB still differs from A\'s R_A; B keeps its ' +
+        B_TOTAL + ' unique records until A pulls them in A\'s own pass.',
       cardTitle: 'local driver: complete_pass()',
       cardLines: [
         'B pass complete',
         'received ' + A_TOTAL + ', accepted ' + A_TOTAL,
         'B root R_AB != A root R_A',
+        'mixed buckets on B: ' + OVERLAP_BUCKETS.length,
         'propagate_after_pass: true',
         'other same-shard peers: none',
         'B ' + B_TOTAL + ' unique records stay on B'
@@ -1752,7 +1946,7 @@
   }
 
   // ---------------------------------------------------------------------
-  // 4.4 A's pass: compare descent into B's unique buckets
+  // 4.4 A's pass: compare descent into B's remaining buckets (including overlap)
   // ---------------------------------------------------------------------
   // A's pass started at connection setup too; it is serialized after B's here
   // solely for readability (docs/sync.md section 2 explains the concurrent
@@ -1803,11 +1997,13 @@
       'shown after B\'s pass, as docs/sync.md section 2 does.'
   });
 
-  // A's fetch wave: pending B unique buckets -> contiguous ranges -> pages.
+  // A's fetch wave: pending B buckets -> contiguous ranges -> pages.  B already
+  // holds A-origin records in the overlapping buckets after B's pass, so those
+  // fetch responses include duplicates that A's insert_or_append() ignores.
   addFetchWaveSteps(A_FETCH_PLAN, {
     requester: 'A',
     responder: 'B',
-    responderCounts: B_COUNTS,
+    responderCounts: UNION_COUNTS,
     responderRoot: 'R_AB',
     responderEpoch: B_EPOCH_AFTER_FETCH,
     responderStatus: 'pass complete\n(serving fetch)',
@@ -1823,18 +2019,23 @@
     addPath(hl, 'A', 'done', ALL_BUCKETS);
     addPath(hl, 'B', 'done', ALL_BUCKETS);
     const totalRecords = A_TOTAL + B_TOTAL;
-    const totalBuckets = A_BUCKETS.length + B_BUCKETS.length;
+    const totalBuckets = ALL_BUCKETS.length;
     addStep({
       phase: 'Converged',
       title: 'Both nodes hold the same ' + totalBuckets + ' buckets and root R_AB',
       detail:
-        'Both nodes now hold the ' + A_TOTAL + ' A-origin records in ' +
-        plural(A_BUCKETS.length, 'bucket') + ' and the ' + B_TOTAL +
-        ' B-origin unique records in ' + plural(B_BUCKETS.length, 'bucket') +
-        ' (the same three depth-12 regions with random bucket selection): ' +
-        totalRecords + ' records in ' + totalBuckets + ' buckets each, the ' +
-        'same leaf digests and the same root R_AB. A\'s epoch is ' +
-        A_EPOCH_AFTER_FETCH + ' (' + A_FETCH_PLAN.totalPages +
+        'Both nodes now hold the ' + A_TOTAL + ' A-origin records (in ' +
+        A_BUCKETS.length + ' buckets) and the ' + B_TOTAL + ' B-origin records ' +
+        '(in ' + B_BUCKETS.length + ' buckets): ' + totalRecords + ' records ' +
+        'in ' + totalBuckets + ' unique buckets each, the same leaf digests ' +
+        'and the same root R_AB. The ' + OVERLAP_BUCKETS.length +
+        ' overlapping bucket(s) (' + OVERLAP_BUCKETS.map(hexBucket).join(', ') +
+        ') are mixed-source on both nodes and show the split blue/pink origin ' +
+        'circle. A\'s fetch wave streamed ' + A_FETCH_PLAN.totalRecords +
+        ' entries from B: ' + A_FETCH_PLAN.acceptedRecords + ' new B-origin ' +
+        'entries were inserted and ' + A_FETCH_PLAN.duplicateRecords +
+        ' A-origin duplicates from overlapping buckets were ignored. A\'s ' +
+        'epoch is ' + A_EPOCH_AFTER_FETCH + ' (' + A_FETCH_PLAN.totalPages +
         ' fetch-page commits) and B\'s is ' + B_EPOCH_AFTER_FETCH + ' (' +
         B_FETCH_PLAN.totalPages + ' commits); rootEpoch is a local commit ' +
         'counter, not a network clock, and is never compared (docs/sync.md ' +
@@ -1846,6 +2047,8 @@
       cardLines: [
         'A: ' + totalRecords + ' records, ' + totalBuckets + ' buckets, R_AB',
         'B: ' + totalRecords + ' records, ' + totalBuckets + ' buckets, R_AB',
+        'mixed buckets: ' + OVERLAP_BUCKETS.length + ' (' +
+          OVERLAP_BUCKETS.map(shortBucket).join(',') + ')',
         'roots_equal: true',
         'epochs: A ' + A_EPOCH_AFTER_FETCH + ', B ' + B_EPOCH_AFTER_FETCH +
           ' (not compared)',
@@ -1925,8 +2128,8 @@
     let originB = 0;
     for (const entry of node.buckets.values()) {
       recordCount += entry.count;
-      if (entry.origin === 'A') originA += entry.count;
-      else originB += entry.count;
+      originA += entry.origins.A;
+      originB += entry.origins.B;
     }
 
     let out = '<g>';
@@ -2058,7 +2261,11 @@
 
     // Leaf bucket chips: three chips per row under each depth-12 parent.
     // A chip shows bucket id, count (current/expected while partial), digest
-    // symbol, and an origin dot (blue = A-origin, pink = B-origin).
+    // symbol, and an origin indicator: a solid blue dot for A-origin records,
+    // a solid pink dot for B-origin records, or a circle split into a blue
+    // half and a pink half for a mixed bucket.  The two SVG semicircle paths
+    // start on a 45-225 degree diameter and the group is rotated 90 degrees
+    // clockwise around its centre (rotate(90), SVG positive is clockwise).
     for (const pos12 of d12Positions) {
       const groupBuckets = d12Groups.get(pos12).slice().sort((a, b) => a - b);
       const cx = p.x + colRelX(pos12);
@@ -2092,8 +2299,26 @@
           'text-anchor="middle">' + countText + '</text>';
         out += `<text class="chip-d" x="${cx2 + 25}" y="${cy2 + 35}" ` +
           'text-anchor="middle">' + entry.digest + '</text>';
-        out += `<circle class="${entry.origin === 'A' ? 'origin-a' : 'origin-b'}" ` +
-          `cx="${cx2 + 45}" cy="${cy2 + 34}" r="3"/>`;
+        const dotX = cx2 + 45;
+        const dotY = cy2 + 34;
+        const dotR = 3.5;
+        if (entry.origins.A > 0 && entry.origins.B > 0) {
+          const dd = 2.47;
+          const x1 = (dotX - dd).toFixed(2);
+          const y1 = (dotY - dd).toFixed(2);
+          const x2 = (dotX + dd).toFixed(2);
+          const y2 = (dotY + dd).toFixed(2);
+          out += `<g class="origin-mixed" transform="rotate(90 ${dotX} ${dotY})">` +
+            '<title>mixed bucket: A-origin and B-origin records</title>' +
+            `<path class="origin-a" d="M ${x1} ${y1} A ${dotR} ${dotR} 0 0 1 ` +
+            `${x2} ${y2} Z"/>` +
+            `<path class="origin-b" d="M ${x1} ${y1} A ${dotR} ${dotR} 0 0 0 ` +
+            `${x2} ${y2} Z"/>` +
+            '</g>';
+        } else {
+          out += `<circle class="${entry.origins.A > 0 ? 'origin-a' : 'origin-b'}" ` +
+            `cx="${dotX}" cy="${dotY}" r="${dotR}"/>`;
+        }
         out += '</g>';
       }
     }
@@ -2122,8 +2347,9 @@
     out += `<text class="footer-text" x="${p.x + 32}" y="${fy + 43}">` +
       esc(pendingLine) + '</text>';
     out += `<text class="footer-text" x="${p.x + 32}" y="${fy + 64}">origins: ` +
-      'A ' + formatInt(originA) + ' records | B ' + formatInt(originB) +
-      ' records</text>';
+      'A ' + formatInt(originA) + (originA === 1 ? ' record' : ' records') +
+      ' | B ' + formatInt(originB) + (originB === 1 ? ' record' : ' records') +
+      '</text>';
     out += `<text class="footer-text" x="${p.x + 32}" y="${fy + 85}">` +
       'local epoch ' + node.epoch + ' | ' + buckets.length + ' bucket file(s)' +
       '</text>';
