@@ -489,13 +489,20 @@ namespace dqvn_test
 
     private:
         // Drive the io_context for one slice, restarting it so it can be run
-        // again (Asio leaves it stopped once it empties).
+        // again (Asio leaves it stopped once it empties).  Also drain every
+        // other child spawned on this thread: a wait on one child (for example
+        // run_command() waiting for a client) would otherwise leave a sibling
+        // node's capture pipe full, blocking the node inside a log write and
+        // stalling the very exchange the wait is for.  This is the same
+        // cooperative drain the socket waits perform, so a test does not have
+        // to remember to pump.
         void
         run_for(int ms)
         {
             io_.run_for(std::chrono::milliseconds(ms));
             if (io_.stopped())
                 io_.restart();
+            drain_active_child();
         }
 
         // Run whatever the io_context already has ready and return, waiting for
