@@ -315,12 +315,12 @@ namespace dqvn::crypto
             }
             out.reserve(static_cast<std::size_t>(count));
             for (int i = 0; i < count; ++i) {
-                X509_NAME_ENTRY* const entry = X509_NAME_get_entry(name, i);
+                const X509_NAME_ENTRY* const entry = X509_NAME_get_entry(name, i);
                 if (entry == nullptr) {
                     throw std::runtime_error(openssl_error(
                         "crypto::X509Certificate: X509_NAME_get_entry failed"));
                 }
-                ASN1_OBJECT* const object = X509_NAME_ENTRY_get_object(entry);
+                const ASN1_OBJECT* const object = X509_NAME_ENTRY_get_object(entry);
                 if (object == nullptr) {
                     throw std::runtime_error(openssl_error(
                         "crypto::X509Certificate: "
@@ -329,7 +329,7 @@ namespace dqvn::crypto
                 const std::string oid = oid_to_numeric(
                     object,
                     "crypto::X509Certificate: subject attribute OID");
-                ASN1_STRING* const data = X509_NAME_ENTRY_get_data(entry);
+                const ASN1_STRING* const data = X509_NAME_ENTRY_get_data(entry);
                 if (data == nullptr) {
                     throw std::runtime_error(openssl_error(
                         "crypto::X509Certificate: X509_NAME_ENTRY_get_data failed"));
@@ -448,7 +448,7 @@ namespace dqvn::crypto
             std::vector<X509Certificate::Extension> out;
             out.reserve(static_cast<std::size_t>(count));
             for (int i = 0; i < count; ++i) {
-                X509_EXTENSION* const borrowed = X509_get_ext(cert, i);
+                const X509_EXTENSION* const borrowed = X509_get_ext(cert, i);
                 if (borrowed == nullptr) {
                     throw std::runtime_error(openssl_error(
                         "crypto::X509Certificate: X509_get_ext failed"));
@@ -458,17 +458,17 @@ namespace dqvn::crypto
                     throw std::runtime_error(openssl_error(
                         "crypto::X509Certificate: X509_EXTENSION_dup failed"));
                 }
-                ASN1_OBJECT* const object = X509_EXTENSION_get_object(ext.get());
+                const ASN1_OBJECT* const object = X509_EXTENSION_get_object(ext.get());
                 if (object == nullptr) {
                     throw std::runtime_error(openssl_error(
                         "crypto::X509Certificate: X509_EXTENSION_get_object failed"));
                 }
-                ASN1_OCTET_STRING* const data = X509_EXTENSION_get_data(ext.get());
+                const ASN1_OCTET_STRING* const data = X509_EXTENSION_get_data(ext.get());
                 if (data == nullptr) {
                     throw std::runtime_error(openssl_error(
                         "crypto::X509Certificate: X509_EXTENSION_get_data failed"));
                 }
-                const int len = ASN1_STRING_length(data);
+                const int len = detail::asn1_string_length(data);
                 if (len < 0) {
                     throw std::runtime_error(openssl_error(
                         "crypto::X509Certificate: ASN1_STRING_length failed"));

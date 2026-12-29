@@ -14,8 +14,9 @@ include $(TOPDIR)/makefiles/lib/crypto.mk
 LIBS=libdqvn_crypto$A
 
 INCPATH += ../../include
-INCFLAGS += $(INC_ARGON2)
+# OpenSSL first so its headers win over any other include directory.
 INCFLAGS += $(INC_CRYPTO)
+INCFLAGS += $(INC_ARGON2)
 
 libdqvn_crypto_CXXFILES = Hash.cpp Sha256.cpp AesGcm.cpp KeyPair.cpp \
                           Ed25519KeyPair.cpp RsaKeyPair.cpp X509Certificate.cpp \

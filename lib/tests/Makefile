@@ -26,6 +26,7 @@ TESTEXES=dqvn-lib-test$E
 INCPATH += ../include
 INCPATH += ../src
 INCPATH += $(LIB_DQVN_TESTSUPPORT_INC)
+INCFLAGS += $(INC_CRYPTO)
 INCFLAGS += $(INC_CPPUNIT)
 
 # The test sources include Log.h (and thus Boost.Log headers), so the shared-

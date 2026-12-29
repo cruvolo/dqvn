@@ -16,6 +16,7 @@
 #include <openssl/bn.h>
 #include <openssl/evp.h>
 #include <openssl/objects.h>
+#include <openssl/opensslv.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 
@@ -23,6 +24,19 @@
 
 namespace dqvn::crypto::detail
 {
+    // ASN1_STRING_length() is deprecated in OpenSSL 4.1 in favor of
+    // ASN1_STRING_get_length().  Use the newer accessor when the headers
+    // provide it and keep working with OpenSSL 3.x.
+    inline int
+    asn1_string_length(const ASN1_STRING* value)
+    {
+#if OPENSSL_VERSION_PREREQ(4, 1)
+        return ASN1_STRING_get_length(value);
+#else
+        return ASN1_STRING_length(value);
+#endif
+    }
+
     struct BioDeleter
     {
         void operator()(BIO* p) const noexcept { BIO_free(p); }

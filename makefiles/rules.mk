@@ -97,9 +97,12 @@ BUILDTESTS = $(TESTEXES) $(TESTEXES_$(OS))
 # all of the libraries to build
 BUILDLIBS = $(LIBS) $(LIBS_$(OS))
 
-# includes
+# includes.  Put the dependency include paths from the component makefiles
+# (for example the pkg-config flags for openssl@3) ahead of any CPPFLAGS
+# inherited from the environment, such as a generic -I/opt/homebrew/include,
+# so those paths cannot shadow the headers of the version pkg-config selects.
 INCFLAGS += $(addprefix -I,$(INCPATH) .)
-CPPFLAGS += $(INCFLAGS)
+CPPFLAGS := $(INCFLAGS) $(CPPFLAGS)
 
 # executables:
 $(BUILDEXES): $$($$@_OBJS) $$($$@_DEPS)

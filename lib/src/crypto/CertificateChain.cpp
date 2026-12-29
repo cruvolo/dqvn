@@ -190,7 +190,7 @@ namespace dqvn::crypto
                 meta.ski_malformed = true;
                 return;
             }
-            const int len = ASN1_STRING_length(octets.get());
+            const int len = detail::asn1_string_length(octets.get());
             const unsigned char* const data = ASN1_STRING_get0_data(octets.get());
             if (len <= 0 || data == nullptr) {
                 meta.ski_malformed = true;
@@ -216,7 +216,7 @@ namespace dqvn::crypto
                 return;
             }
             if (aki->keyid != nullptr) {
-                const int len = ASN1_STRING_length(aki->keyid);
+                const int len = detail::asn1_string_length(aki->keyid);
                 const unsigned char* const data = ASN1_STRING_get0_data(aki->keyid);
                 if (len <= 0 || data == nullptr) {
                     meta.aki_malformed = true;
