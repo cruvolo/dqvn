@@ -9,15 +9,22 @@
 
 #include <openssl/asn1.h>
 #include <openssl/bio.h>
+#include <openssl/bn.h>
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/objects.h>
 #include <openssl/pem.h>
+#include <openssl/rsa.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 
+#include <climits>
+#include <ctime>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace dqvn_test
@@ -39,6 +46,25 @@ namespace
     struct ExtDeleter
     {
         void operator()(X509_EXTENSION* p) const noexcept { X509_EXTENSION_free(p); }
+    };
+    struct PkeyCtxDeleter
+    {
+        void operator()(EVP_PKEY_CTX* p) const noexcept { EVP_PKEY_CTX_free(p); }
+    };
+    struct BignumDeleter
+    {
+        void operator()(BIGNUM* p) const noexcept { BN_free(p); }
+    };
+    struct Asn1ObjectDeleter
+    {
+        void operator()(ASN1_OBJECT* p) const noexcept { ASN1_OBJECT_free(p); }
+    };
+    struct OctetStringDeleter
+    {
+        void operator()(ASN1_OCTET_STRING* p) const noexcept
+        {
+            ASN1_OCTET_STRING_free(p);
+        }
     };
 
     std::string
@@ -77,6 +103,98 @@ namespace
         if (BIO_get_mem_ptr(bio, &mem) <= 0 || mem == nullptr)
             throw std::runtime_error(openssl_detail("test_cert: BIO_get_mem_ptr"));
         return std::string(mem->data, mem->length);
+    }
+
+    std::unique_ptr<EVP_PKEY, PkeyDeleter>
+    generate_rsa_key(int bits)
+    {
+        std::unique_ptr<EVP_PKEY_CTX, PkeyCtxDeleter> ctx(
+            EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr));
+        if (!ctx)
+            throw std::runtime_error(openssl_detail("test_cert: EVP_PKEY_CTX_new_id"));
+        if (EVP_PKEY_keygen_init(ctx.get()) <= 0)
+            throw std::runtime_error(openssl_detail("test_cert: EVP_PKEY_keygen_init"));
+        if (EVP_PKEY_CTX_set_rsa_keygen_bits(ctx.get(), bits) <= 0) {
+            throw std::runtime_error(
+                openssl_detail("test_cert: EVP_PKEY_CTX_set_rsa_keygen_bits"));
+        }
+        EVP_PKEY* raw = nullptr;
+        if (EVP_PKEY_keygen(ctx.get(), &raw) <= 0) {
+            if (raw != nullptr)
+                EVP_PKEY_free(raw);
+            throw std::runtime_error(openssl_detail("test_cert: EVP_PKEY_keygen"));
+        }
+        return std::unique_ptr<EVP_PKEY, PkeyDeleter>(raw);
+    }
+
+    std::unique_ptr<X509, X509Deleter>
+    load_cert_pem(const std::string& pem)
+    {
+        if (pem.size() > static_cast<std::size_t>(INT_MAX))
+            throw std::runtime_error("test_cert: issuer certificate PEM is too large");
+        std::unique_ptr<BIO, BioDeleter> bio(
+            BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size())));
+        if (!bio)
+            throw std::runtime_error(openssl_detail("test_cert: BIO_new_mem_buf"));
+        std::unique_ptr<X509, X509Deleter> cert(
+            PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr));
+        if (!cert)
+            throw std::runtime_error(openssl_detail("test_cert: PEM_read_bio_X509"));
+        return cert;
+    }
+
+    std::unique_ptr<EVP_PKEY, PkeyDeleter>
+    load_key_pem(const std::string& pem)
+    {
+        if (pem.size() > static_cast<std::size_t>(INT_MAX))
+            throw std::runtime_error("test_cert: issuer key PEM is too large");
+        std::unique_ptr<BIO, BioDeleter> bio(
+            BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size())));
+        if (!bio)
+            throw std::runtime_error(openssl_detail("test_cert: BIO_new_mem_buf"));
+        std::unique_ptr<EVP_PKEY, PkeyDeleter> key(
+            PEM_read_bio_PrivateKey(bio.get(), nullptr, nullptr, nullptr));
+        if (!key)
+            throw std::runtime_error(
+                openssl_detail("test_cert: PEM_read_bio_PrivateKey"));
+        return key;
+    }
+
+    void
+    add_raw_extension(X509* cert, const std::string& oid, bool critical,
+                      const std::string& value)
+    {
+        if (value.size() > static_cast<std::size_t>(INT_MAX))
+            throw std::runtime_error("test_cert: extension value is too long");
+        std::unique_ptr<ASN1_OBJECT, Asn1ObjectDeleter> object(
+            OBJ_txt2obj(oid.c_str(), 1));
+        if (!object) {
+            throw std::runtime_error(
+                openssl_detail("test_cert: OBJ_txt2obj for '" + oid + "'"));
+        }
+        std::unique_ptr<ASN1_OCTET_STRING, OctetStringDeleter> octets(
+            ASN1_OCTET_STRING_new());
+        if (!octets) {
+            throw std::runtime_error(
+                openssl_detail("test_cert: ASN1_OCTET_STRING_new"));
+        }
+        const unsigned char* const data = reinterpret_cast<const unsigned char*>(
+            value.empty() ? "" : value.data());
+        if (ASN1_STRING_set(octets.get(), data,
+                            static_cast<int>(value.size())) != 1) {
+            throw std::runtime_error(openssl_detail("test_cert: ASN1_STRING_set"));
+        }
+        std::unique_ptr<X509_EXTENSION, ExtDeleter> ext(
+            X509_EXTENSION_create_by_OBJ(nullptr,
+                                         object.get(),
+                                         critical ? 1 : 0,
+                                         octets.get()));
+        if (!ext) {
+            throw std::runtime_error(
+                openssl_detail("test_cert: X509_EXTENSION_create_by_OBJ"));
+        }
+        if (X509_add_ext(cert, ext.get(), -1) != 1)
+            throw std::runtime_error(openssl_detail("test_cert: X509_add_ext"));
     }
 } // namespace
 
@@ -157,6 +275,16 @@ make_self_signed_cert(const std::string& common_name,
     if (X509_sign(cert.get(), pkey.get(), EVP_sha256()) <= 0)
         throw std::runtime_error(openssl_detail("test_cert: X509_sign"));
 
+    unsigned char* der = nullptr;
+    const int der_len = i2d_X509(cert.get(), &der);
+    if (der_len <= 0) {
+        if (der != nullptr)
+            OPENSSL_free(der);
+        throw std::runtime_error(openssl_detail("test_cert: i2d_X509"));
+    }
+    std::vector<uint8_t> cert_der(der, der + der_len);
+    OPENSSL_free(der);
+
     std::unique_ptr<BIO, BioDeleter> cert_bio(BIO_new(BIO_s_mem()));
     if (!cert_bio)
         throw std::runtime_error(openssl_detail("test_cert: BIO_new cert"));
@@ -173,6 +301,165 @@ make_self_signed_cert(const std::string& common_name,
     TestCert result;
     result.cert_pem = bio_string(cert_bio.get());
     result.key_pem = bio_string(key_bio.get());
+    result.cert_der = std::move(cert_der);
+    return result;
+}
+
+TestCert
+make_test_certificate(const TestCertOptions& options)
+{
+    if (options.issuer_cert_pem.empty() != options.issuer_key_pem.empty()) {
+        throw std::runtime_error(
+            "test_cert: issuer_cert_pem and issuer_key_pem must be supplied together");
+    }
+
+    std::unique_ptr<EVP_PKEY, PkeyDeleter> subject_key =
+        generate_rsa_key(options.key_bits);
+
+    std::unique_ptr<X509, X509Deleter> cert(X509_new());
+    if (!cert)
+        throw std::runtime_error(openssl_detail("test_cert: X509_new"));
+    if (X509_set_version(cert.get(), 2) != 1)
+        throw std::runtime_error(openssl_detail("test_cert: X509_set_version"));
+
+    // The serial is an unsigned big-endian magnitude: BN_bin2bn() strips
+    // leading zero bytes and BN_to_ASN1_INTEGER() adds the DER sign-padding
+    // byte when the high bit is set.
+    std::vector<uint8_t> serial_bytes = options.serial;
+    if (serial_bytes.empty())
+        serial_bytes.push_back(1);
+    if (serial_bytes.size() > static_cast<std::size_t>(INT_MAX))
+        throw std::runtime_error("test_cert: serial is too long");
+    std::unique_ptr<BIGNUM, BignumDeleter> bn(
+        BN_bin2bn(serial_bytes.data(),
+                  static_cast<int>(serial_bytes.size()),
+                  nullptr));
+    if (!bn)
+        throw std::runtime_error(openssl_detail("test_cert: BN_bin2bn"));
+    ASN1_INTEGER* const serial = X509_get_serialNumber(cert.get());
+    if (serial == nullptr)
+        throw std::runtime_error(openssl_detail("test_cert: X509_get_serialNumber"));
+    if (BN_to_ASN1_INTEGER(bn.get(), serial) == nullptr)
+        throw std::runtime_error(openssl_detail("test_cert: BN_to_ASN1_INTEGER"));
+
+    ASN1_TIME* const not_before = X509_getm_notBefore(cert.get());
+    if (not_before == nullptr)
+        throw std::runtime_error(openssl_detail("test_cert: X509_getm_notBefore"));
+    if (ASN1_TIME_set(not_before, static_cast<time_t>(options.not_before)) == nullptr)
+        throw std::runtime_error(openssl_detail("test_cert: notBefore"));
+    ASN1_TIME* const not_after = X509_getm_notAfter(cert.get());
+    if (not_after == nullptr)
+        throw std::runtime_error(openssl_detail("test_cert: X509_getm_notAfter"));
+    if (ASN1_TIME_set(not_after, static_cast<time_t>(options.not_after)) == nullptr)
+        throw std::runtime_error(openssl_detail("test_cert: notAfter"));
+
+    if (X509_set_pubkey(cert.get(), subject_key.get()) != 1)
+        throw std::runtime_error(openssl_detail("test_cert: X509_set_pubkey"));
+
+    const X509_NAME* const subject = X509_get_subject_name(cert.get());
+    if (subject == nullptr)
+        throw std::runtime_error(openssl_detail("test_cert: X509_get_subject_name"));
+    if (!options.common_name.empty()) {
+        if (options.common_name.size() > static_cast<std::size_t>(INT_MAX))
+            throw std::runtime_error("test_cert: common name is too long");
+        if (X509_NAME_add_entry_by_txt(
+                const_cast<X509_NAME*>(subject),
+                "CN",
+                MBSTRING_UTF8,
+                reinterpret_cast<const unsigned char*>(options.common_name.data()),
+                static_cast<int>(options.common_name.size()),
+                -1,
+                0) != 1) {
+            throw std::runtime_error(openssl_detail("test_cert: add CN"));
+        }
+    }
+    for (const auto& attribute : options.subject_attributes) {
+        std::unique_ptr<ASN1_OBJECT, Asn1ObjectDeleter> object(
+            OBJ_txt2obj(attribute.first.c_str(), 1));
+        if (!object) {
+            throw std::runtime_error(openssl_detail(
+                "test_cert: OBJ_txt2obj for '" + attribute.first + "'"));
+        }
+        if (attribute.second.size() > static_cast<std::size_t>(INT_MAX))
+            throw std::runtime_error("test_cert: subject attribute is too long");
+        const unsigned char* const bytes =
+            reinterpret_cast<const unsigned char*>(
+                attribute.second.empty() ? "" : attribute.second.data());
+        if (X509_NAME_add_entry_by_OBJ(
+                const_cast<X509_NAME*>(subject),
+                object.get(),
+                MBSTRING_UTF8,
+                bytes,
+                static_cast<int>(attribute.second.size()),
+                -1,
+                0) != 1) {
+            throw std::runtime_error(
+                openssl_detail("test_cert: X509_NAME_add_entry_by_OBJ"));
+        }
+    }
+    // X509_get_subject_name() returns the certificate's own subject name
+    // structure, which the entries above modified in place; it is already
+    // installed as the subject, so there is no need to re-set it (and setting
+    // it would free the pointer still held in `subject`).
+    std::unique_ptr<X509, X509Deleter> issuer_cert;
+    std::unique_ptr<EVP_PKEY, PkeyDeleter> issuer_key;
+    if (!options.issuer_cert_pem.empty()) {
+        issuer_cert = load_cert_pem(options.issuer_cert_pem);
+        issuer_key = load_key_pem(options.issuer_key_pem);
+        const X509_NAME* const issuer_name =
+            X509_get_subject_name(issuer_cert.get());
+        if (issuer_name == nullptr) {
+            throw std::runtime_error(
+                openssl_detail("test_cert: X509_get_subject_name(issuer)"));
+        }
+        if (X509_set_issuer_name(cert.get(), issuer_name) != 1)
+            throw std::runtime_error(openssl_detail("test_cert: X509_set_issuer_name"));
+    } else {
+        if (X509_set_issuer_name(cert.get(), subject) != 1)
+            throw std::runtime_error(openssl_detail("test_cert: X509_set_issuer_name"));
+    }
+
+    for (const TestCertExtension& extension : options.extensions)
+        add_raw_extension(cert.get(), extension.oid, extension.critical, extension.value);
+
+    EVP_PKEY* const signer = issuer_key ? issuer_key.get() : subject_key.get();
+    if (X509_sign(cert.get(), signer, EVP_sha256()) <= 0)
+        throw std::runtime_error(openssl_detail("test_cert: X509_sign"));
+
+    unsigned char* der = nullptr;
+    const int der_len = i2d_X509(cert.get(), &der);
+    if (der_len <= 0) {
+        if (der != nullptr)
+            OPENSSL_free(der);
+        throw std::runtime_error(openssl_detail("test_cert: i2d_X509"));
+    }
+    std::vector<uint8_t> cert_der(der, der + der_len);
+    OPENSSL_free(der);
+
+    std::unique_ptr<BIO, BioDeleter> cert_bio(BIO_new(BIO_s_mem()));
+    if (!cert_bio)
+        throw std::runtime_error(openssl_detail("test_cert: BIO_new cert"));
+    if (PEM_write_bio_X509(cert_bio.get(), cert.get()) != 1)
+        throw std::runtime_error(openssl_detail("test_cert: PEM_write_bio_X509"));
+
+    std::unique_ptr<BIO, BioDeleter> key_bio(BIO_new(BIO_s_mem()));
+    if (!key_bio)
+        throw std::runtime_error(openssl_detail("test_cert: BIO_new key"));
+    if (PEM_write_bio_PrivateKey(key_bio.get(),
+                                 subject_key.get(),
+                                 nullptr,
+                                 nullptr,
+                                 0,
+                                 nullptr,
+                                 nullptr) != 1) {
+        throw std::runtime_error(
+            openssl_detail("test_cert: PEM_write_bio_PrivateKey"));
+    }
+
+    TestCert result;
+    result.cert_pem = bio_string(cert_bio.get());
+    result.key_pem = bio_string(key_bio.get());
+    result.cert_der = std::move(cert_der);
     return result;
 }
 

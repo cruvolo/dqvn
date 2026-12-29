@@ -36,6 +36,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <boost/asio/io_context.hpp>
@@ -439,11 +440,13 @@ namespace dqvn_test
     // Test certificates
     // -----------------------------------------------------------------
 
-    // A certificate and its private key, both PEM.
+    // A certificate and its private key, both PEM, plus the certificate's DER
+    // encoding for test assertions that want to parse or compare bytes.
     struct TestCert
     {
         std::string cert_pem;
         std::string key_pem;
+        std::vector<uint8_t> cert_der;
     };
 
     // A self-signed certificate for `common_name`, valid for `days`, with the
@@ -455,6 +458,40 @@ namespace dqvn_test
                                    const std::vector<std::string>& dns_sans,
                                    const std::vector<std::string>& ip_sans,
                                    int days = 3650);
+
+    // An extension to add to a generated test certificate.  `oid` is a numeric
+    // dotted OID, `value` is the raw extnValue OCTET STRING content (not
+    // re-encoded), and `critical` sets the extension's critical flag.
+    struct TestCertExtension
+    {
+        std::string oid;
+        bool critical = false;
+        std::string value;
+    };
+
+    // Options for make_test_certificate(): subject CN plus extra subject
+    // attributes by numeric OID, raw extensions, an unsigned big-endian serial
+    // magnitude (empty defaults to {1}), explicit UTC validity bounds, RSA key
+    // size, and an optional issuer certificate/key (empty means self-signed).
+    struct TestCertOptions
+    {
+        std::string common_name;
+        std::vector<std::pair<std::string, std::string>> subject_attributes;
+        std::vector<TestCertExtension> extensions;
+        std::vector<uint8_t> serial;
+        int64_t not_before = 1767225600;    // 2026-01-01T00:00:00Z
+        int64_t not_after = 1798761600;     // 2027-01-01T00:00:00Z
+        int key_bits = 1024;
+        std::string issuer_cert_pem;
+        std::string issuer_key_pem;
+    };
+
+    // Build a test certificate with an explicit RSA subject key and sign it
+    // with SHA-256: self-signed when issuer_cert_pem/issuer_key_pem are empty,
+    // otherwise signed by that issuer.  Returns the certificate in PEM and DER
+    // plus the subject (leaf) private key in PEM.  Throws std::runtime_error if
+    // libcrypto fails or the options are malformed.
+    TestCert make_test_certificate(const TestCertOptions& options);
 
 } // namespace dqvn_test
 
