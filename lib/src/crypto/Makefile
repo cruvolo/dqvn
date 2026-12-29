@@ -18,7 +18,8 @@ INCFLAGS += $(INC_ARGON2)
 INCFLAGS += $(INC_CRYPTO)
 
 libdqvn_crypto_CXXFILES = Hash.cpp Sha256.cpp AesGcm.cpp KeyPair.cpp \
-                          Ed25519KeyPair.cpp RsaKeyPair.cpp X509Certificate.cpp
+                          Ed25519KeyPair.cpp RsaKeyPair.cpp X509Certificate.cpp \
+                          CertificateChain.cpp
 libdqvn_crypto_OBJS = $(libdqvn_crypto_CXXFILES:.cpp=$O)
 
 # include the main makefiles

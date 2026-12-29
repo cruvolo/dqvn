@@ -469,6 +469,16 @@ namespace dqvn_test
         std::string value;
     };
 
+    // Signature digest for make_test_certificate().  SHA-256 is the normal
+    // modern choice; SHA-1 and MD5 exist so chain-verifier tests can prove
+    // that legacy certificate signatures are rejected.
+    enum class TestCertDigest
+    {
+        sha256,
+        sha1,
+        md5,
+    };
+
     // Options for make_test_certificate(): subject CN plus extra subject
     // attributes by numeric OID, raw extensions, an unsigned big-endian serial
     // magnitude (empty defaults to {1}), explicit UTC validity bounds, RSA key
@@ -484,6 +494,23 @@ namespace dqvn_test
         int key_bits = 1024;
         std::string issuer_cert_pem;
         std::string issuer_key_pem;
+        TestCertDigest digest = TestCertDigest::sha256;
+
+        // Standard X.509v3 extension configuration strings (OpenSSL
+        // X509V3_EXT_conf_nid syntax).  Empty omits the extension.  For
+        // example "critical,CA:TRUE" or "critical,CA:TRUE,pathlen:0" for
+        // basic_constraints, and "critical,keyCertSign,cRLSign" for key_usage.
+        std::string basic_constraints;
+        std::string key_usage;
+
+        // Generate a Subject Key Identifier extension (SHA-1 of the subject
+        // public key bit string) and an Authority Key Identifier extension
+        // (issuer SKI plus issuer serial).  When aki_keyid_override is
+        // non-empty it is used as the AKI keyIdentifier instead, for
+        // mismatch tests.
+        bool add_ski = false;
+        bool add_aki = false;
+        std::vector<uint8_t> aki_keyid_override;
     };
 
     // Build a test certificate with an explicit RSA subject key and sign it

@@ -66,6 +66,13 @@ namespace
             ASN1_OCTET_STRING_free(p);
         }
     };
+    struct AuthorityKeyIdDeleter
+    {
+        void operator()(AUTHORITY_KEYID* p) const noexcept
+        {
+            AUTHORITY_KEYID_free(p);
+        }
+    };
 
     std::string
     openssl_detail(const std::string& what)
@@ -195,6 +202,114 @@ namespace
         }
         if (X509_add_ext(cert, ext.get(), -1) != 1)
             throw std::runtime_error(openssl_detail("test_cert: X509_add_ext"));
+    }
+
+    std::vector<uint8_t>
+    subject_key_id(X509* cert)
+    {
+        unsigned char md[EVP_MAX_MD_SIZE];
+        unsigned int md_len = 0;
+        if (X509_pubkey_digest(cert, EVP_sha1(), md, &md_len) != 1)
+            throw std::runtime_error(openssl_detail("test_cert: X509_pubkey_digest"));
+        if (md_len == 0)
+            throw std::runtime_error("test_cert: empty public key digest");
+        return std::vector<uint8_t>(md, md + md_len);
+    }
+
+    void
+    add_ski_extension(X509* cert)
+    {
+        const std::vector<uint8_t> keyid = subject_key_id(cert);
+        std::unique_ptr<ASN1_OCTET_STRING, OctetStringDeleter> octets(
+            ASN1_OCTET_STRING_new());
+        if (!octets) {
+            throw std::runtime_error(
+                openssl_detail("test_cert: ASN1_OCTET_STRING_new"));
+        }
+        if (ASN1_STRING_set(octets.get(), keyid.data(),
+                            static_cast<int>(keyid.size())) != 1) {
+            throw std::runtime_error(openssl_detail("test_cert: ASN1_STRING_set"));
+        }
+        unsigned char* der = nullptr;
+        const int len = i2d_ASN1_OCTET_STRING(octets.get(), &der);
+        if (len <= 0) {
+            if (der != nullptr)
+                OPENSSL_free(der);
+            throw std::runtime_error(
+                openssl_detail("test_cert: i2d_ASN1_OCTET_STRING"));
+        }
+        const std::string value(reinterpret_cast<const char*>(der),
+                                static_cast<std::size_t>(len));
+        OPENSSL_free(der);
+        add_raw_extension(cert, "2.5.29.14", false, value);
+    }
+
+    void
+    add_aki_extension(X509* cert, X509* issuer,
+                      const std::vector<uint8_t>& override_keyid)
+    {
+        std::unique_ptr<AUTHORITY_KEYID, AuthorityKeyIdDeleter> aki(
+            AUTHORITY_KEYID_new());
+        if (!aki) {
+            throw std::runtime_error(
+                openssl_detail("test_cert: AUTHORITY_KEYID_new"));
+        }
+        const std::vector<uint8_t> keyid = override_keyid.empty()
+            ? subject_key_id(issuer) : override_keyid;
+        aki->keyid = ASN1_OCTET_STRING_new();
+        if (aki->keyid == nullptr) {
+            throw std::runtime_error(
+                openssl_detail("test_cert: ASN1_OCTET_STRING_new"));
+        }
+        if (ASN1_STRING_set(aki->keyid, keyid.data(),
+                            static_cast<int>(keyid.size())) != 1) {
+            throw std::runtime_error(openssl_detail("test_cert: ASN1_STRING_set"));
+        }
+        const ASN1_INTEGER* const issuer_serial = X509_get0_serialNumber(issuer);
+        if (issuer_serial == nullptr) {
+            throw std::runtime_error(
+                openssl_detail("test_cert: X509_get0_serialNumber"));
+        }
+        std::unique_ptr<BIGNUM, BignumDeleter> bn(
+            ASN1_INTEGER_to_BN(issuer_serial, nullptr));
+        if (!bn) {
+            throw std::runtime_error(
+                openssl_detail("test_cert: ASN1_INTEGER_to_BN"));
+        }
+        aki->serial = ASN1_INTEGER_new();
+        if (aki->serial == nullptr) {
+            throw std::runtime_error(openssl_detail("test_cert: ASN1_INTEGER_new"));
+        }
+        if (BN_to_ASN1_INTEGER(bn.get(), aki->serial) == nullptr) {
+            throw std::runtime_error(
+                openssl_detail("test_cert: BN_to_ASN1_INTEGER"));
+        }
+        unsigned char* der = nullptr;
+        const int len = i2d_AUTHORITY_KEYID(aki.get(), &der);
+        if (len <= 0) {
+            if (der != nullptr)
+                OPENSSL_free(der);
+            throw std::runtime_error(
+                openssl_detail("test_cert: i2d_AUTHORITY_KEYID"));
+        }
+        const std::string value(reinterpret_cast<const char*>(der),
+                                static_cast<std::size_t>(len));
+        OPENSSL_free(der);
+        add_raw_extension(cert, "2.5.29.35", false, value);
+    }
+
+    const EVP_MD*
+    test_digest(TestCertDigest digest)
+    {
+        switch (digest) {
+        case TestCertDigest::sha256:
+            return EVP_sha256();
+        case TestCertDigest::sha1:
+            return EVP_sha1();
+        case TestCertDigest::md5:
+            return EVP_md5();
+        }
+        throw std::runtime_error("test_cert: unknown digest");
     }
 } // namespace
 
@@ -419,11 +534,26 @@ make_test_certificate(const TestCertOptions& options)
             throw std::runtime_error(openssl_detail("test_cert: X509_set_issuer_name"));
     }
 
+    if (!options.basic_constraints.empty()) {
+        add_extension(cert.get(), NID_basic_constraints,
+                      options.basic_constraints);
+    }
+    if (!options.key_usage.empty())
+        add_extension(cert.get(), NID_key_usage, options.key_usage);
+
     for (const TestCertExtension& extension : options.extensions)
         add_raw_extension(cert.get(), extension.oid, extension.critical, extension.value);
 
+    if (options.add_ski)
+        add_ski_extension(cert.get());
+    if (options.add_aki) {
+        X509* const aki_issuer = issuer_cert ? issuer_cert.get() : cert.get();
+        add_aki_extension(cert.get(), aki_issuer, options.aki_keyid_override);
+    }
+
     EVP_PKEY* const signer = issuer_key ? issuer_key.get() : subject_key.get();
-    if (X509_sign(cert.get(), signer, EVP_sha256()) <= 0)
+    const EVP_MD* const digest = test_digest(options.digest);
+    if (X509_sign(cert.get(), signer, digest) <= 0)
         throw std::runtime_error(openssl_detail("test_cert: X509_sign"));
 
     unsigned char* der = nullptr;

@@ -17,6 +17,7 @@
 #include <openssl/evp.h>
 #include <openssl/objects.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 
 #include <memory>
 
@@ -63,6 +64,46 @@ namespace dqvn::crypto::detail
         void operator()(ASN1_OBJECT* p) const noexcept { ASN1_OBJECT_free(p); }
     };
     using Asn1ObjectPtr = std::unique_ptr<ASN1_OBJECT, Asn1ObjectDeleter>;
+
+    struct BasicConstraintsDeleter
+    {
+        void operator()(BASIC_CONSTRAINTS* p) const noexcept
+        {
+            BASIC_CONSTRAINTS_free(p);
+        }
+    };
+    using BasicConstraintsPtr =
+        std::unique_ptr<BASIC_CONSTRAINTS, BasicConstraintsDeleter>;
+
+    struct AuthorityKeyIdDeleter
+    {
+        void operator()(AUTHORITY_KEYID* p) const noexcept
+        {
+            AUTHORITY_KEYID_free(p);
+        }
+    };
+    using AuthorityKeyIdPtr =
+        std::unique_ptr<AUTHORITY_KEYID, AuthorityKeyIdDeleter>;
+
+    struct Asn1OctetStringDeleter
+    {
+        void operator()(ASN1_OCTET_STRING* p) const noexcept
+        {
+            ASN1_OCTET_STRING_free(p);
+        }
+    };
+    using Asn1OctetStringPtr =
+        std::unique_ptr<ASN1_OCTET_STRING, Asn1OctetStringDeleter>;
+
+    struct Asn1BitStringDeleter
+    {
+        void operator()(ASN1_BIT_STRING* p) const noexcept
+        {
+            ASN1_BIT_STRING_free(p);
+        }
+    };
+    using Asn1BitStringPtr =
+        std::unique_ptr<ASN1_BIT_STRING, Asn1BitStringDeleter>;
 }
 
 #endif

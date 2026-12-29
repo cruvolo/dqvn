@@ -55,6 +55,7 @@ dqvn-lib-test$E_CXXFILES = \
 	test_connection_manager_validation.cpp \
 	test_crypto_keypair_fingerprint.cpp \
 	test_crypto_keypair_loader.cpp \
+	test_crypto_chain.cpp \
 	test_crypto_x509.cpp \
 	test_dqvn.cpp \
 	test_dqvn_crypto.cpp \
