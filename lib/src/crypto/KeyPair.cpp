@@ -29,6 +29,20 @@ namespace dqvn::crypto
 {
     namespace
     {
+        // Callback that always refuses to supply a passphrase.  Passing this to
+        // PEM_read_bio_PrivateKey() instead of a null callback prevents libcrypto
+        // from falling back to a stdin/TTY prompt when it meets an encrypted
+        // PEM; the no-passphrase loaders accept unencrypted keys only.
+        int
+        reject_passphrase_cb(char* buf, int size, int rwflag, void* userdata)
+        {
+            (void)buf;
+            (void)size;
+            (void)rwflag;
+            (void)userdata;
+            return -1;
+        }
+
         // Parse a public- or private-key PEM into an EVP_PKEY without
         // constraining its algorithm.  The caller takes ownership and must
         // free the result with EVP_PKEY_free().  Shared by the
@@ -52,7 +66,10 @@ namespace dqvn::crypto
                     "crypto::KeyPair: BIO_new_mem_buf failed"));
 
             EVP_PKEY* pkey = is_private
-                ? PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr)
+                ? PEM_read_bio_PrivateKey(bio,
+                                          nullptr,
+                                          reject_passphrase_cb,
+                                          nullptr)
                 : PEM_read_bio_PUBKEY(bio, nullptr, nullptr, nullptr);
             BIO_free(bio);
             if (pkey == nullptr) {

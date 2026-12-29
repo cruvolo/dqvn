@@ -5,15 +5,24 @@
 #include "crypto/RsaKeyPair.h"
 
 #include "Util.h"
+#include "crypto/X509Certificate.h"
 
+#include <openssl/bio.h>
 #include <openssl/bn.h>
 #include <openssl/core_names.h>
 #include <openssl/crypto.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/provider.h>
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
 
+#include <climits>
+#include <cstring>
+#include <exception>
 #include <iterator>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -30,6 +39,173 @@ namespace dqvn::crypto
         constexpr int kMinRsaGenerateBits = 2048;
         constexpr int kMinRsaLoadBits = 1024;
         constexpr int kMaxRsaBits = 4096;
+
+        unsigned int checked_rsa_bits(EVP_PKEY* pkey);
+        std::vector<uint8_t> der_encode(EVP_PKEY* pkey, bool is_private);
+
+        // Load OpenSSL 3's legacy provider once, for legacy 3DES encrypted PEM
+        // keys and other old algorithms.  The provider remains loaded for the
+        // process lifetime: OSSL_PROVIDER_load() returns a handle that keeps
+        // the provider referenced, so the handle is intentionally not unloaded.
+        // A missing legacy provider is not fatal here (default-provider
+        // algorithms still work); a key that actually needs 3DES then fails
+        // with the normal libcrypto decode error.
+        std::once_flag legacy_provider_once;
+        OSSL_PROVIDER* legacy_provider_handle = nullptr;
+
+        void
+        load_legacy_provider()
+        {
+            legacy_provider_handle = OSSL_PROVIDER_load(nullptr, "legacy");
+            if (legacy_provider_handle == nullptr)
+                ERR_clear_error();
+        }
+
+        void
+        ensure_legacy_provider()
+        {
+            std::call_once(legacy_provider_once, load_legacy_provider);
+        }
+
+        void
+        cleanse_string(std::string& text)
+        {
+            if (!text.empty())
+                OPENSSL_cleanse(&text[0], text.size());
+            text.clear();
+        }
+
+        // Owns the passphrase copy used by the PEM password callback.  The
+        // buffer is cleared with OPENSSL_cleanse() in the destructor on every
+        // exit path, including exceptions.
+        struct PassphraseSource
+        {
+            explicit PassphraseSource(const std::string& passphrase)
+                : value(passphrase), resolved(true)
+            {
+            }
+            explicit PassphraseSource(const RsaKeyPair::PassphraseCallback& provider)
+                : callback(&provider)
+            {
+            }
+            PassphraseSource(const PassphraseSource&) = delete;
+            PassphraseSource& operator=(const PassphraseSource&) = delete;
+            ~PassphraseSource()
+            {
+                cleanse_string(value);
+            }
+
+            const RsaKeyPair::PassphraseCallback* callback = nullptr;
+            std::string value;
+            bool resolved = false;
+            std::exception_ptr callback_exception;
+        };
+
+        // OpenSSL PEM password callback.  It is always supplied (never null),
+        // so libcrypto never falls back to a stdin/TTY prompt.  The callback
+        // provider (if any) is invoked once; exceptions are saved and
+        // rethrown by the loader after OpenSSL returns.
+        int
+        pem_passphrase_cb(char* buf, int size, int rwflag, void* userdata)
+        {
+            (void)rwflag;
+            if (buf == nullptr || size <= 0 || userdata == nullptr)
+                return -1;
+            PassphraseSource* const source =
+                static_cast<PassphraseSource*>(userdata);
+            if (!source->resolved) {
+                if (source->callback == nullptr)
+                    return -1;
+                try {
+                    source->value = (*source->callback)();
+                } catch (...) {
+                    source->callback_exception = std::current_exception();
+                    return -1;
+                }
+                source->resolved = true;
+            }
+            if (source->value.size() >= static_cast<std::size_t>(size))
+                return 0;
+            if (!source->value.empty()) {
+                std::memcpy(buf, source->value.data(), source->value.size());
+            }
+            buf[source->value.size()] = '\0';
+            return static_cast<int>(source->value.size());
+        }
+
+        const EVP_MD*
+        digest_algorithm(RsaDigest digest)
+        {
+            const EVP_MD* md = nullptr;
+            switch (digest) {
+            case RsaDigest::sha1:
+                md = EVP_sha1();
+                break;
+            case RsaDigest::sha256:
+                md = EVP_sha256();
+                break;
+            default:
+                throw std::invalid_argument(
+                    "crypto::RsaKeyPair: unsupported digest");
+            }
+            if (md == nullptr) {
+                throw std::runtime_error(KeyPair::openssl_error(
+                    "crypto::RsaKeyPair: digest algorithm unavailable"));
+            }
+            return md;
+        }
+
+        struct RsaPrivateParts
+        {
+            std::vector<uint8_t> private_der;
+            std::vector<uint8_t> public_der;
+            unsigned int bits = 0;
+        };
+
+        // Parse a private-key PEM with the explicit passphrase source into the
+        // DER components RsaKeyPair stores.  Never prompts on stdin: the
+        // passphrase callback above is always supplied.
+        RsaPrivateParts
+        load_rsa_private_pem_parts(const std::string& pem,
+                                   PassphraseSource& passphrase_source)
+        {
+            ensure_legacy_provider();
+            if (pem.size() > static_cast<std::size_t>(INT_MAX)) {
+                throw std::invalid_argument(
+                    "crypto::RsaKeyPair: PEM is too large");
+            }
+            BIO* bio = BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size()));
+            if (bio == nullptr) {
+                throw std::runtime_error(KeyPair::openssl_error(
+                    "crypto::RsaKeyPair: BIO_new_mem_buf failed"));
+            }
+            EVP_PKEY* pkey = PEM_read_bio_PrivateKey(bio,
+                                                     nullptr,
+                                                     pem_passphrase_cb,
+                                                     &passphrase_source);
+            BIO_free(bio);
+            if (pkey == nullptr) {
+                if (passphrase_source.callback_exception)
+                    std::rethrow_exception(passphrase_source.callback_exception);
+                throw std::runtime_error(KeyPair::openssl_error(
+                    "crypto::RsaKeyPair: PEM_read_bio_PrivateKey failed"));
+            }
+            try {
+                if (EVP_PKEY_id(pkey) != EVP_PKEY_RSA) {
+                    throw std::invalid_argument(
+                        "crypto::RsaKeyPair: PEM is not an RSA private key");
+                }
+                RsaPrivateParts parts;
+                parts.private_der = der_encode(pkey, true);
+                parts.public_der = der_encode(pkey, false);
+                parts.bits = checked_rsa_bits(pkey);
+                EVP_PKEY_free(pkey);
+                return parts;
+            } catch (...) {
+                EVP_PKEY_free(pkey);
+                throw;
+            }
+        }
 
         // The modulus size of an already-decoded key, validated against the
         // ingest range.  Every path that obtains a key from outside this
@@ -198,6 +374,12 @@ namespace dqvn::crypto
     }
 
     RsaKeyPair
+    RsaKeyPair::from_certificate(const X509Certificate& cert)
+    {
+        return from_public_key(cert.public_key_der());
+    }
+
+    RsaKeyPair
     RsaKeyPair::generate(int bits)
     {
         if (bits < kMinRsaGenerateBits || bits > kMaxRsaBits)
@@ -308,14 +490,22 @@ namespace dqvn::crypto
     std::vector<uint8_t>
     RsaKeyPair::sign(const std::vector<uint8_t>& data) const
     {
+        return sign(data, RsaDigest::sha256);
+    }
+
+    std::vector<uint8_t>
+    RsaKeyPair::sign(const std::vector<uint8_t>& data, RsaDigest digest) const
+    {
         if (!private_present_)
             throw std::runtime_error("crypto::RsaKeyPair::sign: no private key");
+        const EVP_MD* const md = digest_algorithm(digest);
 
         EVP_PKEY* pkey = decode_private_der(private_der_);
         try {
-            // RSASSA-PKCS1-v1_5 with SHA-256 (OpenSSL's default padding for
-            // EVP RSA signing when a digest is supplied).
-            std::vector<uint8_t> signature = KeyPair::evp_sign(pkey, data, EVP_sha256());
+            // RSASSA-PKCS1-v1_5 with the selected digest (OpenSSL's default
+            // padding for EVP RSA signing when a digest is supplied).
+            std::vector<uint8_t> signature =
+                KeyPair::evp_sign(pkey, data, md);
             EVP_PKEY_free(pkey);
             pkey = nullptr;
             return signature;
@@ -330,9 +520,18 @@ namespace dqvn::crypto
     RsaKeyPair::verify(const std::vector<uint8_t>& signature,
                        const std::vector<uint8_t>& data) const
     {
+        return verify(signature, data, RsaDigest::sha256);
+    }
+
+    bool
+    RsaKeyPair::verify(const std::vector<uint8_t>& signature,
+                       const std::vector<uint8_t>& data,
+                       RsaDigest digest) const
+    {
+        const EVP_MD* const md = digest_algorithm(digest);
         EVP_PKEY* pkey = decode_public_der(public_der_);
         try {
-            bool ok = KeyPair::evp_verify(pkey, signature, data, EVP_sha256());
+            bool ok = KeyPair::evp_verify(pkey, signature, data, md);
             EVP_PKEY_free(pkey);
             pkey = nullptr;
             return ok;
@@ -404,6 +603,62 @@ namespace dqvn::crypto
     RsaKeyPair::load_private_key_pem_file(const std::string& path)
     {
         return load_private_key_pem(dqvn::read_file(path));
+    }
+
+    RsaKeyPair
+    RsaKeyPair::load_private_key_pem(const std::string& pem,
+                                     const std::string& passphrase)
+    {
+        PassphraseSource source(passphrase);
+        RsaPrivateParts parts = load_rsa_private_pem_parts(pem, source);
+        return RsaKeyPair(true,
+                          std::move(parts.private_der),
+                          std::move(parts.public_der),
+                          parts.bits);
+    }
+
+    RsaKeyPair
+    RsaKeyPair::load_private_key_pem(const std::string& pem,
+                                     const PassphraseCallback& callback)
+    {
+        PassphraseSource source(callback);
+        RsaPrivateParts parts = load_rsa_private_pem_parts(pem, source);
+        return RsaKeyPair(true,
+                          std::move(parts.private_der),
+                          std::move(parts.public_der),
+                          parts.bits);
+    }
+
+    RsaKeyPair
+    RsaKeyPair::load_private_key_pem(std::istream& in,
+                                     const std::string& passphrase)
+    {
+        std::string pem((std::istreambuf_iterator<char>(in)),
+                        std::istreambuf_iterator<char>());
+        return load_private_key_pem(pem, passphrase);
+    }
+
+    RsaKeyPair
+    RsaKeyPair::load_private_key_pem(std::istream& in,
+                                     const PassphraseCallback& callback)
+    {
+        std::string pem((std::istreambuf_iterator<char>(in)),
+                        std::istreambuf_iterator<char>());
+        return load_private_key_pem(pem, callback);
+    }
+
+    RsaKeyPair
+    RsaKeyPair::load_private_key_pem_file(const std::string& path,
+                                          const std::string& passphrase)
+    {
+        return load_private_key_pem(dqvn::read_file(path), passphrase);
+    }
+
+    RsaKeyPair
+    RsaKeyPair::load_private_key_pem_file(const std::string& path,
+                                          const PassphraseCallback& callback)
+    {
+        return load_private_key_pem(dqvn::read_file(path), callback);
     }
 
     RsaKeyPair

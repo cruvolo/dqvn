@@ -178,8 +178,9 @@ namespace dqvn::crypto
         // keypair, the private-key loader one that can sign.  These are the
         // subclass loaders' counterparts for a caller that does not already
         // know what it holds; an algorithm these classes do not implement
-        // throws std::invalid_argument.  A malformed PEM throws
-        // std::runtime_error; an RSA key whose modulus is outside the loader
+        // throws std::invalid_argument.  A malformed PEM or an encrypted
+        // private key throws std::runtime_error (the private-key loader never
+        // prompts on stdin); an RSA key whose modulus is outside the loader
         // policy throws std::invalid_argument, as RsaKeyPair's own loaders do.
         static std::unique_ptr<KeyPair> load_public_key_pem(const std::string& pem);
         static std::unique_ptr<KeyPair> load_private_key_pem(const std::string& pem);

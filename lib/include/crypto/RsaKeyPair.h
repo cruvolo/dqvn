@@ -8,12 +8,26 @@
 #include "crypto/KeyPair.h"
 
 #include <cstdint>
+#include <functional>
 #include <istream>
 #include <string>
 #include <vector>
 
 namespace dqvn::crypto
 {
+    class X509Certificate;
+
+    // Digest selection for the explicit-digest RSA PKCS#1 v1.5 sign/verify
+    // methods.  SHA-256 is the normal DQVN signature digest and is what the
+    // KeyPair sign()/verify() overrides use.  SHA-1 exists only for LoTW
+    // QSO/CRQ compatibility (#128); it is never an identity-key digest.  MD5
+    // is deliberately not offered.
+    enum class RsaDigest
+    {
+        sha1,
+        sha256,
+    };
+
     // An RSA keypair.  Generation requires 2048..4096 bits; the DER constructors
     // and PEM loaders accept 1024..4096, because third-party 1024-bit keys exist
     // and must remain importable -- 1024 bits is below current guidance, so the
@@ -26,8 +40,10 @@ namespace dqvn::crypto
     // and from_public_key() accept those encodings; the PEM loaders accept both
     // the traditional and the PKCS#8 PEM forms.
     //
-    // Signatures are RSASSA-PKCS1-v1_5 with SHA-256 (OpenSSL's EVP default for
-    // RSA), via the same EVP one-shot plumbing the POC uses for Ed25519.
+    // Signatures are RSASSA-PKCS1-v1_5.  The KeyPair sign()/verify() overrides
+    // use SHA-256 (OpenSSL's EVP default for RSA), via the same EVP one-shot
+    // plumbing the POC uses for Ed25519; the explicit-digest overloads accept
+    // SHA-256 or SHA-1 (SHA-1 only for LoTW-format signatures).
     class RsaKeyPair : public KeyPair
     {
     public:
@@ -40,6 +56,13 @@ namespace dqvn::crypto
         // modulus is outside 1024..4096 bits.
         static RsaKeyPair from_public_key(const std::vector<uint8_t>& public_key_der);
 
+        // Construct from the RSA public key in an X.509 certificate's SPKI
+        // (verify-only).  Equivalent to from_public_key(cert.public_key_der());
+        // preserves the 1024..4096-bit ingest range, so LoTW 1024-bit leaf
+        // keys import, and throws std::invalid_argument for a non-RSA key or
+        // an out-of-range modulus.
+        static RsaKeyPair from_certificate(const X509Certificate& cert);
+
         // Construct from a DER-encoded private key (PKCS#8).  Throws
         // std::invalid_argument if the DER is not an RSA private key or its
         // modulus is outside 1024..4096 bits.
@@ -49,13 +72,41 @@ namespace dqvn::crypto
         // file.  The public-key loaders produce a verify-only keypair.  Throws
         // std::invalid_argument if the PEM holds a different algorithm or its
         // modulus is outside 1024..4096 bits, and std::runtime_error on a
-        // malformed or missing input.
+        // malformed or missing input.  The no-passphrase private-key loaders
+        // accept unencrypted keys only and never prompt on stdin: an encrypted
+        // key fails with std::runtime_error (use a passphrase-aware loader).
         static RsaKeyPair load_private_key_pem(const std::string& pem);
         static RsaKeyPair load_private_key_pem(std::istream& in);
         static RsaKeyPair load_private_key_pem_file(const std::string& path);
         static RsaKeyPair load_public_key_pem(const std::string& pem);
         static RsaKeyPair load_public_key_pem(std::istream& in);
         static RsaKeyPair load_public_key_pem_file(const std::string& path);
+
+        // Passphrase-aware private-key loaders.  Accept unencrypted PKCS#8 or
+        // PKCS#1 PEM, encrypted PKCS#8 (PBES2/PBKDF2), and legacy DEK-Info
+        // "RSA PRIVATE KEY" PEM (including 3DES, loading OpenSSL 3's legacy
+        // provider when available).  They never prompt on stdin.
+        //
+        // The string overload copies the passphrase into an internal buffer
+        // that is cleared with OPENSSL_cleanse() before returning (success or
+        // failure); the caller's original string is not modified.  The
+        // callback overload calls the callback at most once, only when the key
+        // is encrypted, and clears its returned copy the same way.  Exceptions
+        // thrown by the callback propagate to the caller.
+        using PassphraseCallback = std::function<std::string()>;
+
+        static RsaKeyPair load_private_key_pem(const std::string& pem,
+                                               const std::string& passphrase);
+        static RsaKeyPair load_private_key_pem(std::istream& in,
+                                               const std::string& passphrase);
+        static RsaKeyPair load_private_key_pem_file(const std::string& path,
+                                                    const std::string& passphrase);
+        static RsaKeyPair load_private_key_pem(const std::string& pem,
+                                               const PassphraseCallback& callback);
+        static RsaKeyPair load_private_key_pem(std::istream& in,
+                                               const PassphraseCallback& callback);
+        static RsaKeyPair load_private_key_pem_file(const std::string& path,
+                                                    const PassphraseCallback& callback);
 
         std::string algorithm() const override;
         bool has_private() const override;
@@ -70,6 +121,15 @@ namespace dqvn::crypto
         std::vector<uint8_t> sign(const std::vector<uint8_t>& data) const override;
         bool verify(const std::vector<uint8_t>& signature,
                     const std::vector<uint8_t>& data) const override;
+
+        // Explicit-digest RSASSA-PKCS1-v1_5 sign/verify.  Throws
+        // std::invalid_argument for an unsupported digest value; sign()
+        // without a private key throws std::runtime_error.
+        std::vector<uint8_t> sign(const std::vector<uint8_t>& data,
+                                  RsaDigest digest) const;
+        bool verify(const std::vector<uint8_t>& signature,
+                    const std::vector<uint8_t>& data,
+                    RsaDigest digest) const;
 
         // The full SHA-256 fingerprint of the raw public key modulus (see
         // KeyPair::fingerprint_bytes()).  The rendering and the integer prefix
