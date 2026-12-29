@@ -129,6 +129,16 @@ namespace dqvn::lotw
     LotwSupersededMarkerResult read_superseded_marker(
         const dqvn::crypto::X509Certificate& cert);
 
+    // True when any certificate in `certificates` carries a
+    // supercededCertificate marker naming `cert`'s issuer and serial.  The
+    // marker issuer is compared with the certificate's issuer DN in canonical
+    // component form: attribute types are case-insensitive, RDN order is
+    // ignored, and LoTW's "/Email" spelling is treated as "emailAddress" (as
+    // tqsl does).  A serial wider than 64 bits cannot match a decimal marker.
+    bool is_certificate_superseded(
+        const dqvn::crypto::X509Certificate& cert,
+        const std::vector<dqvn::crypto::X509Certificate>& certificates);
+
     // Basic Constraints CA flag.  LoTW CAs and roots carry CA:TRUE; LoTW
     // callsign leaves are non-CA.  A missing Basic Constraints extension is
     // reported separately from malformed DER.
@@ -141,6 +151,30 @@ namespace dqvn::lotw
     };
 
     CaStatus certificate_ca_status(const dqvn::crypto::X509Certificate& cert);
+
+    enum class LotwCaProfileError
+    {
+        none,
+        not_a_ca,
+        malformed_basic_constraints,
+        malformed_key_usage,
+        key_usage_not_ca,
+    };
+
+    struct LotwCaProfileResult
+    {
+        bool valid = false;
+        LotwCaProfileError error = LotwCaProfileError::none;
+        std::string detail;
+    };
+
+    const char* lotw_ca_profile_error_name(LotwCaProfileError error);
+
+    // Validate a LoTW CA or root profile: Basic Constraints CA:TRUE, and,
+    // when a Key Usage extension is present, the keyCertSign bit.  Absent Key
+    // Usage is accepted because LoTW CA/root certificates do not carry it.
+    LotwCaProfileResult validate_ca_profile(
+        const dqvn::crypto::X509Certificate& cert);
 
     // Parsed LoTW callsign-certificate profile.  The QSO window is the
     // callsign/license eligibility period and is independent of the
@@ -235,6 +269,39 @@ namespace dqvn::lotw
     // empty, missing, or malformed input; it never trusts an embedded root.
     LotwCertificateBundle load_lotw_pem_bundle(const std::string& pem);
     LotwCertificateBundle load_lotw_pem_bundle_file(const std::string& path);
+
+    enum class LotwChainLoadError
+    {
+        none,
+        invalid_input,
+        unknown_component,
+        missing_leaf,
+        multiple_leaves,
+        missing_authority,
+        missing_root,
+        invalid_leaf_profile,
+        invalid_ca_profile,
+    };
+
+    struct LotwChainLoadResult
+    {
+        bool valid = false;
+        LotwChainLoadError error = LotwChainLoadError::none;
+        std::string detail;
+        LotwCertificateBundle bundle;
+    };
+
+    const char* lotw_chain_load_error_name(LotwChainLoadError error);
+
+    // Load and validate one combined LoTW certificate chain PEM (for example
+    // the chain carried in a .p12 or .tbk): exactly one non-CA callsign leaf
+    // with a valid LoTW leaf profile, at least one CA:TRUE Production CA and
+    // at least one self-signed CA:TRUE root, with no unclassified
+    // certificates.  Missing or malformed components are reported through
+    // the result instead of throwing.  Embedded roots are loaded as data
+    // only; no trust is established here.
+    LotwChainLoadResult load_lotw_chain_bundle(const std::string& pem);
+    LotwChainLoadResult load_lotw_chain_bundle_file(const std::string& path);
 }
 
 #endif

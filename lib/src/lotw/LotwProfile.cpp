@@ -10,9 +10,11 @@
 #include <openssl/err.h>
 #include <openssl/x509v3.h>
 
+#include <algorithm>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <optional>
 #include <string>
 #include <utility>
@@ -23,6 +25,8 @@ namespace dqvn::lotw
     namespace
     {
         constexpr const char* kBasicConstraintsOid = "2.5.29.19";
+        constexpr const char* kKeyUsageOid = "2.5.29.15";
+        constexpr int kKeyUsageBitKeyCertSign = 5;
 
         bool
         is_ascii_digit(char c)
@@ -162,6 +166,141 @@ namespace dqvn::lotw
             return result;
         }
 
+        std::string
+        ascii_lower(std::string value)
+        {
+            for (char& c : value) {
+                if (c >= 'A' && c <= 'Z')
+                    c = static_cast<char>(c - ('A' - 'a'));
+            }
+            return value;
+        }
+
+        bool
+        normalize_dn_component(const std::string& component, std::string& out)
+        {
+            const std::size_t eq = component.find('=');
+            if (eq == std::string::npos || eq == 0)
+                return false;
+            std::string type = ascii_lower(component.substr(0, eq));
+            if (type == "email")
+                type = "emailaddress";
+            if (type.empty())
+                return false;
+            out = type + "=" + ascii_lower(component.substr(eq + 1));
+            return true;
+        }
+
+        std::vector<std::string>
+        parse_oneline_dn_components(const std::string& text)
+        {
+            std::vector<std::string> components;
+            if (text.empty() || text[0] != '/')
+                return components;
+            std::string component;
+            for (std::size_t i = 1; i < text.size(); ++i) {
+                const char c = text[i];
+                if (c == '\\' && i + 1 < text.size()) {
+                    component.push_back(text[++i]);
+                } else if (c == '/') {
+                    if (!component.empty())
+                        components.push_back(component);
+                    component.clear();
+                } else {
+                    component.push_back(c);
+                }
+            }
+            if (!component.empty())
+                components.push_back(component);
+            return components;
+        }
+
+        std::vector<std::string>
+        parse_rfc2253_dn_components(const std::string& text)
+        {
+            std::vector<std::string> components;
+            std::string component;
+            bool quoted = false;
+            for (std::size_t i = 0; i < text.size(); ++i) {
+                const char c = text[i];
+                if (quoted) {
+                    if (c == '"') {
+                        if (i + 1 < text.size() && text[i + 1] == '"') {
+                            component.push_back('"');
+                            ++i;
+                        } else {
+                            quoted = false;
+                        }
+                    } else if (c == '\\' && i + 1 < text.size()) {
+                        component.push_back(text[++i]);
+                    } else {
+                        component.push_back(c);
+                    }
+                    continue;
+                }
+                if (c == '\\' && i + 1 < text.size()) {
+                    component.push_back(text[++i]);
+                } else if (c == '"') {
+                    quoted = true;
+                } else if (c == ',') {
+                    if (!component.empty())
+                        components.push_back(component);
+                    component.clear();
+                } else {
+                    component.push_back(c);
+                }
+            }
+            if (!component.empty())
+                components.push_back(component);
+            return components;
+        }
+
+        bool
+        issuer_matches_marker(const dqvn::crypto::X509Certificate& cert,
+                              const std::string& issuer_text)
+        {
+            const std::vector<std::string> marker_components =
+                parse_oneline_dn_components(issuer_text);
+            const std::vector<std::string> cert_components =
+                parse_rfc2253_dn_components(cert.issuer_name());
+            if (marker_components.empty()
+                || marker_components.size() != cert_components.size()) {
+                return false;
+            }
+            std::vector<std::string> normalized_marker;
+            std::vector<std::string> normalized_cert;
+            normalized_marker.reserve(marker_components.size());
+            normalized_cert.reserve(cert_components.size());
+            for (const std::string& component : marker_components) {
+                std::string normalized;
+                if (!normalize_dn_component(component, normalized))
+                    return false;
+                normalized_marker.push_back(std::move(normalized));
+            }
+            for (const std::string& component : cert_components) {
+                std::string normalized;
+                if (!normalize_dn_component(component, normalized))
+                    return false;
+                normalized_cert.push_back(std::move(normalized));
+            }
+            std::sort(normalized_marker.begin(), normalized_marker.end());
+            std::sort(normalized_cert.begin(), normalized_cert.end());
+            return normalized_marker == normalized_cert;
+        }
+
+        bool
+        serial_to_uint64(const std::vector<std::uint8_t>& serial,
+                         std::uint64_t& out)
+        {
+            if (serial.size() > sizeof(std::uint64_t))
+                return false;
+            std::uint64_t value = 0;
+            for (std::uint8_t byte : serial)
+                value = (value << 8) | static_cast<std::uint64_t>(byte);
+            out = value;
+            return true;
+        }
+
         const char*
         role_name(LotwCertificateRole role)
         {
@@ -226,6 +365,32 @@ namespace dqvn::lotw
             return "qso_date_outside_window";
         case LotwProfileError::dxcc_mismatch:
             return "dxcc_mismatch";
+        }
+        return "unknown";
+    }
+
+    const char*
+    lotw_chain_load_error_name(LotwChainLoadError error)
+    {
+        switch (error) {
+        case LotwChainLoadError::none:
+            return "none";
+        case LotwChainLoadError::invalid_input:
+            return "invalid_input";
+        case LotwChainLoadError::unknown_component:
+            return "unknown_component";
+        case LotwChainLoadError::missing_leaf:
+            return "missing_leaf";
+        case LotwChainLoadError::multiple_leaves:
+            return "multiple_leaves";
+        case LotwChainLoadError::missing_authority:
+            return "missing_authority";
+        case LotwChainLoadError::missing_root:
+            return "missing_root";
+        case LotwChainLoadError::invalid_leaf_profile:
+            return "invalid_leaf_profile";
+        case LotwChainLoadError::invalid_ca_profile:
+            return "invalid_ca_profile";
         }
         return "unknown";
     }
@@ -440,6 +605,39 @@ namespace dqvn::lotw
         return result;
     }
 
+    bool
+    is_certificate_superseded(
+        const dqvn::crypto::X509Certificate& cert,
+        const std::vector<dqvn::crypto::X509Certificate>& certificates)
+    {
+        std::uint64_t serial = 0;
+        if (!serial_to_uint64(cert.serial_bytes(), serial))
+            return false;
+        for (const dqvn::crypto::X509Certificate& candidate : certificates) {
+            const LotwSupersededMarkerResult marker =
+                read_superseded_marker(candidate);
+            if (marker.status == LotwSupersededMarkerStatus::absent)
+                continue;
+            if (marker.status != LotwSupersededMarkerStatus::present) {
+                dqvn::Log::debug()
+                    << "LotwProfile: ignoring malformed supercededCertificate "
+                       "marker on certificate serial="
+                    << candidate.serial_hex() << ": " << marker.detail;
+                continue;
+            }
+            if (marker.marker.serial != serial)
+                continue;
+            if (issuer_matches_marker(cert, marker.marker.issuer)) {
+                dqvn::Log::debug()
+                    << "LotwProfile: certificate serial=" << cert.serial_hex()
+                    << " is superseded by marker on certificate serial="
+                    << candidate.serial_hex();
+                return true;
+            }
+        }
+        return false;
+    }
+
     CaStatus
     certificate_ca_status(const dqvn::crypto::X509Certificate& cert)
     {
@@ -463,6 +661,100 @@ namespace dqvn::lotw
         const bool is_ca = raw->ca != 0;
         BASIC_CONSTRAINTS_free(raw);
         return is_ca ? CaStatus::ca : CaStatus::not_ca;
+    }
+
+    const char*
+    lotw_ca_profile_error_name(LotwCaProfileError error)
+    {
+        switch (error) {
+        case LotwCaProfileError::none:
+            return "none";
+        case LotwCaProfileError::not_a_ca:
+            return "not_a_ca";
+        case LotwCaProfileError::malformed_basic_constraints:
+            return "malformed_basic_constraints";
+        case LotwCaProfileError::malformed_key_usage:
+            return "malformed_key_usage";
+        case LotwCaProfileError::key_usage_not_ca:
+            return "key_usage_not_ca";
+        }
+        return "unknown";
+    }
+
+    LotwCaProfileResult
+    validate_ca_profile(const dqvn::crypto::X509Certificate& cert)
+    {
+        LotwCaProfileResult result;
+        const CaStatus ca_status = certificate_ca_status(cert);
+        if (ca_status == CaStatus::malformed) {
+            result.valid = false;
+            result.error = LotwCaProfileError::malformed_basic_constraints;
+            result.detail = "CA certificate has malformed Basic Constraints";
+        } else if (ca_status != CaStatus::ca) {
+            result.valid = false;
+            result.error = LotwCaProfileError::not_a_ca;
+            result.detail = ca_status == CaStatus::absent
+                ? "CA certificate lacks Basic Constraints (CA:TRUE required)"
+                : "CA certificate has Basic Constraints CA:FALSE";
+        } else {
+            const std::optional<dqvn::crypto::X509Certificate::Extension> ku =
+                cert.extension(kKeyUsageOid);
+            if (!ku.has_value()) {
+                result.valid = true;
+                result.error = LotwCaProfileError::none;
+            } else if (ku->value.empty()
+                       || ku->value.size()
+                           > static_cast<std::size_t>(LONG_MAX)) {
+                result.valid = false;
+                result.error = LotwCaProfileError::malformed_key_usage;
+                result.detail =
+                    "CA certificate has malformed or empty Key Usage";
+            } else {
+                const unsigned char* p = ku->value.data();
+                ASN1_BIT_STRING* bits = d2i_ASN1_BIT_STRING(
+                    nullptr, &p, static_cast<long>(ku->value.size()));
+                if (bits == nullptr
+                    || p != ku->value.data() + ku->value.size()) {
+                    if (bits != nullptr)
+                        ASN1_BIT_STRING_free(bits);
+                    ERR_clear_error();
+                    result.valid = false;
+                    result.error = LotwCaProfileError::malformed_key_usage;
+                    result.detail = "CA certificate has malformed Key Usage";
+                } else {
+                    const int bit = ASN1_BIT_STRING_get_bit(
+                        bits, kKeyUsageBitKeyCertSign);
+                    ASN1_BIT_STRING_free(bits);
+                    if (bit < 0) {
+                        ERR_clear_error();
+                        result.valid = false;
+                        result.error =
+                            LotwCaProfileError::malformed_key_usage;
+                        result.detail =
+                            "CA certificate has malformed Key Usage";
+                    } else if (bit == 0) {
+                        result.valid = false;
+                        result.error = LotwCaProfileError::key_usage_not_ca;
+                        result.detail =
+                            "CA certificate Key Usage lacks keyCertSign";
+                    } else {
+                        result.valid = true;
+                        result.error = LotwCaProfileError::none;
+                    }
+                }
+            }
+        }
+        if (result.valid) {
+            dqvn::Log::debug() << "LotwProfile: CA profile valid serial="
+                               << cert.serial_hex();
+        } else {
+            dqvn::Log::debug()
+                << "LotwProfile: CA profile rejected serial="
+                << cert.serial_hex() << ": error="
+                << lotw_ca_profile_error_name(result.error)
+                << " detail=\"" << result.detail << "\"";
+        }
+        return result;
     }
 
     LotwProfileResult
@@ -753,6 +1045,104 @@ namespace dqvn::lotw
                 << bundle.unknown.size();
             return bundle;
         }
+
+        LotwChainLoadResult
+        chain_load_failure(LotwChainLoadError error, const std::string& detail)
+        {
+            LotwChainLoadResult result;
+            result.valid = false;
+            result.error = error;
+            result.detail = detail;
+            dqvn::Log::debug()
+                << "LotwProfile: chain bundle rejected: error="
+                << lotw_chain_load_error_name(error) << " detail=\""
+                << detail << "\"";
+            return result;
+        }
+
+        LotwChainLoadResult
+        validate_chain_certs(
+            const std::vector<dqvn::crypto::X509Certificate>& certs,
+            const std::string& source)
+        {
+            LotwChainLoadResult result;
+            if (certs.empty()) {
+                return chain_load_failure(LotwChainLoadError::invalid_input,
+                                          "no certificates in " + source);
+            }
+            result.bundle = classify_bundle(certs, source);
+            if (!result.bundle.unknown.empty()) {
+                const dqvn::crypto::X509Certificate& bad =
+                    result.bundle.unknown.front();
+                return chain_load_failure(
+                    LotwChainLoadError::unknown_component,
+                    "certificate serial=" + bad.serial_hex() + " subject=\""
+                        + bad.subject_name() + "\" in " + source
+                        + " is not a LoTW root, Production CA, or callsign "
+                          "certificate");
+            }
+            if (result.bundle.leaves.empty()) {
+                return chain_load_failure(
+                    LotwChainLoadError::missing_leaf,
+                    "no LoTW callsign (leaf) certificate in " + source);
+            }
+            if (result.bundle.leaves.size() > 1) {
+                return chain_load_failure(
+                    LotwChainLoadError::multiple_leaves,
+                    "expected one LoTW callsign certificate in " + source
+                        + ", found "
+                        + std::to_string(result.bundle.leaves.size()));
+            }
+            if (result.bundle.authorities.empty()) {
+                return chain_load_failure(
+                    LotwChainLoadError::missing_authority,
+                    "no LoTW Production CA certificate in " + source);
+            }
+            if (result.bundle.roots.empty()) {
+                return chain_load_failure(
+                    LotwChainLoadError::missing_root,
+                    "no LoTW root certificate in " + source);
+            }
+            const LotwProfileResult leaf_profile =
+                parse_leaf_profile(result.bundle.leaves.front());
+            if (!leaf_profile.valid) {
+                return chain_load_failure(
+                    LotwChainLoadError::invalid_leaf_profile,
+                    "leaf certificate serial="
+                        + result.bundle.leaves.front().serial_hex() + ": "
+                        + leaf_profile.detail);
+            }
+            for (const dqvn::crypto::X509Certificate& authority :
+                 result.bundle.authorities) {
+                const LotwCaProfileResult ca_profile =
+                    validate_ca_profile(authority);
+                if (!ca_profile.valid) {
+                    return chain_load_failure(
+                        LotwChainLoadError::invalid_ca_profile,
+                        "authority serial=" + authority.serial_hex() + ": "
+                            + ca_profile.detail);
+                }
+            }
+            for (const dqvn::crypto::X509Certificate& root :
+                 result.bundle.roots) {
+                const LotwCaProfileResult ca_profile =
+                    validate_ca_profile(root);
+                if (!ca_profile.valid) {
+                    return chain_load_failure(
+                        LotwChainLoadError::invalid_ca_profile,
+                        "root serial=" + root.serial_hex() + ": "
+                            + ca_profile.detail);
+                }
+            }
+            result.valid = true;
+            result.error = LotwChainLoadError::none;
+            dqvn::Log::debug()
+                << "LotwProfile: chain bundle valid source=" << source
+                << " leaf_serial=" << result.bundle.leaves.front().serial_hex()
+                << " authorities=" << result.bundle.authorities.size()
+                << " roots=" << result.bundle.roots.size();
+            return result;
+        }
     }
 
     LotwCertificateBundle
@@ -769,5 +1159,34 @@ namespace dqvn::lotw
         const std::vector<dqvn::crypto::X509Certificate> certs =
             dqvn::crypto::X509Certificate::load_pem_bundle_file(path);
         return classify_bundle(certs, "file " + path);
+    }
+
+    LotwChainLoadResult
+    load_lotw_chain_bundle(const std::string& pem)
+    {
+        try {
+            const std::vector<dqvn::crypto::X509Certificate> certs =
+                dqvn::crypto::X509Certificate::load_pem_bundle(pem);
+            return validate_chain_certs(certs, "pem");
+        } catch (const std::exception& e) {
+            return chain_load_failure(
+                LotwChainLoadError::invalid_input,
+                std::string("cannot load LoTW chain bundle: ") + e.what());
+        }
+    }
+
+    LotwChainLoadResult
+    load_lotw_chain_bundle_file(const std::string& path)
+    {
+        try {
+            const std::vector<dqvn::crypto::X509Certificate> certs =
+                dqvn::crypto::X509Certificate::load_pem_bundle_file(path);
+            return validate_chain_certs(certs, "file " + path);
+        } catch (const std::exception& e) {
+            return chain_load_failure(
+                LotwChainLoadError::invalid_input,
+                "cannot load LoTW chain bundle from '" + path + "': "
+                    + e.what());
+        }
     }
 }

@@ -26,7 +26,11 @@
 
 using dqvn::crypto::X509Certificate;
 using dqvn::lotw::CaStatus;
+using dqvn::lotw::LotwCaProfileError;
+using dqvn::lotw::LotwCaProfileResult;
 using dqvn::lotw::LotwCertificateBundle;
+using dqvn::lotw::LotwChainLoadError;
+using dqvn::lotw::LotwChainLoadResult;
 using dqvn::lotw::LotwCertificateRole;
 using dqvn::lotw::LotwDate;
 using dqvn::lotw::LotwExtensionStatus;
@@ -40,6 +44,9 @@ using dqvn::lotw::canonical_callsign;
 using dqvn::lotw::callsigns_equal;
 using dqvn::lotw::certificate_ca_status;
 using dqvn::lotw::classify_lotw_certificate;
+using dqvn::lotw::is_certificate_superseded;
+using dqvn::lotw::load_lotw_chain_bundle;
+using dqvn::lotw::load_lotw_chain_bundle_file;
 using dqvn::lotw::load_lotw_pem_bundle;
 using dqvn::lotw::load_lotw_pem_bundle_file;
 using dqvn::lotw::parse_leaf_profile;
@@ -47,6 +54,7 @@ using dqvn::lotw::parse_lotw_date;
 using dqvn::lotw::parse_lotw_dxcc;
 using dqvn::lotw::read_lotw_extension_text;
 using dqvn::lotw::read_superseded_marker;
+using dqvn::lotw::validate_ca_profile;
 using dqvn::lotw::validate_leaf_profile;
 
 namespace
@@ -186,6 +194,10 @@ class LotwProfileSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSupersededMarker);
     CPPUNIT_TEST(testCaStatusAndLeafNonCa);
     CPPUNIT_TEST(testBundleClassificationAndLoading);
+    CPPUNIT_TEST(testLongSerialExposedAsBytes);
+    CPPUNIT_TEST(testSupersededMarkerMatching);
+    CPPUNIT_TEST(testCaProfileValidation);
+    CPPUNIT_TEST(testChainBundleLoading);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -201,6 +213,10 @@ public:
     void testSupersededMarker();
     void testCaStatusAndLeafNonCa();
     void testBundleClassificationAndLoading();
+    void testLongSerialExposedAsBytes();
+    void testSupersededMarkerMatching();
+    void testCaProfileValidation();
+    void testChainBundleLoading();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(LotwProfileSuite);
@@ -698,4 +714,260 @@ LotwProfileSuite::testBundleClassificationAndLoading()
                          file_bundle.unknown.size());
 
     CPPUNIT_ASSERT_THROW(load_lotw_pem_bundle(""), std::invalid_argument);
+}
+
+void
+LotwProfileSuite::testLongSerialExposedAsBytes()
+{
+    // LoTW CA serials are wider than 64 bits; the profile must retain the
+    // full serial magnitude and not truncate it to a signed long.
+    dqvn_test::TestCertOptions options = leaf_options();
+    const std::vector<uint8_t> serial = dqvn::Bytes::from_hex(
+        "f123456789abcdef0123456789abcdef01234567");
+    options.serial = serial;
+    const X509Certificate cert = build(options);
+    CPPUNIT_ASSERT(cert.serial_bytes() == serial);
+    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(serial), cert.serial_hex());
+    CPPUNIT_ASSERT(cert.serial_bytes().size() > 8);
+    const LotwProfileResult profile = parse_leaf_profile(cert);
+    CPPUNIT_ASSERT(profile.valid);
+}
+
+void
+LotwProfileSuite::testSupersededMarkerMatching()
+{
+    dqvn_test::TestCertOptions ca_options_value;
+    ca_options_value.common_name = "Test Production CA";
+    ca_options_value.basic_constraints = "critical,CA:TRUE";
+    ca_options_value.add_ski = true;
+    ca_options_value.add_aki = true;
+    const dqvn_test::TestCert ca =
+        dqvn_test::make_test_certificate(ca_options_value);
+
+    dqvn_test::TestCertOptions old_options = leaf_options();
+    old_options.issuer_cert_pem = ca.cert_pem;
+    old_options.issuer_key_pem = ca.key_pem;
+    old_options.serial = dqvn::Bytes::from_hex("0bddbc");    // 777660
+    const X509Certificate old_leaf = build(old_options);
+
+    dqvn_test::TestCertOptions replacement_options = leaf_options();
+    replacement_options.issuer_cert_pem = ca.cert_pem;
+    replacement_options.issuer_key_pem = ca.key_pem;
+    replacement_options.subject_attributes = {
+        {dqvn::lotw::kOidAroCallsign, "K2CR/4"},
+    };
+    set_extension(replacement_options,
+                  dqvn::lotw::kOidSupercededCertificate,
+                  "/CN=Test Production CA;777660");
+    const X509Certificate replacement = build(replacement_options);
+
+    CPPUNIT_ASSERT(!is_certificate_superseded(old_leaf, {old_leaf}));
+    CPPUNIT_ASSERT(is_certificate_superseded(old_leaf, {replacement}));
+    CPPUNIT_ASSERT(is_certificate_superseded(old_leaf,
+                                              {old_leaf, replacement}));
+
+    dqvn_test::TestCertOptions wrong_serial_options = replacement_options;
+    set_extension(wrong_serial_options,
+                  dqvn::lotw::kOidSupercededCertificate,
+                  "/CN=Test Production CA;777661");
+    CPPUNIT_ASSERT(!is_certificate_superseded(
+        old_leaf, {build(wrong_serial_options)}));
+
+    dqvn_test::TestCertOptions wrong_issuer_options = replacement_options;
+    set_extension(wrong_issuer_options,
+                  dqvn::lotw::kOidSupercededCertificate,
+                  "/CN=Other Production CA;777660");
+    CPPUNIT_ASSERT(!is_certificate_superseded(
+        old_leaf, {build(wrong_issuer_options)}));
+
+    // tqsl accepts both "/emailAddress" and the "/Email" spelling ARRL emits.
+    dqvn_test::TestCertOptions email_ca_options;
+    email_ca_options.common_name = "Mail Production CA";
+    email_ca_options.subject_attributes = {
+        {"1.2.840.113549.1.9.1", "lotw@arrl.org"},
+    };
+    email_ca_options.basic_constraints = "critical,CA:TRUE";
+    email_ca_options.add_ski = true;
+    email_ca_options.add_aki = true;
+    const dqvn_test::TestCert email_ca =
+        dqvn_test::make_test_certificate(email_ca_options);
+
+    dqvn_test::TestCertOptions email_old_options = leaf_options();
+    email_old_options.issuer_cert_pem = email_ca.cert_pem;
+    email_old_options.issuer_key_pem = email_ca.key_pem;
+    email_old_options.serial = dqvn::Bytes::from_hex("0bddbc");
+    const X509Certificate email_old = build(email_old_options);
+
+    dqvn_test::TestCertOptions email_replacement_options = leaf_options();
+    email_replacement_options.issuer_cert_pem = email_ca.cert_pem;
+    email_replacement_options.issuer_key_pem = email_ca.key_pem;
+    email_replacement_options.subject_attributes = {
+        {dqvn::lotw::kOidAroCallsign, "K2CR/4"},
+    };
+    set_extension(email_replacement_options,
+                  dqvn::lotw::kOidSupercededCertificate,
+                  "/CN=Mail Production CA/Email=lotw@arrl.org;777660");
+    const X509Certificate email_replacement =
+        build(email_replacement_options);
+    CPPUNIT_ASSERT(is_certificate_superseded(email_old,
+                                              {email_replacement}));
+}
+
+void
+LotwProfileSuite::testCaProfileValidation()
+{
+    dqvn_test::TestCertOptions options;
+    options.common_name = "Test CA";
+    options.basic_constraints = "critical,CA:TRUE";
+    options.add_ski = true;
+    options.add_aki = true;
+
+    LotwCaProfileResult result =
+        validate_ca_profile(build(options));
+    CPPUNIT_ASSERT(result.valid);
+    CPPUNIT_ASSERT(result.error == LotwCaProfileError::none);
+
+    dqvn_test::TestCertOptions with_ku = options;
+    with_ku.key_usage = "critical,keyCertSign,cRLSign";
+    result = validate_ca_profile(build(with_ku));
+    CPPUNIT_ASSERT(result.valid);
+
+    dqvn_test::TestCertOptions bad_ku = options;
+    bad_ku.key_usage = "critical,digitalSignature";
+    result = validate_ca_profile(build(bad_ku));
+    CPPUNIT_ASSERT(!result.valid);
+    CPPUNIT_ASSERT(result.error == LotwCaProfileError::key_usage_not_ca);
+
+    dqvn_test::TestCertOptions not_ca = options;
+    not_ca.basic_constraints = "critical,CA:FALSE";
+    result = validate_ca_profile(build(not_ca));
+    CPPUNIT_ASSERT(!result.valid);
+    CPPUNIT_ASSERT(result.error == LotwCaProfileError::not_a_ca);
+
+    dqvn_test::TestCertOptions absent_bc = options;
+    absent_bc.basic_constraints.clear();
+    result = validate_ca_profile(build(absent_bc));
+    CPPUNIT_ASSERT(!result.valid);
+    CPPUNIT_ASSERT(result.error == LotwCaProfileError::not_a_ca);
+
+    dqvn_test::TestCertOptions malformed_bc = options;
+    malformed_bc.basic_constraints.clear();
+    malformed_bc.extensions.push_back(
+        {"2.5.29.19", false, std::string("\x30\x01", 2)});
+    result = validate_ca_profile(build(malformed_bc));
+    CPPUNIT_ASSERT(!result.valid);
+    CPPUNIT_ASSERT(result.error
+                   == LotwCaProfileError::malformed_basic_constraints);
+
+    dqvn_test::TestCertOptions malformed_ku = options;
+    malformed_ku.extensions.push_back(
+        {"2.5.29.15", false, std::string("\x30\x00", 2)});
+    result = validate_ca_profile(build(malformed_ku));
+    CPPUNIT_ASSERT(!result.valid);
+    CPPUNIT_ASSERT(result.error == LotwCaProfileError::malformed_key_usage);
+}
+
+void
+LotwProfileSuite::testChainBundleLoading()
+{
+    dqvn_test::TestCertOptions root_options = ca_options(nullptr);
+    root_options.common_name = "Logbook of the World Root CA";
+    const dqvn_test::TestCert root =
+        dqvn_test::make_test_certificate(root_options);
+    const dqvn_test::TestCert ca =
+        dqvn_test::make_test_certificate(ca_options(&root));
+
+    dqvn_test::TestCertOptions leaf_options_value = leaf_options();
+    leaf_options_value.issuer_cert_pem = ca.cert_pem;
+    leaf_options_value.issuer_key_pem = ca.key_pem;
+    const dqvn_test::TestCert leaf =
+        dqvn_test::make_test_certificate(leaf_options_value);
+
+    const std::string valid_pem =
+        leaf.cert_pem + ca.cert_pem + root.cert_pem;
+    LotwChainLoadResult result = load_lotw_chain_bundle(valid_pem);
+    CPPUNIT_ASSERT(result.valid);
+    CPPUNIT_ASSERT(result.error == LotwChainLoadError::none);
+    CPPUNIT_ASSERT(result.detail.empty());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1),
+                         result.bundle.leaves.size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1),
+                         result.bundle.authorities.size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1),
+                         result.bundle.roots.size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0),
+                         result.bundle.unknown.size());
+    CPPUNIT_ASSERT(result.bundle.leaves[0].der() == leaf.cert_der);
+    CPPUNIT_ASSERT(result.bundle.authorities[0].der() == ca.cert_der);
+    CPPUNIT_ASSERT(result.bundle.roots[0].der() == root.cert_der);
+
+    const dqvn_test::TempDir dir("dqvn-lotw-chain-");
+    const std::string path = unique_file(dir, "chain-", ".pem");
+    write_text_file(path, valid_pem);
+    result = load_lotw_chain_bundle_file(path);
+    CPPUNIT_ASSERT(result.valid);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1),
+                         result.bundle.leaves.size());
+
+    result = load_lotw_chain_bundle(root.cert_pem + ca.cert_pem);
+    CPPUNIT_ASSERT(!result.valid);
+    CPPUNIT_ASSERT(result.error == LotwChainLoadError::missing_leaf);
+
+    result = load_lotw_chain_bundle(valid_pem + leaf.cert_pem);
+    CPPUNIT_ASSERT(!result.valid);
+    CPPUNIT_ASSERT(result.error == LotwChainLoadError::multiple_leaves);
+
+    result = load_lotw_chain_bundle(root.cert_pem + leaf.cert_pem);
+    CPPUNIT_ASSERT(!result.valid);
+    CPPUNIT_ASSERT(result.error == LotwChainLoadError::missing_authority);
+
+    result = load_lotw_chain_bundle(ca.cert_pem + leaf.cert_pem);
+    CPPUNIT_ASSERT(!result.valid);
+    CPPUNIT_ASSERT(result.error == LotwChainLoadError::missing_root);
+
+    dqvn_test::TestCertOptions other_options = ca_options(&ca);
+    other_options.common_name = "Unrelated Certificate";
+    other_options.basic_constraints = "CA:FALSE";
+    other_options.key_usage = "critical,digitalSignature";
+    const dqvn_test::TestCert other =
+        dqvn_test::make_test_certificate(other_options);
+    result = load_lotw_chain_bundle(valid_pem + other.cert_pem);
+    CPPUNIT_ASSERT(!result.valid);
+    CPPUNIT_ASSERT(result.error == LotwChainLoadError::unknown_component);
+
+    dqvn_test::TestCertOptions bad_leaf_options = leaf_options_value;
+    remove_extension(bad_leaf_options, dqvn::lotw::kOidQsoNotBefore);
+    const dqvn_test::TestCert bad_leaf =
+        dqvn_test::make_test_certificate(bad_leaf_options);
+    result = load_lotw_chain_bundle(
+        bad_leaf.cert_pem + ca.cert_pem + root.cert_pem);
+    CPPUNIT_ASSERT(!result.valid);
+    CPPUNIT_ASSERT(result.error == LotwChainLoadError::invalid_leaf_profile);
+    CPPUNIT_ASSERT(!result.detail.empty());
+
+    dqvn_test::TestCertOptions bad_root_options = root_options;
+    bad_root_options.key_usage = "critical,digitalSignature";
+    const dqvn_test::TestCert bad_root =
+        dqvn_test::make_test_certificate(bad_root_options);
+    result = load_lotw_chain_bundle(
+        leaf.cert_pem + ca.cert_pem + bad_root.cert_pem);
+    CPPUNIT_ASSERT(!result.valid);
+    CPPUNIT_ASSERT(result.error == LotwChainLoadError::invalid_ca_profile);
+    CPPUNIT_ASSERT(!result.detail.empty());
+
+    result = load_lotw_chain_bundle("");
+    CPPUNIT_ASSERT(!result.valid);
+    CPPUNIT_ASSERT(result.error == LotwChainLoadError::invalid_input);
+
+    result = load_lotw_chain_bundle(
+        "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
+    CPPUNIT_ASSERT(!result.valid);
+    CPPUNIT_ASSERT(result.error == LotwChainLoadError::invalid_input);
+    CPPUNIT_ASSERT(!result.detail.empty());
+
+    const std::string missing_path = (dir.path() / "missing.pem").string();
+    result = load_lotw_chain_bundle_file(missing_path);
+    CPPUNIT_ASSERT(!result.valid);
+    CPPUNIT_ASSERT(result.error == LotwChainLoadError::invalid_input);
+    CPPUNIT_ASSERT(!result.detail.empty());
 }
