@@ -59,6 +59,8 @@ dqvn-lib-test$E_CXXFILES = \
 	test_crypto_rsa_extensions.cpp \
 	test_crypto_chain.cpp \
 	test_crypto_x509.cpp \
+	test_lotw_profile.cpp \
+	test_lotw_trust.cpp \
 	test_dqvn.cpp \
 	test_dqvn_crypto.cpp \
 	test_established_handler.cpp \
