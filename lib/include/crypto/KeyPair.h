@@ -6,6 +6,8 @@
 #define DQVN_CRYPTO_KEYPAIR_H
 
 #include <cstdint>
+#include <functional>
+#include <istream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -17,6 +19,8 @@ typedef struct evp_pkey_st EVP_PKEY;
 
 namespace dqvn::crypto
 {
+    class X509Certificate;
+
     // The algorithm() string of the only identity algorithm.  Node keys,
     // client keys, and callsign keys are all Ed25519; RSA is for LoTW
     // certificates only and is never an identity key.  A caller that holds a
@@ -36,9 +40,11 @@ namespace dqvn::crypto
     // raw key bytes; this base supplies the shared one-shot EVP sign/verify
     // plumbing, ported from the POC's sign_data() (dqvn-poc/dqvn_generator.cpp)
     // and validate_decrypted_string() (dqvn-poc/dqvn_validator.cpp).  It also
-    // supplies algorithm-agnostic PEM loaders, for a caller that holds a key
-    // of an unspecified make (a peer or trust-store key, say) and cannot know
-    // whether it is Ed25519 or RSA beforehand.
+    // supplies algorithm-agnostic PEM loaders (including passphrase-aware
+    // private-key loading) and generic SPKI/certificate public-key loading,
+    // for a caller that holds a key of an unspecified make (a peer or
+    // trust-store key, say) and cannot know whether it is Ed25519 or RSA
+    // beforehand.
     class KeyPair
     {
     public:
@@ -184,6 +190,54 @@ namespace dqvn::crypto
         // policy throws std::invalid_argument, as RsaKeyPair's own loaders do.
         static std::unique_ptr<KeyPair> load_public_key_pem(const std::string& pem);
         static std::unique_ptr<KeyPair> load_private_key_pem(const std::string& pem);
+
+        // Passphrase-aware algorithm-agnostic private-key loaders.  Accept
+        // unencrypted PKCS#8 or PKCS#1 PEM, encrypted PKCS#8 (PBES2/PBKDF2),
+        // and legacy DEK-Info private-key PEM (including 3DES, loading OpenSSL
+        // 3's legacy provider when available).  They never prompt on stdin and
+        // dispatch the decrypted key to Ed25519KeyPair or RsaKeyPair by its
+        // algorithm; unsupported algorithms throw std::invalid_argument, and
+        // malformed/missing input throws std::runtime_error.
+        //
+        // The string overload copies the passphrase into an internal buffer
+        // that is cleared with OPENSSL_cleanse() before returning (success or
+        // failure); the caller's original string is not modified.  The callback
+        // overload calls the callback at most once, only when the key is
+        // encrypted, and clears its returned copy the same way.  Exceptions
+        // thrown by the callback propagate to the caller.
+        using PassphraseCallback = std::function<std::string()>;
+
+        static std::unique_ptr<KeyPair> load_private_key_pem(
+            const std::string& pem,
+            const std::string& passphrase);
+        static std::unique_ptr<KeyPair> load_private_key_pem(
+            std::istream& in,
+            const std::string& passphrase);
+        static std::unique_ptr<KeyPair> load_private_key_pem_file(
+            const std::string& path,
+            const std::string& passphrase);
+        static std::unique_ptr<KeyPair> load_private_key_pem(
+            const std::string& pem,
+            const PassphraseCallback& callback);
+        static std::unique_ptr<KeyPair> load_private_key_pem(
+            std::istream& in,
+            const PassphraseCallback& callback);
+        static std::unique_ptr<KeyPair> load_private_key_pem_file(
+            const std::string& path,
+            const PassphraseCallback& callback);
+
+        // Construct a verify-only keypair from a DER SubjectPublicKeyInfo,
+        // dispatching on its algorithm: RSA becomes an RsaKeyPair (preserving
+        // the 1024..4096-bit ingest range), Ed25519 becomes an
+        // Ed25519KeyPair.  Other algorithms are unsupported and throw
+        // std::invalid_argument; malformed DER throws std::runtime_error.
+        static std::unique_ptr<KeyPair> from_public_key_spki(
+            const std::vector<uint8_t>& spki_der);
+
+        // Construct a verify-only keypair from an X.509 certificate's SPKI.
+        // Equivalent to from_public_key_spki(cert.public_key_der()).
+        static std::unique_ptr<KeyPair> from_certificate(
+            const X509Certificate& cert);
 
         // --- shared low-level helpers (public; usable from subclass
         //     anonymous-namespace helpers and external code) ----------------

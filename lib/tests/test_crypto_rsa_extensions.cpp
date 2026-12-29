@@ -219,6 +219,8 @@ class RsaKeyPairExtensionsSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testCallbackExceptionPropagates);
     CPPUNIT_TEST(testNoPassphraseLoaderRejectsEncryptedKey);
     CPPUNIT_TEST(testMalformedInputsRejected);
+    CPPUNIT_TEST(testKeyPairGenericEncryptedLoaders);
+    CPPUNIT_TEST(testKeyPairSpkiAndCertificate);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -236,6 +238,8 @@ public:
     void testCallbackExceptionPropagates();
     void testNoPassphraseLoaderRejectsEncryptedKey();
     void testMalformedInputsRejected();
+    void testKeyPairGenericEncryptedLoaders();
+    void testKeyPairSpkiAndCertificate();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(RsaKeyPairExtensionsSuite);
@@ -589,5 +593,120 @@ RsaKeyPairExtensionsSuite::testMalformedInputsRejected()
         dqvn::crypto::Ed25519KeyPair::generate();
     CPPUNIT_ASSERT_THROW(
         RsaKeyPair::load_private_key_pem(ed.private_key_pem(), "passphrase"),
+        std::invalid_argument);
+}
+
+void
+RsaKeyPairExtensionsSuite::testKeyPairGenericEncryptedLoaders()
+{
+    const std::string passphrase = "generic passphrase";
+
+    // RSA key through the algorithm-agnostic base loader.
+    const RsaKeyPair rsa = RsaKeyPair::generate(2048);
+    EVP_PKEY* rsa_pkey = decode_private_pem(rsa.private_key_pem());
+    const std::string rsa_encrypted = encrypt_pkcs8_pem(rsa_pkey, passphrase);
+    EVP_PKEY_free(rsa_pkey);
+
+    std::unique_ptr<dqvn::crypto::KeyPair> loaded_rsa =
+        dqvn::crypto::KeyPair::load_private_key_pem(rsa_encrypted, passphrase);
+    CPPUNIT_ASSERT_EQUAL(std::string("rsa"), loaded_rsa->algorithm());
+    CPPUNIT_ASSERT(loaded_rsa->has_private());
+    CPPUNIT_ASSERT_EQUAL(der_hex(rsa.private_key()),
+                         der_hex(loaded_rsa->private_key()));
+    CPPUNIT_ASSERT_EQUAL(der_hex(rsa.public_key()),
+                         der_hex(loaded_rsa->public_key()));
+
+    // Encrypted Ed25519 PKCS#8 through the same generic loader.
+    const dqvn::crypto::Ed25519KeyPair ed =
+        dqvn::crypto::Ed25519KeyPair::generate();
+    EVP_PKEY* ed_pkey = decode_private_pem(ed.private_key_pem());
+    const std::string ed_encrypted = encrypt_pkcs8_pem(ed_pkey, passphrase);
+    EVP_PKEY_free(ed_pkey);
+
+    int calls = 0;
+    CountingPassphrase provider{passphrase, &calls};
+    std::unique_ptr<dqvn::crypto::KeyPair> loaded_ed =
+        dqvn::crypto::KeyPair::load_private_key_pem(ed_encrypted, provider);
+    CPPUNIT_ASSERT_EQUAL(1, calls);
+    CPPUNIT_ASSERT_EQUAL(std::string("ed25519"), loaded_ed->algorithm());
+    CPPUNIT_ASSERT(loaded_ed->has_private());
+    CPPUNIT_ASSERT_EQUAL(der_hex(ed.private_key()),
+                         der_hex(loaded_ed->private_key()));
+    CPPUNIT_ASSERT_EQUAL(der_hex(ed.public_key()),
+                         der_hex(loaded_ed->public_key()));
+    const std::vector<uint8_t> message =
+        dqvn::Bytes::from_string("generic encrypted ed25519");
+    const std::vector<uint8_t> signature = loaded_ed->sign(message);
+    CPPUNIT_ASSERT(ed.verify(signature, message));
+
+    CPPUNIT_ASSERT_THROW(
+        dqvn::crypto::KeyPair::load_private_key_pem(ed_encrypted, "wrong"),
+        std::runtime_error);
+}
+
+void
+RsaKeyPairExtensionsSuite::testKeyPairSpkiAndCertificate()
+{
+    dqvn_test::TestCertOptions options;
+    options.common_name = "Generic SPKI Certificate";
+    options.key_bits = 1024;
+    const dqvn_test::TestCert cert =
+        dqvn_test::make_test_certificate(options);
+    const X509Certificate parsed = X509Certificate::load_pem(cert.cert_pem);
+    const RsaKeyPair private_key =
+        RsaKeyPair::load_private_key_pem(cert.key_pem);
+
+    std::unique_ptr<dqvn::crypto::KeyPair> from_cert =
+        dqvn::crypto::KeyPair::from_certificate(parsed);
+    CPPUNIT_ASSERT_EQUAL(std::string("rsa"), from_cert->algorithm());
+    CPPUNIT_ASSERT(!from_cert->has_private());
+    CPPUNIT_ASSERT_EQUAL(1024u, from_cert->bits());
+    CPPUNIT_ASSERT_EQUAL(der_hex(parsed.public_key_der()),
+                         der_hex(from_cert->public_key()));
+
+    std::unique_ptr<dqvn::crypto::KeyPair> from_spki =
+        dqvn::crypto::KeyPair::from_public_key_spki(parsed.public_key_der());
+    CPPUNIT_ASSERT_EQUAL(std::string("rsa"), from_spki->algorithm());
+    CPPUNIT_ASSERT_EQUAL(der_hex(parsed.public_key_der()),
+                         der_hex(from_spki->public_key()));
+
+    const std::vector<uint8_t> message =
+        dqvn::Bytes::from_string("K2CR|W1AW|20M|SSB|1767225600");
+    const std::vector<uint8_t> signature = private_key.sign(message);
+    CPPUNIT_ASSERT(from_cert->verify(signature, message));
+
+    // Ed25519 SPKI DER: SEQUENCE { AlgorithmIdentifier(id-Ed25519), BIT
+    // STRING(0 unused bits, 32-byte raw key) }.
+    const dqvn::crypto::Ed25519KeyPair ed =
+        dqvn::crypto::Ed25519KeyPair::generate();
+    std::vector<uint8_t> ed_spki =
+        dqvn::Bytes::from_hex("302a300506032b6570032100");
+    const std::vector<uint8_t> ed_public = ed.public_key();
+    ed_spki.insert(ed_spki.end(), ed_public.begin(), ed_public.end());
+    std::unique_ptr<dqvn::crypto::KeyPair> from_ed_spki =
+        dqvn::crypto::KeyPair::from_public_key_spki(ed_spki);
+    CPPUNIT_ASSERT_EQUAL(std::string("ed25519"), from_ed_spki->algorithm());
+    CPPUNIT_ASSERT_EQUAL(der_hex(ed_public),
+                         der_hex(from_ed_spki->public_key()));
+    const std::vector<uint8_t> ed_sig = ed.sign(message);
+    CPPUNIT_ASSERT(from_ed_spki->verify(ed_sig, message));
+
+    // Non-RSA/non-Ed25519 certificate keys and malformed SPKI are rejected.
+    const dqvn_test::TestCert ec =
+        dqvn_test::make_self_signed_cert("ec.test", {}, {});
+    const X509Certificate ec_parsed = X509Certificate::load_pem(ec.cert_pem);
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::KeyPair::from_certificate(ec_parsed),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(
+        dqvn::crypto::KeyPair::from_public_key_spki(std::vector<uint8_t>()),
+        std::invalid_argument);
+    const std::vector<uint8_t> garbage = {0x00, 0x01, 0x02, 0x03};
+    CPPUNIT_ASSERT_THROW(
+        dqvn::crypto::KeyPair::from_public_key_spki(garbage),
+        std::runtime_error);
+    std::vector<uint8_t> trailing = parsed.public_key_der();
+    trailing.push_back(0x00);
+    CPPUNIT_ASSERT_THROW(
+        dqvn::crypto::KeyPair::from_public_key_spki(trailing),
         std::invalid_argument);
 }

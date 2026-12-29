@@ -8,7 +8,6 @@
 #include "crypto/KeyPair.h"
 
 #include <cstdint>
-#include <functional>
 #include <istream>
 #include <string>
 #include <vector>
@@ -85,7 +84,10 @@ namespace dqvn::crypto
         // Passphrase-aware private-key loaders.  Accept unencrypted PKCS#8 or
         // PKCS#1 PEM, encrypted PKCS#8 (PBES2/PBKDF2), and legacy DEK-Info
         // "RSA PRIVATE KEY" PEM (including 3DES, loading OpenSSL 3's legacy
-        // provider when available).  They never prompt on stdin.
+        // provider when available).  They never prompt on stdin.  The parsing,
+        // passphrase handling, and secret clearing are implemented by
+        // KeyPair's algorithm-agnostic passphrase loaders; these concrete
+        // overloads require the decrypted key to be RSA.
         //
         // The string overload copies the passphrase into an internal buffer
         // that is cleared with OPENSSL_cleanse() before returning (success or
@@ -93,20 +95,21 @@ namespace dqvn::crypto
         // callback overload calls the callback at most once, only when the key
         // is encrypted, and clears its returned copy the same way.  Exceptions
         // thrown by the callback propagate to the caller.
-        using PassphraseCallback = std::function<std::string()>;
-
         static RsaKeyPair load_private_key_pem(const std::string& pem,
                                                const std::string& passphrase);
         static RsaKeyPair load_private_key_pem(std::istream& in,
                                                const std::string& passphrase);
         static RsaKeyPair load_private_key_pem_file(const std::string& path,
                                                     const std::string& passphrase);
-        static RsaKeyPair load_private_key_pem(const std::string& pem,
-                                               const PassphraseCallback& callback);
-        static RsaKeyPair load_private_key_pem(std::istream& in,
-                                               const PassphraseCallback& callback);
-        static RsaKeyPair load_private_key_pem_file(const std::string& path,
-                                                    const PassphraseCallback& callback);
+        static RsaKeyPair load_private_key_pem(
+            const std::string& pem,
+            const KeyPair::PassphraseCallback& callback);
+        static RsaKeyPair load_private_key_pem(
+            std::istream& in,
+            const KeyPair::PassphraseCallback& callback);
+        static RsaKeyPair load_private_key_pem_file(
+            const std::string& path,
+            const KeyPair::PassphraseCallback& callback);
 
         std::string algorithm() const override;
         bool has_private() const override;
@@ -144,6 +147,10 @@ namespace dqvn::crypto
                    std::vector<uint8_t> private_der,
                    std::vector<uint8_t> public_der,
                    unsigned int bits);
+
+        // Recover the concrete RsaKeyPair from a KeyPair generic loader result;
+        // throws std::invalid_argument when the loaded key is not RSA.
+        static RsaKeyPair take_rsa_key(std::unique_ptr<KeyPair> key);
 
         bool private_present_ = false;
         std::vector<uint8_t> private_der_;
