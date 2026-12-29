@@ -37,6 +37,13 @@ integration).
   2027-06-29) are unexpired; all earlier roots and CAs are expired.  The tqsl repository
   itself embeds only the old 2015 root and 2019 Production CA serial
   `577D40A73374699002690B7B146076E8CBB9B789` as fallback (`location.cpp:316,354,4281-4282`).
+- The same snapshot's `certs/user` contains two RSA-1024 leaf certificates: `N2J` (a club call,
+  expired 2024-08-31, issued by the 2019 Production CA `...789` under the 2015 root) and
+  `K2CR/3` (portable call, valid to 2027-01-21, issued by Production CA `0A` under the 2023 root).
+  Both chains verify offline against the pinned 2015/2023 roots at an appropriate validation time
+  (Section 4).  These leaves expose two policy traps: a certificate's LoTW QSO date range can
+  start before the leaf, CA, and root are valid, and a leaf's notAfter can outlive its issuing
+  CA's notAfter.  Both are addressed in the validation policy in Section 6.
 - tqsl's trust model is permissive and not suitable to copy as-is: any self-signed root in a
   `.tq6` or `.p12` is accepted into `certs/root`, root/CA expiry is ignored during chain
   verification, and the default does not prompt before accepting a new root.  DQVN pins only
@@ -312,11 +319,60 @@ Each CA chains directly to the root named by its AKI keyid/serial; each was veri
 - Root `9DB7D4B48240C3F5` (2009): no subordinate CA appears in this snapshot's authorities
   file.
 
+### Callsign leaf certificates in `certs/user` (2)
+
+The active install's `certs/user` snapshot (2026-12-29) contains two leaves.  Both are RSA-1024,
+`sha256WithRSAEncryption`, `CA:FALSE`, `Key Usage: Digital Signature, Non Repudiation, Key
+Encipherment`, carry `AROcallsign` (OID `1.3.6.1.4.1.12348.1.1`) plus CN and emailAddress in the
+subject (CN is the holder or club name, not the callsign), DXCC `291` (United States), and have no
+`supercededCertificate` extension.
+
+| Field | Leaf 1 | Leaf 2 |
+| --- | --- | --- |
+| `AROcallsign` / CN | `N2J` / `West Bergen WPX Contest Club` | `K2CR/3` / `Chris Ruvolo` |
+| Serial | `095759` (612185) | `0BDDBC` (777660) |
+| Validity (UTC) | 2021-09-01 to 2024-08-31 | 2024-01-22 to 2027-01-21 |
+| SKI | `6F:6D:ED:D1:...:D6:A0:5A:62` | `D9:12:2F:11:...:DF:DE:A0:EA` |
+| QSO window (`.2`/`.3`) | 2021-09-17 to 2021-09-20 | 2023-01-20 to 2027-01-19 |
+| Issuer CA | `577D...B789` (SKI `A8:9F:6F:6A:...`) | `0A` (SKI `B6:8E:C8:49:...`) |
+| Root | `83FF0D4BEDE0CB43` (2015) | `B6DC0911164D9C51` (2023) |
+| Chain verify | OK at 2021-09-18; expired now | OK now (2026-12-29) |
+
+Verification performed with `openssl verify -CAfile <pinned root> -untrusted <matching CA>` (and
+with the full `certs/authorities` bundle): both leaves reach their pinned root at a valid time;
+using the wrong pinned root fails with `unable to get local issuer certificate`.  The in-tree
+`lib/src/lotw/lotw_root_2015.pem` and `lotw_root_2023.pem` compare byte-for-byte (DER) with the
+corresponding `certs/root` entries.
+
 Observations:
 
 - As of 2026-12-29, only root `B6DC...` and CA `0A` are unexpired.  Historic QSOs still need
-  validation at their signing/QSO time; old roots/CAs remain in an active install, and tqsl's
-  verification tolerates expiry (`openssl_cert.cpp:4323-4341`).
+  validation at their signing time or in the explicit historical mode, not at the QSO date
+  (Section 6); old roots/CAs remain in an active install, and tqsl's
+  verification tolerates expiry (`openssl_cert.cpp:4323-4341`).  Keep the 2015 root pinned even
+  though it expired 2025-06-06: leaves such as `N2J` were issued under it and still need
+  historical verification.
+- Validation-time trap (1): the LoTW QSO date range is independent of X.509 validity.  `K2CR/3`
+  has `QSONotBeforeDate` 2023-01-20, which is before the leaf's notBefore (2024-01-22), the 2023
+  root's notBefore (2023-06-28), and CA `0A`'s notBefore (2023-06-29).  `openssl verify -attime`
+  at 2023-02-01 fails with "certificate is not yet valid" even though a 2023-02 QSO is inside the
+  certificate's LoTW date range.  The QSO window is the callsign/license eligibility period and
+  must not be used as the X.509 path validation time (Section 6).
+- Validation-time trap (2): a leaf can outlive its issuer.  `N2J`'s notAfter is 2024-08-31, but
+  its issuing CA `...789` expired 2023-06-19 (and the 2015 root expired 2025-06-06).  Path
+  validation at e.g. 2023-07-01 must reject even though the leaf's own dates pass, so every
+  certificate in the built path must be checked at the chosen validation time.  (`N2J`'s QSO
+  window ends 2021-09-20, safely inside CA/root validity.)
+- Callsign handling: `K2CR/3` shows that `AROcallsign` can contain a non-alphanumeric portable
+  suffix.  tqsl maps each non-alphanumeric character to `_` for key filenames while preserving
+  case, so the key filename would be `keys/K2CR_3` (`openssl_cert.cpp:4371-4385`).  tqsl's
+  callsign comparisons are inconsistent: `find_matching_cert` uses `strcasecmp`
+  (`tqslconvert.cpp:581`) while `tqsl_filter_cert_list` uses `strcmp`
+  (`openssl_cert.cpp:3883`).  DQVN should define one canonical comparison (for example trim +
+  uppercase then exact compare) and not assume callsigns are alphanumeric.
+- Both leaves use `YYYY-MM-DD` extension date strings.  tqsl's `tqsl_initDate()` only bounds the
+  day to 1..31 and accepts invalid calendar dates (`tqsllib.cpp:953-992`); DQVN should reject
+  them.
 - Two 2019 Production CAs exist with the same Subject DN and validity but different keys and
   serials (`...788` and `...789`, issued about 11 hours apart), both under the 2015 root.
   tqsl source embeds only `...789`.  Chain building and validation must handle both supplied
@@ -432,14 +488,31 @@ orphaned responses.  There is no pinned-root signature verification of the boots
   expired, yet tqsl still installs/uses them.  The GUI separately checks leaf expiration and
   superseded status when choosing a cert for signing (`tqsl_filter_cert_list`,
   `openssl_cert.cpp:3810-3930`).
-- DQVN should not copy the "ignore expiry" behavior blindly.  For verifying a QSO or signature,
-  validate the chain at the relevant time (QSO/signing time) using a validation-time parameter
-  (for example `X509_VERIFY_PARAM_set_time`), or explicitly record the policy; a certificate
-  that expired today can still have validly signed a historical QSO.  Also check:
-  - leaf subject `AROcallsign` equals the claimed callsign (case-insensitive per tqsl's
-    comparisons; consider exact/canonical handling);
-  - QSO date falls within the certificate's `QSONotBeforeDate`/`QSONotAfterDate` extensions
-    (tqsl enforces this in `find_matching_cert`, `tqslconvert.cpp:575-605`, and cert filtering);
+- DQVN should not copy the "ignore expiry" behavior blindly, and must not equate the QSO date
+  with the X.509 path validation time.  The 2026-12-29 `certs/user` snapshot shows two independent
+  timelines:
+  - QSO eligibility: the QSO date must fall within the leaf's `QSONotBeforeDate`/
+    `QSONotAfterDate` extensions (the callsign/license period), and callsign/DXCC must match.
+    This does not imply the certificate existed on the QSO date; `K2CR/3` permits QSOs from
+    2023-01-20 although the leaf (2024-01-22), CA `0A` (2023-06-29), and 2023 root (2023-06-28)
+    begin later (Section 4).
+  - X.509 path validity: validate the full built path at a caller-supplied validation time using
+    a validation-time parameter (for example `X509_VERIFY_PARAM_set_time`).  For a current/new
+    attestation or import, that time is the authentication/attestation or import time, and leaf,
+    CA, and root must all be valid then.  For historical LoTW signatures whose signing time is
+    not authenticated, use an explicit historical mode that verifies path signatures, pinning,
+    constraints, and algorithms without treating expiry as an error, records the expired result
+    for caller policy, and never silently ignores expiry; do not pass the QSO date as validation
+    time.  Check every certificate in the path: `N2J`'s leaf notAfter (2024-08-31) outlives its
+    issuing CA `...789` (2023-06-19), so a leaf-only date check is insufficient.  Also check:
+  - leaf subject `AROcallsign` equals the claimed callsign under one defined canonicalization
+    (trim + case/exact rule; do not assume alphanumeric callsigns because portable suffixes such
+    as `K2CR/3` occur, and note tqsl's own comparisons mix `strcasecmp` and `strcmp`); CN is a
+    holder/club name, not the callsign;
+  - QSO date falls within the certificate's `QSONotBeforeDate`/`QSONotAfterDate` extensions and
+    is a real calendar date (tqsl enforces the range in `find_matching_cert`,
+    `tqslconvert.cpp:575-605`, and cert filtering, but its date parser does not reject invalid
+    calendar days);
   - same callsign/DXCC match as LoTW (`dxccEntity` extension; optional depending on attestation);
   - CA/root Basic Constraints CA:TRUE; treat absent Key Usage as acceptable because LoTW CA
     certs in the chain do not carry Key Usage, but validate it if present;
@@ -521,8 +594,12 @@ Recommended additions (filed as gh issues #124-#133; tests are part of each issu
      5 roots and 8 Production CAs (Section 4); roots older than 2015 and their CAs are ignored,
      and the in-tree `lib/src/lotw/` already carries the 2015 and 2023 root PEMs.  Update the
      pinned root set on rotation instead of hardcoding only tqsl's embedded fallback.
-   - Verify a leaf against a chosen validation time; accept intermediates from a supplied chain
-     or the trust store; return the built chain or a structured error.
+   - Verify a leaf against an explicit caller-chosen validation time, checking every certificate
+     in the built path (observed leaf can outlive its issuer); also provide an explicit
+     structural/signature historical mode that records expiry rather than an implicit
+     ignore-expiry callback.  Accept intermediates from a supplied chain or the trust store;
+     return the built chain or a structured error.  Callers must not pass a LoTW QSO date as
+     validation time (Section 6).
    - Enforce CA basic constraints and key usage when present, reject unknown/unpinned roots,
      and do not use tqsl's accept-any-self-signed-root or expiry-ignoring callbacks.
    - Resolve roots and CAs by AKI/signature rather than Subject DN alone: multiple roots share
@@ -535,8 +612,10 @@ Recommended additions (filed as gh issues #124-#133; tests are part of each issu
    LoTW-specific):
    - Constants for OIDs `1.3.6.1.4.1.12348.1.1` through `.5`, safe parsing of ASCII extension
      values, `QSONotBeforeDate`/`QSONotAfterDate`, `dxccEntity`, `supercededCertificate`.
-   - Helpers to check callsign, date range, and DXCC entity, and to build/validate a DQVN
-     attestation signed by a LoTW key.
+   - Helpers to check callsign (canonical comparison of `AROcallsign`, including non-alphanumeric
+     portable suffixes such as `K2CR/3`; never read CN as the callsign), QSO date range (strict
+     calendar dates; eligibility independent of certificate notBefore/notAfter), and DXCC entity,
+     and to build/validate a DQVN attestation signed by a LoTW key.
    - Pre-2015 roots/CAs and legacy MD5/SHA-1 certificate signatures are out of scope.
 4. **RSA enhancements (`dqvn::crypto`, gh #126) and LoTW signature helper (`dqvn::lotw`,
    gh #128)**:
@@ -555,11 +634,16 @@ Recommended additions (filed as gh issues #124-#133; tests are part of each issu
    LoTW-specific):
    - Common imported-key model and validation in `dqvn::lotw` (#130): key/cert/chain/metadata,
      validation against the pinned 2015/2023 LoTW root anchors using supplied CA intermediates
-     and the LoTW profile, no stdin passphrase prompts.  Ignore pre-2015 roots and reject
-     old-cert-only chains with a clear unsupported/expired error.
+     and the LoTW profile, no stdin passphrase prompts.  Apply the Section 6 timing policy:
+     QSO date checked only against the QSO window extensions; path validity checked at
+     import/attestation time or an explicit historical mode, never at the QSO date.  Ignore
+     pre-2015 roots and reject old-cert-only chains with a clear unsupported/expired error.
    - Live tqsl directory importer (#131): `keys/<call>`, `certs/root`, `certs/authorities`,
-     `certs/user`, ADIF-like key records, PEM bundles, encrypted keys; avoids XML.  Uses
-     supplied CA certs from `certs/authorities`/chain but ignores roots older than 2015.
+     `certs/user`, ADIF-like key records, PEM bundles, encrypted keys; avoids XML.  Key
+     filenames map non-alphanumeric callsign characters to `_` while preserving case
+     (`K2CR/3` -> `keys/K2CR_3`); match key records to leaves by public key and canonical
+     callsign, since `certs/user` can hold several leaves.  Uses supplied CA certs from
+     `certs/authorities`/chain but ignores roots older than 2015.
    - PKCS#12 importer (#132): `d2i_PKCS12_bio` / MAC verification / `PKCS12_decrypt_skey` /
      certificate bag and attribute extraction, covering modern AES-256 PBES2 and weak
      3DES/RC2 forms.  Uses CA certs from the container chain, ignores embedded old roots.
@@ -609,8 +693,9 @@ data-signature support, and passphrase/container import plumbing.
 - tqsl project: https://sourceforge.net/p/trustedqsl/tqsl/ci/master/tree/
 - Live CRL endpoint query on 2026-12-28: `https://lotw.arrl.org/lotw/crl?serial=1` (default
   endpoint from `apps/tqsl_prefs.h:80`).
-- Active tqsl certificate store snapshot copied from `$HOME/.tqsl/certs/root` and
-  `$HOME/.tqsl/certs/authorities` on 2026-12-29 (5 roots, 8 Production CAs); inspected with
-  `openssl x509` and `openssl verify -no_check_time`.
+- Active tqsl certificate store snapshot copied from `$HOME/.tqsl/certs/root`,
+  `$HOME/.tqsl/certs/authorities`, and `$HOME/.tqsl/certs/user` on 2026-12-29 (5 roots,
+  8 Production CAs, 2 callsign leaves); inspected with `openssl x509` and `openssl verify`
+  (including `-attime` checks at historical dates and rejection with the wrong pinned root).
 - Existing DQVN code: `lib/include/crypto/*.h`, `lib/src/crypto/RsaKeyPair.cpp`,
   `lib/src/crypto/KeyPair.cpp`, `lib/tests/support/test_cert.cpp`.
