@@ -20,6 +20,7 @@
 #include "Bytes.h"
 #include "crypto/X509Certificate.h"
 #include "lotw/LotwProfile.h"
+#include "lotw_cert_fixtures.h"
 #include "test_support.h"
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -182,6 +183,7 @@ namespace
 class LotwProfileSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(LotwProfileSuite);
+    CPPUNIT_TEST(testOidConstants);
     CPPUNIT_TEST(testDateParsingAndComparison);
     CPPUNIT_TEST(testCanonicalCallsignComparison);
     CPPUNIT_TEST(testExtensionTextBounds);
@@ -196,11 +198,13 @@ class LotwProfileSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testBundleClassificationAndLoading);
     CPPUNIT_TEST(testLongSerialExposedAsBytes);
     CPPUNIT_TEST(testSupersededMarkerMatching);
+    CPPUNIT_TEST(testSupersededMarkerMatchesRealLotwLeaf);
     CPPUNIT_TEST(testCaProfileValidation);
     CPPUNIT_TEST(testChainBundleLoading);
     CPPUNIT_TEST_SUITE_END();
 
 public:
+    void testOidConstants();
     void testDateParsingAndComparison();
     void testCanonicalCallsignComparison();
     void testExtensionTextBounds();
@@ -215,11 +219,45 @@ public:
     void testBundleClassificationAndLoading();
     void testLongSerialExposedAsBytes();
     void testSupersededMarkerMatching();
+    void testSupersededMarkerMatchesRealLotwLeaf();
     void testCaProfileValidation();
     void testChainBundleLoading();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(LotwProfileSuite);
+
+void
+LotwProfileSuite::testOidConstants()
+{
+    CPPUNIT_ASSERT_EQUAL(std::string("1.3.6.1.4.1.12348.1.1"),
+                         std::string(dqvn::lotw::kOidAroCallsign));
+    CPPUNIT_ASSERT_EQUAL(std::string("1.3.6.1.4.1.12348.1.2"),
+                         std::string(dqvn::lotw::kOidQsoNotBefore));
+    CPPUNIT_ASSERT_EQUAL(std::string("1.3.6.1.4.1.12348.1.3"),
+                         std::string(dqvn::lotw::kOidQsoNotAfter));
+    CPPUNIT_ASSERT_EQUAL(std::string("1.3.6.1.4.1.12348.1.4"),
+                         std::string(dqvn::lotw::kOidDxccEntity));
+    CPPUNIT_ASSERT_EQUAL(std::string("1.3.6.1.4.1.12348.1.5"),
+                         std::string(dqvn::lotw::kOidSupercededCertificate));
+    CPPUNIT_ASSERT_EQUAL(std::string("1.3.6.1.4.1.12348.1.6"),
+                         std::string(dqvn::lotw::kOidCrqIssuerOrganization));
+    CPPUNIT_ASSERT_EQUAL(std::string("1.3.6.1.4.1.12348.1.7"),
+                         std::string(dqvn::lotw::kOidCrqIssuerOrganizationalUnit));
+    CPPUNIT_ASSERT_EQUAL(std::string("1.3.6.1.4.1.12348.1.8"),
+                         std::string(dqvn::lotw::kOidCrqEmail));
+    CPPUNIT_ASSERT_EQUAL(std::string("1.3.6.1.4.1.12348.1.9"),
+                         std::string(dqvn::lotw::kOidCrqAddress1));
+    CPPUNIT_ASSERT_EQUAL(std::string("1.3.6.1.4.1.12348.1.10"),
+                         std::string(dqvn::lotw::kOidCrqAddress2));
+    CPPUNIT_ASSERT_EQUAL(std::string("1.3.6.1.4.1.12348.1.11"),
+                         std::string(dqvn::lotw::kOidCrqCity));
+    CPPUNIT_ASSERT_EQUAL(std::string("1.3.6.1.4.1.12348.1.12"),
+                         std::string(dqvn::lotw::kOidCrqState));
+    CPPUNIT_ASSERT_EQUAL(std::string("1.3.6.1.4.1.12348.1.13"),
+                         std::string(dqvn::lotw::kOidCrqPostal));
+    CPPUNIT_ASSERT_EQUAL(std::string("1.3.6.1.4.1.12348.1.14"),
+                         std::string(dqvn::lotw::kOidCrqCountry));
+}
 
 void
 LotwProfileSuite::testDateParsingAndComparison()
@@ -811,6 +849,56 @@ LotwProfileSuite::testSupersededMarkerMatching()
         build(email_replacement_options);
     CPPUNIT_ASSERT(is_certificate_superseded(email_old,
                                               {email_replacement}));
+}
+
+void
+LotwProfileSuite::testSupersededMarkerMatchesRealLotwLeaf()
+{
+    // Use a real ARRL callsign leaf as the superseded target and real
+    // Production CA oneline issuer text in the marker, including the
+    // "/Email" spelling ARRL emits and the "/emailAddress" spelling tqsl
+    // normalizes to.
+    const X509Certificate real_leaf =
+        X509Certificate::load_pem(dqvn_test::lotw_leaf_k2cr_3_pem);
+    CPPUNIT_ASSERT_EQUAL(std::string("0bddbc"), real_leaf.serial_hex());
+    const LotwProfileResult profile = parse_leaf_profile(real_leaf);
+    CPPUNIT_ASSERT(profile.valid);
+    CPPUNIT_ASSERT_EQUAL(std::string("K2CR/3"), profile.profile.callsign);
+    CPPUNIT_ASSERT(!is_certificate_superseded(real_leaf, {real_leaf}));
+
+    dqvn_test::TestCertOptions marker_options = leaf_options();
+    marker_options.subject_attributes = {
+        {dqvn::lotw::kOidAroCallsign, "K2CR/4"},
+    };
+    set_extension(marker_options,
+                  dqvn::lotw::kOidSupercededCertificate,
+                  "/C=US/ST=CT/L=Newington/O=American Radio Relay League"
+                  "/OU=Logbook of the World"
+                  "/CN=Logbook of the World Production CA"
+                  "/DC=arrl.org/Email=lotw@arrl.org;777660");
+    const X509Certificate marker_cert = build(marker_options);
+    CPPUNIT_ASSERT(is_certificate_superseded(real_leaf, {marker_cert}));
+
+    marker_options.extensions = leaf_options().extensions;
+    set_extension(marker_options,
+                  dqvn::lotw::kOidSupercededCertificate,
+                  "/C=US/ST=CT/L=Newington/O=American Radio Relay League"
+                  "/OU=Logbook of the World"
+                  "/CN=Logbook of the World Production CA"
+                  "/DC=arrl.org/emailAddress=lotw@arrl.org;777660");
+    const X509Certificate normalized_marker = build(marker_options);
+    CPPUNIT_ASSERT(is_certificate_superseded(real_leaf, {normalized_marker}));
+
+    // A wrong serial does not match the real leaf.
+    marker_options.extensions = leaf_options().extensions;
+    set_extension(marker_options,
+                  dqvn::lotw::kOidSupercededCertificate,
+                  "/C=US/ST=CT/L=Newington/O=American Radio Relay League"
+                  "/OU=Logbook of the World"
+                  "/CN=Logbook of the World Production CA"
+                  "/DC=arrl.org/Email=lotw@arrl.org;777661");
+    CPPUNIT_ASSERT(!is_certificate_superseded(
+        real_leaf, {build(marker_options)}));
 }
 
 void

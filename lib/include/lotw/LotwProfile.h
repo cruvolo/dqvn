@@ -26,6 +26,22 @@ namespace dqvn::lotw
     inline constexpr const char* kOidSupercededCertificate =
         "1.3.6.1.4.1.12348.1.5";
 
+    // CRQ/issuer attributes under the same arc, used in PKCS#12 bag
+    // attributes and key metadata (tqsl src/tqsllib.cpp:65-95).  The leaf
+    // profile does not parse these extensions; the OIDs are exposed for key
+    // import and metadata handling.
+    inline constexpr const char* kOidCrqIssuerOrganization =
+        "1.3.6.1.4.1.12348.1.6";
+    inline constexpr const char* kOidCrqIssuerOrganizationalUnit =
+        "1.3.6.1.4.1.12348.1.7";
+    inline constexpr const char* kOidCrqEmail = "1.3.6.1.4.1.12348.1.8";
+    inline constexpr const char* kOidCrqAddress1 = "1.3.6.1.4.1.12348.1.9";
+    inline constexpr const char* kOidCrqAddress2 = "1.3.6.1.4.1.12348.1.10";
+    inline constexpr const char* kOidCrqCity = "1.3.6.1.4.1.12348.1.11";
+    inline constexpr const char* kOidCrqState = "1.3.6.1.4.1.12348.1.12";
+    inline constexpr const char* kOidCrqPostal = "1.3.6.1.4.1.12348.1.13";
+    inline constexpr const char* kOidCrqCountry = "1.3.6.1.4.1.12348.1.14";
+
     // Bounds applied to LoTW extension text.  tqsl reads these values into
     // 256-byte buffers (255 characters plus NUL), so anything longer is not
     // a value tqsl itself could have produced or consumed.

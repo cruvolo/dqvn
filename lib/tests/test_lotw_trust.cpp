@@ -8,8 +8,8 @@
 // explicit historical mode, QSO eligibility separated from X.509 validity,
 // leaves outliving their issuer, unpinned/pre-2015 root rejection, and legacy
 // certificate signature rejection.  Synthetic chains are generated in memory
-// with libcrypto; the one real CA fixture is the public ARRL certificate
-// embedded in the tqsl source tree.
+// with libcrypto, alongside real ARRL root, Production CA, and callsign
+// certificate fixtures in lotw_cert_fixtures.h.
 
 #include <cstdint>
 #include <string>
@@ -44,10 +44,7 @@ using dqvn::lotw::pinned_lotw_trust_store;
 
 namespace
 {
-    constexpr int64_t k2010Jan = 1262304000;    // 2010-01-01T00:00:00Z
-    constexpr int64_t k2012Jan = 1325376000;    // 2012-01-01T00:00:00Z
     constexpr int64_t k2015Jan = 1420070400;    // 2015-01-01T00:00:00Z
-    constexpr int64_t k2019Jan = 1546300800;    // 2019-01-01T00:00:00Z
     constexpr int64_t k2020Jan = 1577836800;    // 2020-01-01T00:00:00Z
     constexpr int64_t k2021Jan = 1609459200;    // 2021-01-01T00:00:00Z
     constexpr int64_t k2021Sep1 = 1630454400;   // 2021-09-01T00:00:00Z
@@ -218,6 +215,10 @@ class LotwTrustSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testPinnedRootsAreOnly2015And2023);
     CPPUNIT_TEST(testPinnedRootsTimedAndHistorical);
     CPPUNIT_TEST(testReal2019ProductionCaUnder2015Root);
+    CPPUNIT_TEST(testReal2019ProductionCa788Under2015Root);
+    CPPUNIT_TEST(testReal2023ProductionCaUnder2023Root);
+    CPPUNIT_TEST(testRealLeafK2cr3ChainUnder2023Root);
+    CPPUNIT_TEST(testRealLeafN2jChainUnder2015Root);
     CPPUNIT_TEST(testUnpinnedAndPre2015RootRejected);
     CPPUNIT_TEST(testSyntheticCurrentChainAndProfile);
     CPPUNIT_TEST(testQsoWindowBeforeCertificateValidity);
@@ -231,6 +232,10 @@ public:
     void testPinnedRootsAreOnly2015And2023();
     void testPinnedRootsTimedAndHistorical();
     void testReal2019ProductionCaUnder2015Root();
+    void testReal2019ProductionCa788Under2015Root();
+    void testReal2023ProductionCaUnder2023Root();
+    void testRealLeafK2cr3ChainUnder2023Root();
+    void testRealLeafN2jChainUnder2015Root();
     void testUnpinnedAndPre2015RootRejected();
     void testSyntheticCurrentChainAndProfile();
     void testQsoWindowBeforeCertificateValidity();
@@ -366,6 +371,208 @@ LotwTrustSuite::testReal2019ProductionCaUnder2015Root()
 }
 
 void
+LotwTrustSuite::testReal2019ProductionCa788Under2015Root()
+{
+    const X509Certificate ca =
+        X509Certificate::load_pem(dqvn_test::lotw_ca_2019_788_pem);
+    CPPUNIT_ASSERT_EQUAL(
+        std::string("577d40a73374699002690b7b146076e8cbb9b788"),
+        ca.serial_hex());
+    CPPUNIT_ASSERT(certificate_ca_status(ca) == CaStatus::ca);
+
+    const std::vector<X509Certificate>& roots = pinned_lotw_roots();
+    const TrustStore& store = pinned_lotw_trust_store();
+
+    ChainVerifyResult result = store.verify(ca, k2022Jun20);
+    CPPUNIT_ASSERT(result.verified);
+    CPPUNIT_ASSERT(!result.expired);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), result.chain.size());
+    CPPUNIT_ASSERT(result.chain[0].der() == ca.der());
+    CPPUNIT_ASSERT(result.chain[1].der() == roots[0].der());
+    CPPUNIT_ASSERT(result.chain[1].der() != roots[1].der());
+
+    result = store.verify(ca, k2024Jan1);
+    CPPUNIT_ASSERT(!result.verified);
+    CPPUNIT_ASSERT(result.error == ChainError::expired);
+    CPPUNIT_ASSERT(result.expired);
+
+    result = store.verify_historical(ca, k2024Jan1);
+    CPPUNIT_ASSERT(result.verified);
+    CPPUNIT_ASSERT(result.expired);
+}
+
+void
+LotwTrustSuite::testReal2023ProductionCaUnder2023Root()
+{
+    const X509Certificate ca =
+        X509Certificate::load_pem(dqvn_test::lotw_ca_2023_0a_pem);
+    CPPUNIT_ASSERT_EQUAL(std::string("0a"), ca.serial_hex());
+    CPPUNIT_ASSERT(certificate_ca_status(ca) == CaStatus::ca);
+
+    const std::vector<X509Certificate>& roots = pinned_lotw_roots();
+    const TrustStore& store = pinned_lotw_trust_store();
+
+    ChainVerifyResult result = store.verify(ca, k2026Dec29);
+    CPPUNIT_ASSERT(result.verified);
+    CPPUNIT_ASSERT(!result.expired);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), result.chain.size());
+    CPPUNIT_ASSERT(result.chain[0].der() == ca.der());
+    CPPUNIT_ASSERT(result.chain[1].der() == roots[1].der());
+    CPPUNIT_ASSERT(result.chain[1].der() != roots[0].der());
+
+    // CA 0A expired 2027-06-29; timed mode rejects it in 2028 and historical
+    // mode records the expiry.
+    result = store.verify(ca, k2028Jan);
+    CPPUNIT_ASSERT(!result.verified);
+    CPPUNIT_ASSERT(result.error == ChainError::expired);
+    CPPUNIT_ASSERT(result.expired);
+
+    result = store.verify_historical(ca, k2028Jan);
+    CPPUNIT_ASSERT(result.verified);
+    CPPUNIT_ASSERT(result.expired);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), result.validity.size());
+    CPPUNIT_ASSERT(result.validity[0] == CertificateValidity::expired);
+    CPPUNIT_ASSERT(result.validity[1] == CertificateValidity::valid);
+
+    // Supplying only the 2015 pinned root rejects the 2023-issued CA by AKI
+    // even though both roots share the same Subject DN.
+    TrustStore only_2015;
+    only_2015.add_anchor(roots[0]);
+    result = only_2015.verify(ca, k2026Dec29);
+    CPPUNIT_ASSERT(!result.verified);
+    CPPUNIT_ASSERT(result.error == ChainError::authority_key_id_mismatch);
+}
+
+void
+LotwTrustSuite::testRealLeafK2cr3ChainUnder2023Root()
+{
+    const X509Certificate leaf =
+        X509Certificate::load_pem(dqvn_test::lotw_leaf_k2cr_3_pem);
+    const X509Certificate ca =
+        X509Certificate::load_pem(dqvn_test::lotw_ca_2023_0a_pem);
+    CPPUNIT_ASSERT_EQUAL(std::string("0bddbc"), leaf.serial_hex());
+
+    const std::vector<X509Certificate>& roots = pinned_lotw_roots();
+    LotwProfileExpectations expectations;
+    expectations.claimed_callsign = " k2cr/3 ";
+    expectations.qso_date = LotwDate{2023, 1, 20};
+    expectations.dxcc_entity = 291;
+
+    LotwTrustResult result = LotwTrustPolicy::pinned().verify_current(
+        leaf,
+        {ca},
+        k2026Dec29,
+        expectations);
+    CPPUNIT_ASSERT(result.verified);
+    CPPUNIT_ASSERT(result.profile.valid);
+    CPPUNIT_ASSERT_EQUAL(std::string("K2CR/3"),
+                         result.profile.profile.callsign);
+    CPPUNIT_ASSERT((result.profile.profile.qso_not_before
+                    == LotwDate{2023, 1, 20}));
+    CPPUNIT_ASSERT((result.profile.profile.qso_not_after
+                    == LotwDate{2027, 1, 19}));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(3),
+                         result.chain.chain.size());
+    CPPUNIT_ASSERT(result.chain.chain[0].der() == leaf.der());
+    CPPUNIT_ASSERT(result.chain.chain[1].der() == ca.der());
+    CPPUNIT_ASSERT(result.chain.chain[2].der() == roots[1].der());
+    CPPUNIT_ASSERT(result.chain.chain[2].der() != roots[0].der());
+    CPPUNIT_ASSERT(!result.expired);
+    CPPUNIT_ASSERT(!result.not_yet_valid);
+
+    // The QSO window opens before the leaf/CA/root notBefore dates: current
+    // validation at the QSO date rejects the chain, while validation at the
+    // import time accepts the QSO eligibility.
+    result = LotwTrustPolicy::pinned().verify_current(
+        leaf,
+        {ca},
+        k2023Jan20,
+        expectations);
+    CPPUNIT_ASSERT(!result.verified);
+    CPPUNIT_ASSERT(result.chain.error == ChainError::not_yet_valid);
+    CPPUNIT_ASSERT(result.profile.valid);
+
+    result = LotwTrustPolicy::pinned().verify_historical(
+        leaf,
+        {ca},
+        k2023Feb1,
+        expectations);
+    CPPUNIT_ASSERT(result.verified);
+    CPPUNIT_ASSERT(result.chain.verified);
+    CPPUNIT_ASSERT(result.chain.not_yet_valid);
+    CPPUNIT_ASSERT(!result.chain.expired);
+    CPPUNIT_ASSERT(result.profile.valid);
+}
+
+void
+LotwTrustSuite::testRealLeafN2jChainUnder2015Root()
+{
+    const X509Certificate leaf =
+        X509Certificate::load_pem(dqvn_test::lotw_leaf_n2j_pem);
+    const X509Certificate ca_788 =
+        X509Certificate::load_pem(dqvn_test::lotw_ca_2019_788_pem);
+    const X509Certificate ca_789 =
+        X509Certificate::load_pem(dqvn_test::lotw_ca_2019_789_pem);
+    CPPUNIT_ASSERT_EQUAL(std::string("095759"), leaf.serial_hex());
+
+    const std::vector<X509Certificate>& roots = pinned_lotw_roots();
+    LotwProfileExpectations expectations;
+    expectations.claimed_callsign = "N2J";
+    expectations.qso_date = LotwDate{2021, 9, 18};
+    expectations.dxcc_entity = 291;
+
+    // Both 2019 Production CAs share Subject DN and validity; the verifier
+    // resolves the issuer by AKI/signature.
+    LotwTrustResult result = LotwTrustPolicy::pinned().verify_current(
+        leaf,
+        {ca_788, ca_789},
+        k2022Jan,
+        expectations);
+    CPPUNIT_ASSERT(result.verified);
+    CPPUNIT_ASSERT(result.profile.valid);
+    CPPUNIT_ASSERT_EQUAL(std::string("N2J"),
+                         result.profile.profile.callsign);
+    CPPUNIT_ASSERT((result.profile.profile.qso_not_before
+                    == LotwDate{2021, 9, 17}));
+    CPPUNIT_ASSERT((result.profile.profile.qso_not_after
+                    == LotwDate{2021, 9, 20}));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(3),
+                         result.chain.chain.size());
+    CPPUNIT_ASSERT(result.chain.chain[0].der() == leaf.der());
+    CPPUNIT_ASSERT(result.chain.chain[1].der() == ca_789.der());
+    CPPUNIT_ASSERT(result.chain.chain[2].der() == roots[0].der());
+    CPPUNIT_ASSERT(result.chain.chain[2].der() != roots[1].der());
+
+    // N2J outlives its issuing 2019 CA (expired 2023-06-19): current mode
+    // rejects at 2024-01-01, historical mode records the expiry.
+    result = LotwTrustPolicy::pinned().verify_current(
+        leaf,
+        {ca_789},
+        k2024Jan1,
+        expectations);
+    CPPUNIT_ASSERT(!result.verified);
+    CPPUNIT_ASSERT(result.chain.error == ChainError::expired);
+    CPPUNIT_ASSERT(result.chain.expired);
+    CPPUNIT_ASSERT(result.profile.valid);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(3),
+                         result.chain.validity.size());
+    CPPUNIT_ASSERT(result.chain.validity[0] == CertificateValidity::valid);
+    CPPUNIT_ASSERT(result.chain.validity[1] == CertificateValidity::expired);
+    CPPUNIT_ASSERT(result.chain.validity[2] == CertificateValidity::valid);
+
+    result = LotwTrustPolicy::pinned().verify_historical(
+        leaf,
+        {ca_789},
+        k2024Jan1,
+        expectations);
+    CPPUNIT_ASSERT(result.verified);
+    CPPUNIT_ASSERT(result.chain.verified);
+    CPPUNIT_ASSERT(result.chain.expired);
+    CPPUNIT_ASSERT(result.profile.valid);
+    CPPUNIT_ASSERT(result.valid_at_issuance);
+}
+
+void
 LotwTrustSuite::testUnpinnedAndPre2015RootRejected()
 {
     const TrustStore& store = pinned_lotw_trust_store();
@@ -379,43 +586,18 @@ LotwTrustSuite::testUnpinnedAndPre2015RootRejected()
     CPPUNIT_ASSERT(!result.verified);
     CPPUNIT_ASSERT(result.error == ChainError::untrusted_root);
 
-    // A pre-2015 LoTW-shaped root with the same Subject DN as the pinned
-    // roots is still not trusted: the pinned store has only 2015/2023.
-    dqvn_test::TestCertOptions old_options =
-        ca_options_raw(nullptr,
-                       "Logbook of the World Root CA",
-                       k2010Jan,
-                       k2020Jan,
-                       dqvn_test::TestCertDigest::sha256);
-    old_options.serial = dqvn::Bytes::from_hex("e7b27ba978517c65");
-    const dqvn_test::TestCert old_root =
-        dqvn_test::make_test_certificate(old_options);
-    const X509Certificate old_root_cert = parse(old_root);
+    // A real pre-2015 ARRL root certificate (2010 root, SHA-1/RSA) with the
+    // same Subject DN as the pinned roots is not pinned.  Its legacy
+    // certificate signature algorithm is also rejected as unsupported.
+    const X509Certificate old_root_cert =
+        X509Certificate::load_pem(dqvn_test::lotw_root_2010_pem);
+    CPPUNIT_ASSERT_EQUAL(std::string("e7b27ba978517c65"),
+                         old_root_cert.serial_hex());
     CPPUNIT_ASSERT(!is_pinned_lotw_root(old_root_cert));
+    CPPUNIT_ASSERT(!store.is_anchor(old_root_cert));
     result = store.verify(old_root_cert, k2015Jan);
     CPPUNIT_ASSERT(!result.verified);
-    CPPUNIT_ASSERT(result.error == ChainError::untrusted_root);
-
-    // A leaf signed by that old root is rejected even when the old root is
-    // supplied alongside it, and the production policy reports it.
-    const dqvn_test::TestCert old_leaf =
-        make_leaf(old_root,
-                  "W1AW",
-                  "2012-01-01",
-                  "2018-12-31",
-                  k2012Jan,
-                  k2019Jan);
-    LotwProfileExpectations expectations;
-    expectations.claimed_callsign = "W1AW";
-    expectations.qso_date = LotwDate{2015, 6, 1};
-    const LotwTrustResult policy_result =
-        LotwTrustPolicy::pinned().verify_current(parse(old_leaf),
-                                                 {old_root_cert},
-                                                 k2015Jan,
-                                                 expectations);
-    CPPUNIT_ASSERT(!policy_result.verified);
-    CPPUNIT_ASSERT(policy_result.chain.error == ChainError::untrusted_root);
-    CPPUNIT_ASSERT(policy_result.profile.valid);
+    CPPUNIT_ASSERT(result.error == ChainError::unsupported_signature_algorithm);
 }
 
 void
