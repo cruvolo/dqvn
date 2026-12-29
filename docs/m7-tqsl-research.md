@@ -1,6 +1,7 @@
 # M7 feasibility research: ARRL TrustedQSL (tqsl)
 
-Research date: 2026-12-28.  tqsl source checked: `$HOME/tqsl`, master at commit `c0f57d10`
+Research date: 2026-12-28; updated 2026-12-29 with a snapshot of an active install's
+`$HOME/.tqsl/certs/`.  tqsl source checked: `$HOME/tqsl`, master at commit `c0f57d10`
 (version 2.8.8).  Reference proposal sections: "Part 4" (crypto) and "Milestone 7" (LoTW
 integration).
 
@@ -28,21 +29,21 @@ integration).
   `certs/root` and `certs/authorities`, the leaf is in `certs/user`.  `.tq6` files also carry
   root, CA, and user certificates; `.p12` exports carry the verified chain.  tqsl contacts LoTW
   only for downloads and for certificate status ("CRL") lookups, cached in `cert_status.xml`.
-- tqsl does not hard-pin a single LoTW root.  The only root and Production CA certificates
-  in the tqsl repository are the old compiled-in pair: a 4096-bit "Logbook of the World Root
-  CA" (serial `83FF0D4BEDE0CB43`, valid 2015-06-09 to 2025-06-06) and a 2048-bit "Logbook of
-  the World Production CA" (serial `577D40A73374699002690B7B146076E8CBB9B789`, valid
-  2019-06-19 to 2023-06-19) issued by that root (`location.cpp:316,354,4281-4282`).  Both are
-  expired as of 2026-12-28.  tqsl stores PEM bundles in `certs/root` and `certs/authorities`
-  and imports additional root/CA certificates from `.tq6`/`.p12` files.  The tqsl repository
-  contains no newer/current root or CA certificate, so current trust anchors must come from
-  LoTW-issued files or another authoritative ARRL source.
+- tqsl does not hard-pin a single LoTW root: it stores `certs/root` and `certs/authorities`
+  as accumulating PEM bundles.  A snapshot of an active install's `$HOME/.tqsl/certs/`
+  (copied 2026-12-29) contains 5 roots and 8 Production CAs spanning 2003-2023, not 2 roots
+  and 2 CAs (Section 4).  As of 2026-12-29, only the 2023 root (serial `B6DC0911164D9C51`,
+  valid 2023-06-28 to 2033-06-25) and its Production CA (serial `0A`, valid 2023-06-29 to
+  2027-06-29) are unexpired; all earlier roots and CAs are expired.  The tqsl repository
+  itself embeds only the old 2015 root and 2019 Production CA serial
+  `577D40A73374699002690B7B146076E8CBB9B789` as fallback (`location.cpp:316,354,4281-4282`).
 - tqsl's trust model is permissive and not suitable to copy as-is: any self-signed root in a
   `.tq6` or `.p12` is accepted into `certs/root`, root/CA expiry is ignored during chain
-  verification, and the default does not prompt before accepting a new root.  DQVN nodes must
-  pin the accepted LoTW roots (from authoritative ARRL material, including any rotated roots
-  plus their matching Production CAs) and verify the chain against that pinned set, not trust
-  roots supplied by a user file.
+  verification, and the default does not prompt before accepting a new root.  DQVN pins only
+  roots from 2015 onward (the 2015 and 2023 roots); Production CAs are not pinned and travel
+  with callsign keys for chain validation.  Roots older than 2015 (2003, 2009, 2010), legacy
+  MD5/SHA-1 certificate-chain signatures, and other features required only by old certs are
+  explicitly out of scope (Section 4).
 - A tqsl signing key is an RSA callsign certificate whose public key is also the signing key.
   LoTW QSO signatures are RSASSA-PKCS1-v1_5 with SHA-1 (`EVP_sha1()`, `openssl_cert.cpp:2215`).
   DQVN's existing `dqvn::crypto::RsaKeyPair` can be reused for the RSA operation and already
@@ -221,6 +222,19 @@ the Online preferences.  The external data sources and URLs are:
   transport authenticity depends on TLS.  TLS peer verification is controlled by `VerifyCA`
   (`apps/tqsl_prefs.h:74`); on `CURLE_PEER_FAILED_VERIFICATION`, tqsl sets `verifyCA` to false
   for subsequent requests (`apps/tqsl.cpp:3975-3977`).
+  The status endpoint is for callsign certificates only, not roots or CAs:
+  `tqsl_getCertificateStatus()`/`tqsl_setCertificateStatus()` are documented for callsign
+  certificates (`src/tqsllib.h:678-698`), and tqsl queries status only for user certs
+  (`tqsl_handle_user_cert` sets `tQSL_ImportSerial` at `openssl_cert.cpp:4506-4511`; user-cert
+  import cleanup and station/expiry checks at `apps/tqsl.cpp:3407,4105,7162-7165`).  Root and
+  CA handlers never set `tQSL_ImportSerial` or invoke status lookup.  Live queries on
+  2026-12-29 found no root/CA entries: the 64-bit root serials returned empty bodies, root
+  serial `0` returned `Bad serial`, and the 48-digit CA serial `...788` returned `Bad serial`.
+  Small CA serials `3`, `6`, `7`, `8`, `9`, `10` returned `Expired`/`Superceded`/`Revoked`,
+  but the endpoint is keyed by serial alone with no issuer or certificate-type field, and
+  serial `10` (CA `0A`, current and valid to 2027-06-29) returns `Superceded`; those hits are
+  callsign-cert serials colliding in a serial-only namespace, not CA status.  The DQVN
+  LoTW certificate status/CRL helper task is gh #134.
 - Callsign certificate downloads: `https://lotw.arrl.org/lotwuser/certs.tq6` (referenced in
   `src/tqsllib.cpp:559,565,571`), managed through the LoTW user page
   `https://lotw.arrl.org/lotwuser/default` (`DEFAULT_LOTW_LOGIN_URL`, `apps/tqsl_prefs.h:83`).
@@ -236,42 +250,106 @@ the Online preferences.  The external data sources and URLs are:
   `https://lotw.arrl.org/lotw/config.tq6` (`DEFAULT_CONFIG_FILE_URL`,
   `apps/tqsl_prefs.h:78`).
 - LoTW PKI certificates: the tqsl repository contains only the old compiled-in 2015 root and
-  2019 Production CA (`src/location.cpp:316,354`).  It contains no newer root or Production CA
-  certificate in its worktree or git history, so tqsl cannot be used as a source for current
-  root/CA identities, dates, or serials; current certificates come from LoTW-issued `.tq6`
-  and `.p12` files (see above) or an authoritative ARRL/LoTW publication.
+  2019 Production CA (`src/location.cpp:316,354`).  The copied active store contains all 5
+  roots and 8 Production CAs inventoried in Section 4; certificates arrive via LoTW-issued
+  `.tq6`/`.p12` files (see above) and accumulate locally in `certs/root` and
+  `certs/authorities`.
 - The HTTPS connections above authenticate the LoTW web server with public WebPKI roots
   (for example the GoDaddy root in tqsl's `ca-bundle.crt`; `apps/ChangeLog.txt:97`), which are
   separate from the LoTW callsign PKI root and certificates.
 
 ## 4. Root CA: single or rotated?
 
-tqsl's repository confirms only the following about LoTW roots and rotation:
+LoTW has rotated roots multiple times, and a tqsl install accumulates the history in
+`certs/root` and `certs/authorities` rather than replacing it.  The copied snapshot of an
+active install's `$HOME/.tqsl/certs/` (2026-12-29) contains 5 root certificates and 8
+Production CA certificates.  Every root is self-signed (its AKI points to its own SKI and
+serial; `openssl verify -no_check_time` succeeds for each), all share Subject DN
+`CN=Logbook of the World Root CA` with `O=American Radio Relay League`, `OU=Logbook of the
+World`, `CA:TRUE`, and all are RSA.
 
-- The only LoTW root and Production CA certificates present anywhere in the tqsl source tree or
-  git history are the compiled-in pair in `src/location.cpp:316,354`, added by commit
-  `06714153` ("Install 'orphaned' root and CA cert", 2024-03-31):
-  - `certs/root` fallback (`location.cpp:354`): "Logbook of the World Root CA", 4096-bit RSA,
-    self-signed SHA-512/RSA, serial `83FF0D4BEDE0CB43`, valid 2015-06-09 to 2025-06-06, SKI
-    `C7:FC:CA:C2:73:C5:AF:CB:5B:F5:3A:60:7D:9A:9C:1A:EF:C0:8D:93`.
-  - `certs/authorities` fallback (`location.cpp:316`): "Logbook of the World Production CA",
-    2048-bit RSA, SHA-256/RSA, serial `577D40A73374699002690B7B146076E8CBB9B789`, valid
-    2019-06-19 to 2023-06-19, issued by the 2015 root (its AKI keyid equals the root's SKI, and
-    `openssl verify -no_check_time` with that root succeeds).
-  - Both certificates are expired as of 2026-12-28.  They are imported unconditionally at the
-    start of `tqsl_importTQSLFile()` (`location.cpp:4281-4282`), with errors ignored as
-    duplicate/expired.
-- Searches of the tqsl worktree and all git branches/tags find only those two PEM certificate
-  literals; there is no newer root or Production CA certificate in the repository.
-  Consequently tqsl's repository does not confirm whether LoTW has rotated to a new root, nor
-  the serials, validity dates, keys, or cross-signing relationships of any current root/CA.
-  Those facts must be obtained from LoTW-issued `.tq6`/`.p12` files or another authoritative
-  ARRL source, not inferred from tqsl.
-- tqsl's local `certs/root` and `certs/authorities` files are PEM bundles and can hold multiple
-  certificates (`tqsl_store_cert` appends; `tqsl_ssl_load_certs_from_BIO` loads a stack).
-  Therefore tqsl accepts a rotated root delivered through a `.tq6` or `.p12` without a code
-  change.  HEAD still carries the old embedded fallback to repair old/orphaned files that omit
-  root and CA; `.tq6`/`.p12` files carry whatever chain LoTW supplies at runtime.
+### Roots in `certs/root` (5)
+
+Listed chronologically:
+
+- serial `00`: 2003-09-19 to 2013-09-16, 1024-bit, MD5/RSA, SKI
+  `8D:19:81:FB:53:CF:92:85:17:2D:D5:39:EC:E7:65:5D:1E:39:82:C9`; expired.
+- serial `9DB7D4B48240C3F5`: 2009-09-25 to 2019-09-23, 1024-bit, SHA-1/RSA, SKI
+  `30:AF:ED:4E:EE:59:FC:2F:27:50:B6:BC:C1:07:D6:0B:42:EA:55:F8`; expired.
+- serial `E7B27BA978517C65`: 2010-09-15 to 2020-09-12, 1024-bit, SHA-1/RSA, SKI
+  `AE:00:0C:A4:88:83:B9:90:F5:CD:38:CC:E8:54:68:F4:4B:54:A1:EC`; expired.
+- serial `83FF0D4BEDE0CB43`: 2015-06-09 to 2025-06-06, 4096-bit, SHA-512/RSA, SKI
+  `C7:FC:CA:C2:73:C5:AF:CB:5B:F5:3A:60:7D:9A:9C:1A:EF:C0:8D:93`; expired.  This is the
+  `certs/root` fallback compiled into tqsl (`src/location.cpp:354`).
+- serial `B6DC0911164D9C51`: 2023-06-28 to 2033-06-25, 4096-bit, SHA-512/RSA, SKI
+  `4B:76:1F:EE:E4:40:5E:92:B8:26:A0:B9:1F:26:27:17:8B:B7:61:20`; valid on 2026-12-29.
+  It is self-signed, not signed by the 2015 root.
+
+### Production CAs in `certs/authorities` (8)
+
+Each CA chains directly to the root named by its AKI keyid/serial; each was verified with
+`openssl verify -no_check_time -CAfile <root> -untrusted <ca> <ca>`.  All share Subject DN
+`CN=Logbook of the World Production CA`, `CA:TRUE`, and are RSA.
+
+- Under root `00` (2003):
+  - serial `03`: 2005-09-23 to 2009-09-23, 1024-bit, MD5/RSA; expired.
+- Under root `E7B27BA978517C65` (2010):
+  - serial `08`: 2011-09-09 to 2015-09-09, 1024-bit, SHA-1/RSA; expired.
+  - serial `07`: 2012-09-04 to 2016-09-04, 1024-bit, SHA-1/RSA; expired.
+  - serial `06`: 2015-06-08 to 2019-06-08, 3072-bit, SHA-256/RSA; expired.
+- Under root `83FF0D4BEDE0CB43` (2015):
+  - serial `09`: 2015-06-15 to 2019-06-15, 2048-bit, SHA-256/RSA; expired.
+  - serial `577D40A73374699002690B7B146076E8CBB9B788`: 2019-06-19 03:06:49 to 2023-06-19,
+    2048-bit, SHA-256/RSA, SKI `7D:68:53:01:A1:27:F4:05:F0:1F:4F:47:86:E6:23:07:8E:32:BF:C3`;
+    expired.
+  - serial `577D40A73374699002690B7B146076E8CBB9B789`: 2019-06-19 14:17:58 to 2023-06-19,
+    2048-bit, SHA-256/RSA, SKI `A8:9F:6F:6A:80:B3:75:C2:3F:ED:E7:1C:FC:4F:33:70:A8:EC:2E:BF`;
+    expired.  This is the `certs/authorities` fallback compiled into tqsl
+    (`src/location.cpp:316`).
+- Under root `B6DC0911164D9C51` (2023):
+  - serial `0A`: 2023-06-29 to 2027-06-29, 2048-bit, SHA-256/RSA, SKI
+    `B6:8E:C8:49:C4:0B:4A:DC:15:2B:FE:FF:CA:D2:54:94:06:2A:E8:BC`; valid on 2026-12-29.
+- Root `9DB7D4B48240C3F5` (2009): no subordinate CA appears in this snapshot's authorities
+  file.
+
+Observations:
+
+- As of 2026-12-29, only root `B6DC...` and CA `0A` are unexpired.  Historic QSOs still need
+  validation at their signing/QSO time; old roots/CAs remain in an active install, and tqsl's
+  verification tolerates expiry (`openssl_cert.cpp:4323-4341`).
+- Two 2019 Production CAs exist with the same Subject DN and validity but different keys and
+  serials (`...788` and `...789`, issued about 11 hours apart), both under the 2015 root.
+  tqsl source embeds only `...789`.  Chain building and validation must handle both supplied
+  intermediates and match by AKI/signature, not by subject/date/serial alone.
+- CAs vary in key size: 1024-bit (`03`, `07`, `08`), 2048-bit (`09`, `...788`, `...789`,
+  `0A`), and 3072-bit (`06`).  Roots vary: 1024-bit (2003/2009/2010) and 4096-bit
+  (2015/2023).  Legacy chains use MD5/RSA (root `00`, CA `03`) and SHA-1/RSA (roots `9DB7...`
+  and `E7B2...`, CAs `07` and `08`).  Those older roots/CAs and legacy certificate digests are
+  out of DQVN scope (below); only current-format chains under the 2015/2023 roots are needed.
+- The tqsl repository itself contains only the two fallback certs in `src/location.cpp:316,354`
+  (commit `06714153`, "Install 'orphaned' root and CA cert", 2024-03-31); the complete
+  inventory above comes from the copied active store.  The local files are accumulated PEM
+  bundles (`tqsl_store_cert` appends; `tqsl_ssl_load_certs_from_BIO` loads a stack), so roots
+  and CAs delivered in `.tq6`/`.p12` files are appended automatically.  The fallback pair is
+  imported unconditionally at the start of `tqsl_importTQSLFile()` (`location.cpp:4281-4282`),
+  with errors ignored as duplicate/expired.
+
+DQVN scope decision (gh #125, #129):
+
+- Pin only roots from 2015 onward: the 2015 root (serial `83FF0D4BEDE0CB43`) and the 2023 root
+  (serial `B6DC0911164D9C51`).  Ignore and do not trust roots older than 2015 (2003 serial `00`,
+  2009 serial `9DB7D4B48240C3F5`, 2010 serial `E7B27BA978517C65`); their keys and certificates
+  are expired.
+- Do not pin Production CA certificates.  Production CAs travel with the callsign keys and
+  certificate chains (`.tq6`/`.p12`/`.tbk`/live tqsl store/attestation); the verifier validates
+  the supplied CA against the pinned root and rejects chains not reaching a pinned root.
+- Explicitly out of scope because they are needed only by old certs: pre-2015 roots and their
+  CA chains, MD5/SHA-1 certificate-chain signatures, 1024-bit root/CA certificates, and the old
+  3072-bit CA `06` under the 2010 root.  Current LoTW 1024-bit leaf RSA keys and SHA-1 QSO/CRQ
+  data signatures remain in scope (#126, #128).
+- In-tree `lib/src/lotw/` already carries the 2015 and 2023 root PEMs and needs no pinned CA
+  certificates.  Trust updates stay explicit source/config changes; do not import roots from
+  user submissions.
 
 Security implication: `tqsl_handle_root_cert()` only verifies that the certificate is
 self-signed, then stores it (`openssl_cert.cpp:4450-4462`).  `tqsl_importTQSLFile()` imports
@@ -281,10 +359,13 @@ So tqsl's chain trust is effectively "whatever roots the imported file or the us
 not a pinned ARRL root set.  By default `NotifyNewRoot` is false
 (`apps/loadcertwiz.cpp:60-76`), so no confirmation is required for a new root.
 
-For DQVN, pin the accepted LoTW roots (and their matching Production CAs) in node
-code/configuration using authoritative ARRL material, include any old chain still needed for
-historic LoTW signatures, and continue to track future rotations as explicit trust-store
-updates.  Do not import roots from user submissions.
+For DQVN, pin the 2015 and 2023 LoTW roots in node code/configuration using authoritative
+ARRL material, ignore pre-2015 roots, and accept Production CA intermediates supplied with
+callsign certificates as long as they chain to a pinned root.  The snapshot shows this is not
+a 2-root/2-CA set, but the DQVN trust store only needs the 2015/2023 roots; continue tracking
+future root rotations as explicit trust-store updates.  Do not import roots from user
+submissions.  Old-cert-only features (pre-2015 roots/CAs, MD5/SHA-1 certificate signatures,
+1024-bit roots/CAs, old 3072-bit CA) are out of scope.
 
 ## 5. How tqsl bootstraps trust on a clean install
 
@@ -336,7 +417,8 @@ orphaned responses.  There is no pinned-root signature verification of the boots
 
 ### Chain validation
 
-- To verify a leaf, a node needs the leaf cert, the matching Production CA, and the pinned root.
+- To verify a leaf, a node needs the leaf cert, the Production CA supplied/attached with it,
+  and a pinned root (2015 or 2023).
   tqsl uses OpenSSL `X509_verify_cert()` with roots installed via
   `X509_STORE_CTX_set0_trusted_stack()` (alias for `X509_STORE_CTX_trusted_stack`) and
   intermediates passed as the untrusted stack (`openssl_cert.cpp:4014-4085`).  It passes
@@ -346,8 +428,9 @@ orphaned responses.  There is no pinned-root signature verification of the boots
   `X509_V_ERR_CERT_HAS_EXPIRED` and `X509_V_ERR_CERT_UNTRUSTED`; the root self-check callback
   also allows `X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT` and expired roots
   (`openssl_cert.cpp:4323-4341`).  This matters because the compiled-in 2015 root and 2019 CA
-  are expired, and tqsl still installs/uses them.  The GUI separately checks leaf expiration
-  and superseded status when choosing a cert for signing (`tqsl_filter_cert_list`,
+  are expired and the active-store snapshot contains five roots and eight CAs, almost all
+  expired, yet tqsl still installs/uses them.  The GUI separately checks leaf expiration and
+  superseded status when choosing a cert for signing (`tqsl_filter_cert_list`,
   `openssl_cert.cpp:3810-3930`).
 - DQVN should not copy the "ignore expiry" behavior blindly.  For verifying a QSO or signature,
   validate the chain at the relevant time (QSO/signing time) using a validation-time parameter
@@ -362,21 +445,23 @@ orphaned responses.  There is no pinned-root signature verification of the boots
     certs in the chain do not carry Key Usage, but validate it if present;
   - leaf is not superseded (the `supercededCertificate` extension is an issuer;serial marker in
     newer certs) and certificate status (`cert_status.xml` / online CRL) if current status is
-    required (URL, response format, and source references are in Section 3).  Note the online
-    CRL is an HTTPS page parsed with a regex, not a signed X.509
-    CRL; it is advisory and cached locally.
+    required (URL, response format, and source references are in Section 3).  The CRL covers
+    callsign certificates only, not roots or CAs; do not use it to validate root/CA status.
+    The online CRL is an HTTPS page parsed with a regex, not a signed X.509 CRL; it is
+    advisory and cached locally.
 
 ### Signature algorithms and signed data
 
 - LoTW callsign certs are RSA (LoTW creates 1024-bit RSA keys).  `tqsl_signDataBlock()` and
   `tqsl_verifyDataBlock()` use `EVP_SignInit/EVP_SignFinal` or `EVP_VerifyInit/EVP_VerifyFinal`
   with `EVP_sha1()` (`openssl_cert.cpp:2194-2270`), i.e. RSASSA-PKCS1-v1_5 with SHA-1.
-  tqsl even sets `OPENSSL_ENABLE_SHA1_SIGNATURES=1` on Linux/macOS in `tqsl_init()` (unless
-  already set) because Fedora 41 disabled SHA-1 certificate signatures (`tqsllib.cpp:316-319`,
-  commit `2deb1042`).  Root certs use SHA-512/RSA, CA certs use SHA-256/RSA in the observed
-  chains, but older leaf certificates may be signed with SHA-1, so X.509 verification must
-  permit SHA-1 for LoTW legacy chains (OpenSSL 3/provider policy may need legacy support or an
-  explicit policy decision).
+  tqsl sets `OPENSSL_ENABLE_SHA1_SIGNATURES=1` on Linux/macOS in `tqsl_init()` (unless already
+  set) because Fedora 41 disabled SHA-1 certificate signatures (`tqsllib.cpp:316-319`, commit
+  `2deb1042`).  Root certs use SHA-512/RSA and CA certs use SHA-256/RSA in the observed
+  2015+ chains; current leaf certificates use modern signatures as well.  Legacy MD5/SHA-1
+  certificate-chain signatures are needed only by pre-2015 roots/CAs and old certificates, so
+  they are out of DQVN scope (#125, #129).  SHA-1 data signatures for QSO/CRQ messages remain
+  in scope (#128) because current LoTW signs them that way.
 - What is signed for a LoTW QSO submission (`location.cpp:3762-3900`, `config.xml:7817-7873`):
   - `make_sign_data()` builds station data from the signature specification fields in
     `tSTATION` order, then `tqsl_getGABBItCONTACTData()` appends `tCONTACT` fields in order.
@@ -394,10 +479,11 @@ orphaned responses.  There is no pinned-root signature verification of the boots
   - The `.tq5` CRQ signature path uses the same `tqsl_sign_base64_data()` wrapper: base64-decode
     the payload, sign with `EVP_sha1`, base64-encode the signature (`openssl_cert.cpp:5510-5529`).
 
-Therefore a verifier needs: a pinned trust store containing the accepted LoTW root(s) and
-matching Production CA(s) from authoritative ARRL material, X.509 path validation with a
-chosen validation time and LoTW-specific constraints, extraction of the leaf RSA public key,
-and RSA PKCS#1 v1.5 SHA-1 verification over the canonical signed data.
+Therefore a verifier needs: a pinned trust store containing the accepted LoTW roots from 2015
+onward (the 2015 and 2023 roots) from authoritative ARRL material, Production CA intermediates
+supplied with the callsign certificate, X.509 path validation with a chosen validation time
+and LoTW-specific constraints, extraction of the leaf RSA public key, and RSA PKCS#1 v1.5 SHA-1
+verification over the canonical signed data.
 
 ## 7. What to add to dqvn::crypto
 
@@ -414,61 +500,94 @@ Existing facilities in `lib/include/crypto/` and `lib/src/crypto/`:
   extended or complemented with RSA/LoTW-shaped test certs.  There is no XML parser or zlib
   dependency in the DQVN build currently.
 
-Recommended additions in `dqvn::crypto`:
+Recommended additions (filed as gh issues #124-#133; tests are part of each issue):
 
-1. **X.509 certificate class** (for example `X509Certificate` in `crypto/X509Certificate.h`):
+1. **X.509 certificate class** (`dqvn::crypto`, gh #124; for example `X509Certificate` in
+   `crypto/X509Certificate.h`):
    - Parse DER and PEM (single cert and PEM bundles), retain raw DER, expose serial as bytes or
      BIGNUM (never a signed `long`; LoTW root serials exceed signed 64-bit), subject/issuer
      names, CN, arbitrary subject attribute by OID (including `AROcallsign`), notBefore/notAfter
      as UTC times, raw SPKI / `RsaKeyPair` public key, extension lookup by numeric OID with
-     criticality and raw value, DER SPKI SHA-256 fingerprint (and SHA-1 only if matching
-     tqsl/legacy needs require it), and signature verification helpers.
+     criticality and raw value, DER SPKI SHA-256 fingerprint, and signature verification
+     helpers.
    - RAII wrappers for `X509`, `X509_EXTENSION`, `X509_NAME`, `EVP_PKEY`, `BIO`; every libcrypto
      failure throws `std::runtime_error` via `ERR_error_string(ERR_get_error())` per project
      convention; invalid input throws `std::invalid_argument`.
-2. **Pinned trust store and chain verifier** (for example `CertificateChain` /
-   `TrustStore` in `crypto/CertificateChain.h`):
-   - Hold a configurable set of trusted roots and intermediate CAs (shipped constants and/or
-     configuration containing all accepted LoTW roots and matching Production CAs, with rotation
-     handled by updating the set; do not hardcode only tqsl's expired 2015/2019 fallback).
+2. **Pinned trust store and chain verifier** (`dqvn::crypto`, gh #125; LoTW pinning/policy is
+   gh #129):
+   - Hold a configurable set of trusted root anchors and intermediates supplied by the caller.
+     For LoTW the anchors are only the 2015 and 2023 roots; Production CAs are not pinned and
+     travel with callsign certificates for chain validation.  The active-install snapshot has
+     5 roots and 8 Production CAs (Section 4); roots older than 2015 and their CAs are ignored,
+     and the in-tree `lib/src/lotw/` already carries the 2015 and 2023 root PEMs.  Update the
+     pinned root set on rotation instead of hardcoding only tqsl's embedded fallback.
    - Verify a leaf against a chosen validation time; accept intermediates from a supplied chain
      or the trust store; return the built chain or a structured error.
    - Enforce CA basic constraints and key usage when present, reject unknown/unpinned roots,
      and do not use tqsl's accept-any-self-signed-root or expiry-ignoring callbacks.
-   - Resolve roots by signature/AKI rather than Subject DN alone, since multiple roots may
-     share a subject; allow every pinned chain explicitly.
-3. **LoTW certificate profile/extensions**:
+   - Resolve roots and CAs by AKI/signature rather than Subject DN alone: multiple roots share
+     a Subject DN, and two Production CAs share Subject DN and validity (serial `...788` vs
+     `...789`) as supplied intermediates.
+   - Explicitly out of scope: legacy certificate-chain digest support (MD5/SHA-1 certificate
+     signatures), pre-2015 roots/CA chains, and other features required only by expired old
+     certs.  No legacy digest opt-in is added.
+3. **LoTW certificate profile/extensions** (`dqvn::lotw` in `lib/src/lotw/`, gh #127;
+   LoTW-specific):
    - Constants for OIDs `1.3.6.1.4.1.12348.1.1` through `.5`, safe parsing of ASCII extension
      values, `QSONotBeforeDate`/`QSONotAfterDate`, `dxccEntity`, `supercededCertificate`.
    - Helpers to check callsign, date range, and DXCC entity, and to build/validate a DQVN
      attestation signed by a LoTW key.
-4. **RSA enhancements on `RsaKeyPair` / LoTW signature helper**:
-   - Add a digest-parameterized verify/sign path (or a dedicated legacy helper) for RSA
-     PKCS#1 v1.5 with SHA-1.  Keep existing SHA-256 behavior unchanged for current callers.
-     This is required to verify native LoTW QSO/CRQ signatures; a newly defined DQVN attestation
-     signed by an imported LoTW RSA key can use existing SHA-256, but LoTW-format signatures
-     cannot.  SHA-1 must be treated as legacy LoTW-only, not used for identity keys.
-   - Add loading an RSA public key from an X.509 certificate (SPKI DER -> `from_public_key`,
-     or a direct `X509Certificate::public_key()` method).
-   - Add a passphrase-aware private-key loader (explicit passphrase or callback, never stdin
-     prompts) supporting both unencrypted PEM and encrypted PKCS#8/legacy PEM.  Zero/free
-     sensitive buffers appropriately.
-5. **Client key import support (if M7 includes pulling the secret key from LoTW)**:
-   - PKCS#12 wrapper around `d2i_PKCS12_bio` / MAC verification / `PKCS12_decrypt_skey` /
-     certificate bag and attribute extraction / export, covering modern AES-256 PBES2 and weak
-     3DES/RC2 forms.
-   - tqsl local store importer: parse `<BaseDir>/keys/<callsign>` ADIF-like fields
-     (`PUBLIC_KEY`, `PRIVATE_KEY`, metadata), and/or `certs/user` + PEM bundles.  This avoids
-     needing XML for the local store.
-   - `.tq6` is XML and `.tbk` is gzip XML; DQVN currently has no XML/zlib dependency.  If
-     direct import of those files is required, add a small XML parser (expat is used by tqsl)
-     and zlib, or scope the feature to `.p12`/local store first and document the dependency.
+   - Pre-2015 roots/CAs and legacy MD5/SHA-1 certificate signatures are out of scope.
+4. **RSA enhancements (`dqvn::crypto`, gh #126) and LoTW signature helper (`dqvn::lotw`,
+   gh #128)**:
+   - Generic `RsaKeyPair` (#126): add a digest-parameterized verify/sign path while keeping
+     existing SHA-256 behavior unchanged; add loading an RSA public key from an X.509
+     certificate (SPKI DER -> `from_public_key`, or `X509Certificate::public_key()`); add a
+     passphrase-aware private-key loader (explicit passphrase or callback, never stdin
+     prompts) supporting unencrypted PEM and encrypted PKCS#8/legacy PEM, clearing sensitive
+     buffers appropriately.  MD5 RSA signing/verification is out of scope.
+   - LoTW-specific helper in `dqvn::lotw` (#128): RSA PKCS#1 v1.5 with SHA-1 for native LoTW
+     QSO/CRQ signatures (LoTW-only, never identity keys), the canonical LOTW V2/V1 signed-data
+     builder/parser, base64 signature handling, and tests.  Current LoTW signs these messages
+     with SHA-1, so this is not an old-cert-only feature.  A newly defined DQVN attestation
+     signed by an imported LoTW RSA key can use SHA-256, but LoTW-format signatures cannot.
+5. **Client key import support** (`dqvn::lotw` in `lib/src/lotw/`, gh #130-#133;
+   LoTW-specific):
+   - Common imported-key model and validation in `dqvn::lotw` (#130): key/cert/chain/metadata,
+     validation against the pinned 2015/2023 LoTW root anchors using supplied CA intermediates
+     and the LoTW profile, no stdin passphrase prompts.  Ignore pre-2015 roots and reject
+     old-cert-only chains with a clear unsupported/expired error.
+   - Live tqsl directory importer (#131): `keys/<call>`, `certs/root`, `certs/authorities`,
+     `certs/user`, ADIF-like key records, PEM bundles, encrypted keys; avoids XML.  Uses
+     supplied CA certs from `certs/authorities`/chain but ignores roots older than 2015.
+   - PKCS#12 importer (#132): `d2i_PKCS12_bio` / MAC verification / `PKCS12_decrypt_skey` /
+     certificate bag and attribute extraction, covering modern AES-256 PBES2 and weak
+     3DES/RC2 forms.  Uses CA certs from the container chain, ignores embedded old roots.
+   - `.tbk` importer (#133): gzip XML backup, base64 ADIF-like `PrivateKey`, certs and keys.
+     DQVN currently has no XML/zlib dependency; `.tbk` needs one added (expat is used by tqsl,
+     plus zlib), while the `.p12` and live-directory importers do not.  Uses CA certs from the
+     backup chain, ignores embedded old roots.
+   - Out of scope for import: pre-2015 root/CA certificates, MD5/SHA-1 certificate-chain
+     signatures, and other features needed only by expired old certs.
    - Load OpenSSL 3's `legacy` provider (at least on import paths, or at crypto init) for
-     3DES/PKCS#12 weak algorithms, and account for SHA-1 signature policy on Fedora-like builds.
-6. **Tests**:
+     3DES/PKCS#12 weak algorithms (key/container encryption, not old cert chains), and account
+     for SHA-1 data-signature policy on Fedora-like builds.
+   - Note: `.tq6` responses are XML containing certificates (not private keys); a `.tq6`
+     importer is not part of #130-#133.
+6. **LoTW certificate status/CRL helper** (`dqvn::lotw` in `lib/src/lotw/`, gh #134;
+   LoTW-specific):
+   - Query the callsign-certificate status endpoint
+     `https://lotw.arrl.org/lotw/crl?serial=<serial>` only for leaf/user certificates (never
+     roots or CAs), parse `<LoTW_CRL>` XML, map `Bad serial`, `Superceded`, `Expired`,
+     `Unrevoked`, and observed `Revoked` values, use bounded/verified HTTPS transport with
+     injectable mockable transport, define timeout/error-to-Unknown behavior, and add an
+     optional bounded status cache.  Requires #124 and #127.
+7. **Tests** (included in each issue above):
    - Generated RSA root/CA/leaf chains, multiple roots (including sharing a Subject DN),
      expired-at-now but valid-at-QSO-time checks, wrong issuer/AKI rejection, unpinned-root
-     rejection.
+     rejection, supplied-intermediate CA success.
+   - Legacy MD5/SHA-1 certificate chains are out of scope; tests assert they are unsupported
+     or rejected rather than implementing legacy cert verification.
    - LoTW custom extension parsing and date/callsign/DXCC checks.
    - RSA SHA-1 verification of LoTW-format canonical data; check RsaKeyPair rejects/permits
      SHA-1 only explicitly.
@@ -479,8 +598,8 @@ Recommended additions in `dqvn::crypto`:
 
 No new cryptographic library is required: all primitives (X.509, RSA, AES, SHA-1/SHA-2, PKCS#12)
 are in the libcrypto already linked by `libdqvn_crypto`.  The main implementation work is the
-certificate/chain layer, pinned LoTW trust bootstrap, SHA-1 legacy signature support, and
-passphrase/container import plumbing.
+certificate/chain layer, pinned 2015/2023 LoTW root trust bootstrap, current LoTW SHA-1
+data-signature support, and passphrase/container import plumbing.
 
 ## Sources
 
@@ -490,5 +609,8 @@ passphrase/container import plumbing.
 - tqsl project: https://sourceforge.net/p/trustedqsl/tqsl/ci/master/tree/
 - Live CRL endpoint query on 2026-12-28: `https://lotw.arrl.org/lotw/crl?serial=1` (default
   endpoint from `apps/tqsl_prefs.h:80`).
+- Active tqsl certificate store snapshot copied from `$HOME/.tqsl/certs/root` and
+  `$HOME/.tqsl/certs/authorities` on 2026-12-29 (5 roots, 8 Production CAs); inspected with
+  `openssl x509` and `openssl verify -no_check_time`.
 - Existing DQVN code: `lib/include/crypto/*.h`, `lib/src/crypto/RsaKeyPair.cpp`,
   `lib/src/crypto/KeyPair.cpp`, `lib/tests/support/test_cert.cpp`.
