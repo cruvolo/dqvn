@@ -20,6 +20,19 @@ integration).
   PBES2 / PBKDF2-HMAC-SHA256 / 2048 iterations / 16-byte random salt / DES-EDE3-CBC; older
   OpenSSL releases emit the legacy `RSA PRIVATE KEY` PEM form with `DEK-Info: DES-EDE3-CBC`
   and EVP_BytesToKey(MD5, no salt, 1 iteration).  DQVN must accept both if it imports tqsl keys.
+- The corresponding `$HOME/.tqsl/keys/` snapshot (2026-12-29) contains `N2J` (one record) and
+  `K2CR_3` (two records appended for two certificate requests).  Key files are concatenated
+  ADIF-like records (`<NAME:len>VALUE\n\n`, `<eor>` terminates a record); in this snapshot all
+  keys are unencrypted PKCS#8 `-----BEGIN PRIVATE KEY-----` PEM, each private key derives a
+  public key matching its `PUBLIC_KEY` SPKI, and that SPKI matches a leaf in `certs/user`
+  except the second `K2CR_3` record, which is a new key request whose `.tq6` signing
+  certificate has not been received yet (an expected pending state; the key is untrusted
+  until the certificate arrives).  The matching leaves verify by signature through their
+  Production CAs to the corresponding in-tree pinned 2015 or 2023 roots.  ARRL CRL queries
+  report serial `612185` (`N2J`) as `Expired` and serial `777660` (`K2CR/3`) as `Superceded`.
+  tqsl creates key files without `chmod`, so file permissions follow
+  the process umask (the snapshot files are mode 0644 despite the 0700 directory).  Parsing
+  details and per-record verification results are in Section 1, "Key file format".
 - `.p12` export is separately passphrase-protected.  Default export asks OpenSSL for
   AES-256-CBC PBES2 with 2048 iterations and an OpenSSL-selected PRF/MAC digest (HMAC-SHA256 and
   MAC SHA-256 on OpenSSL 3.5.9); the certificate bag uses a fixed salt `"lamesalt"` while the
@@ -102,6 +115,88 @@ The key file's `PRIVATE_KEY` value is a PEM private key block, either unencrypte
 with the passphrase (see Section 2).  `PUBLIC_KEY` is a PEM SubjectPublicKeyInfo block.
 `tqsl_getKeyEncoded()` returns the matching key record as base64-encoded ADIF text for backup
 files (`openssl_cert.cpp:1480-1585`).
+
+### Key file format (observed 2026-12-29)
+
+The snapshot's `$HOME/.tqsl/keys/` contains `keys/N2J` (one record) and `keys/K2CR_3` (two
+records, appended as separate certificate requests).  `K2CR/3` maps to `K2CR_3` by
+`tqsl_clean_call()` (`openssl_cert.cpp:4371-4385`): each non-alphanumeric character becomes
+`_` while case is preserved.  A key file is a concatenation of records; tqsl opens it with
+`fopen(path, "a")` and appends one record per certificate request
+(`openssl_cert.cpp:730-810`).  The `keys/` directory is created 0700
+(`openssl_cert.cpp:4389-4416`), but tqsl does not `chmod` the key file itself, so its mode
+follows the process umask.  The snapshot's key files are mode 0644 (world-readable); DQVN
+importers must not assume key files are private on disk and must never log their contents.
+
+Records use tqsl's ADIF-like syntax, parsed by `tqsl_read_key()` via `tqsl_getADIFField()`
+(`openssl_cert.cpp:4798-4850`, `src/adif.cpp`).  Each field is written as
+`<NAME:len>VALUE\n\n` (`tqsl_write_adif_field()`, `openssl_cert.cpp:4257-4286`) and a record
+ends with `<eor>\n\n`.  The value is exactly `len` bytes and can contain newlines: PEM fields
+include the trailing newline emitted by `PEM_write_bio_*()`, for example
+`<PRIVATE_KEY:916>-----BEGIN PRIVATE KEY-----` and
+`<PUBLIC_KEY:272>-----BEGIN PUBLIC KEY-----`.  The blank lines between fields are only
+conventional; the parser scans for the next `<` outside a value and ignores other whitespace.
+An empty value can be written `<NAME:0>` (observed on `TQSL_CRQ_ADDRESS2:0`) or `<NAME>` when
+the value pointer is NULL.  Field names are matched case-insensitively and uppercased; unknown
+fields yield `NO_NAME_MATCH` and are skipped until `eor`.  tqsl's bounds are 63 characters for
+a field name, 9 digits for the length, 2000 bytes for `PUBLIC_KEY`, `PRIVATE_KEY`, `CALLSIGN`,
+and each `TQSL_CRQ_*` field recognized by `tqsl_read_key()`, and 200 bytes for `DELETED`
+(`TQSL_ADIF_FIELD_NAME_LENGTH_MAX`, `src/adif.h:27`; `adif_fields[]` in `tqsl_read_key()`).
+A truncated value, oversized field, or record without `eor` is a parse error.
+
+Fields written by `tqsl_createCertRequest()` appear in this observed order:
+`TQSL_CRQ_PROVIDER`, `TQSL_CRQ_PROVIDER_UNIT`, `TQSL_CRQ_EMAIL`, `TQSL_CRQ_ADDRESS1`,
+`TQSL_CRQ_ADDRESS2`, `TQSL_CRQ_CITY`, `TQSL_CRQ_STATE`, `TQSL_CRQ_POSTAL`,
+`TQSL_CRQ_COUNTRY`, `CALLSIGN`, `TQSL_CRQ_DXCC_ENTITY`, `TQSL_CRQ_QSO_NOT_BEFORE`, optional
+`TQSL_CRQ_QSO_NOT_AFTER`, `PRIVATE_KEY`, `PUBLIC_KEY`, then `<eor>`.
+`tqsl_getKeyEncoded()` writes the same data in a different order and may add `TQSL_CRQ_NAME`,
+`TQSL_CRQ_REQUEST`, `TQSL_CRQ_SIGNATURE`, and related fields; importers must accept any field
+order and ignore unknown fields.  `DELETED` with value `True` marks a retired key
+(`tqsl_replace_key()`, `openssl_cert.cpp:4878-4935`); tqsl ignores deleted records on the
+first match pass and only falls back to them if no live key matches
+(`tqsl_find_matching_key()`, `openssl_cert.cpp:5100-5240`).
+
+In the 2026-12-29 snapshot all three records have an unencrypted PKCS#8
+`-----BEGIN PRIVATE KEY-----` value (916 bytes including the final newline, no `Proc-Type`,
+`DEK-Info`, or `ENCRYPTED` header) and a 1024-bit RSA `-----BEGIN PUBLIC KEY-----` SPKI value
+(272 bytes including the final newline).  Loading each `PRIVATE_KEY` without a password
+succeeded as an RSA-1024 key, and each derived public key's SPKI SHA-256 equals its record's
+`PUBLIC_KEY` field.  Matching against `certs/user` and pinned roots:
+- `keys/N2J`, one record: `CALLSIGN` = `N2J`, `TQSL_CRQ_DXCC_ENTITY` = 291,
+  `TQSL_CRQ_QSO_NOT_BEFORE` = 2021-09-17, `TQSL_CRQ_QSO_NOT_AFTER` = 2021-09-20.  Its
+  private-key-derived SPKI SHA-256 `e884028f...` matches `PUBLIC_KEY` and leaf serial `095759`
+  (`AROcallsign=N2J`, `.2`/`.3` = 2021-09-17/2021-09-20, `.4` = 291); leaf signature verifies
+  by CA `...789`, CA signature verifies by root `83FF0D4BEDE0CB43`, and that root is
+  byte-identical to the in-tree pinned 2015 root, all time-valid at 2021-09-18 (all three
+  certificates are expired now).
+- `keys/K2CR_3`, record 1: `CALLSIGN` = `K2CR/3`, DXCC 291, `QSO_NOT_BEFORE` = 2023-01-20, no
+  `QSO_NOT_AFTER`; private-key-derived SPKI SHA-256 `af8e15b6...` matches `PUBLIC_KEY` and leaf
+  serial `0BDDBC` (`AROcallsign=K2CR/3`, `.2`/`.3` = 2023-01-20/2027-01-19, `.4` = 291); leaf
+  signature verifies by CA `0A`, CA signature verifies by root `B6DC0911164D9C51`, and that
+  root is byte-identical to the in-tree pinned 2023 root, all time-valid at 2026-12-29 (chain
+  validation fails at the QSO date 2023-02-01 as not yet valid, and fails with the 2015 root
+  as an unpinned issuer).
+- `keys/K2CR_3`, record 2: identical CRQ metadata but a new private key (RSA-1024,
+  unencrypted PKCS#8) whose derived SPKI SHA-256 `ad21b458...` matches its `PUBLIC_KEY` field
+  but no certificate in `certs/user`, `certs/authorities`, or `certs/root`.  This is a new key
+  request for which the `.tq6` signing certificate has not been received yet.  It is an
+  expected pending condition: the key record is valid and waiting for its certificate, and the
+  key is untrusted (cannot produce a trusted chain/attestation) until the `.tq6` arrives and a
+  matching leaf is installed.  Importers must match records to leaves by public key, report
+  pending key requests distinctly from invalid/mismatched records, and not key off filename or
+  `CALLSIGN`.
+
+The `TQSL_CRQ_*` metadata comes from the certificate request, not the issued certificate, so
+it is supplementary.  `K2CR_3` omits `TQSL_CRQ_QSO_NOT_AFTER` while the leaf's `.3` is
+2027-01-19; `N2J` matches all three values.  DQVN must take the authoritative QSO window and
+DXCC from the leaf certificate profile (Section 6), using the key file metadata only as a
+cross-check.
+
+Key/certificate X.509 validity dates (`notBefore`/`notAfter`) govern when the key is valid for
+signing events (such as creating an attestation); they are not QSO dates and must not be
+construed as such.  A key being valid on a date says nothing about whether a QSO on that date
+is eligible, and the QSO window extensions do not establish when the key may sign.  The two
+timelines are separate (Section 6).
 
 ### External files and OS variation
 
@@ -344,6 +439,34 @@ using the wrong pinned root fails with `unable to get local issuer certificate`.
 `lib/src/lotw/lotw_root_2015.pem` and `lotw_root_2023.pem` compare byte-for-byte (DER) with the
 corresponding `certs/root` entries.
 
+ARRL certificate status ("CRL") queries on 2026-12-29 used the decimal serials as tqsl's
+`tqsl_getCertificateSerial()`/`tqsl_checkCertStatus()` does (`openssl_cert.cpp:1817-1825`,
+`apps/tqsl.cpp:3930-3936`):
+
+- `https://lotw.arrl.org/lotw/crl?serial=612185` (`N2J` leaf serial `095759` = 612185), HTTP
+  200:
+  ```xml
+  <LoTW_CRL>
+    <Serial>612185</Serial>
+    <Status>Expired</Status>
+  </LoTW_CRL>
+  ```
+- `https://lotw.arrl.org/lotw/crl?serial=777660` (`K2CR/3` leaf serial `0BDDBC` = 777660),
+  HTTP 200:
+  ```xml
+  <LoTW_CRL>
+    <Serial>777660</Serial>
+    <Status>Superceded</Status>
+  </LoTW_CRL>
+  ```
+
+`N2J` status `Expired` agrees with its X.509 expiry (2024-08-31).  `K2CR/3` is X.509-valid to
+2027-01-21 but ARRL reports its certificate as `Superceded` (`TQSL_CERT_STATUS_SUP` in tqsl,
+`openssl_cert.cpp:5613-5635`).  This is consistent with the new key request in `K2CR_3`
+record 2 awaiting its `.tq6`: the replacement certificate is not present locally, the old leaf
+must not be treated as current/trusted for new attestations, and record 2 has no certificate
+serial until its `.tq6` arrives (so no CRL query applies to it yet).
+
 Observations:
 
 - As of 2026-12-29, only root `B6DC...` and CA `0A` are unexpired.  Historic QSOs still need
@@ -489,8 +612,11 @@ orphaned responses.  There is no pinned-root signature verification of the boots
   superseded status when choosing a cert for signing (`tqsl_filter_cert_list`,
   `openssl_cert.cpp:3810-3930`).
 - DQVN should not copy the "ignore expiry" behavior blindly, and must not equate the QSO date
-  with the X.509 path validation time.  The 2026-12-29 `certs/user` snapshot shows two independent
-  timelines:
+  with the X.509 path validation time.  Key/certificate validity dates for signing events are
+  not QSO dates and should not be construed as such: X.509 notBefore/notAfter apply to when a
+  key may sign (attestation/signature time), while QSO eligibility is checked only against the
+  QSO window extensions; neither range implies the other.  The 2026-12-29 `certs/user` snapshot
+  shows two independent timelines:
   - QSO eligibility: the QSO date must fall within the leaf's `QSONotBeforeDate`/
     `QSONotAfterDate` extensions (the callsign/license period), and callsign/DXCC must match.
     This does not imply the certificate existed on the QSO date; `K2CR/3` permits QSOs from
@@ -639,11 +765,17 @@ Recommended additions (filed as gh issues #124-#133; tests are part of each issu
      import/attestation time or an explicit historical mode, never at the QSO date.  Ignore
      pre-2015 roots and reject old-cert-only chains with a clear unsupported/expired error.
    - Live tqsl directory importer (#131): `keys/<call>`, `certs/root`, `certs/authorities`,
-     `certs/user`, ADIF-like key records, PEM bundles, encrypted keys; avoids XML.  Key
-     filenames map non-alphanumeric callsign characters to `_` while preserving case
-     (`K2CR/3` -> `keys/K2CR_3`); match key records to leaves by public key and canonical
-     callsign, since `certs/user` can hold several leaves.  Uses supplied CA certs from
-     `certs/authorities`/chain but ignores roots older than 2015.
+     `certs/user`, ADIF-like key records, PEM bundles, encrypted keys; avoids XML (format and
+     observed snapshot details in Section 1, "Key file format").  Key filenames map
+     non-alphanumeric callsign characters to `_` while preserving case (`K2CR/3` ->
+     `keys/K2CR_3`); match key records to leaves by public key (and canonical callsign), since
+     `certs/user` can hold several leaves and a single key file can hold multiple records,
+     including pending key requests waiting for a `.tq6` certificate such as the second
+     `K2CR_3` entry (expected and untrusted until the certificate arrives).  Skip `DELETED`
+     records by default, accept any field order, bound field/record/file sizes to tqsl's
+     parser limits, treat `TQSL_CRQ_*` metadata as supplementary to the leaf profile, and do
+     not rely on key file permissions (tqsl creates them following the umask).  Uses supplied
+     CA certs from `certs/authorities`/chain but ignores roots older than 2015.
    - PKCS#12 importer (#132): `d2i_PKCS12_bio` / MAC verification / `PKCS12_decrypt_skey` /
      certificate bag and attribute extraction, covering modern AES-256 PBES2 and weak
      3DES/RC2 forms.  Uses CA certs from the container chain, ignores embedded old roots.
@@ -657,7 +789,8 @@ Recommended additions (filed as gh issues #124-#133; tests are part of each issu
      3DES/PKCS#12 weak algorithms (key/container encryption, not old cert chains), and account
      for SHA-1 data-signature policy on Fedora-like builds.
    - Note: `.tq6` responses are XML containing certificates (not private keys); a `.tq6`
-     importer is not part of #130-#133.
+     importer is not part of #130-#133.  The client CLI command and client key-store
+     integration that consumes tqsl key files is tracked separately in #135.
 6. **LoTW certificate status/CRL helper** (`dqvn::lotw` in `lib/src/lotw/`, gh #134;
    LoTW-specific):
    - Query the callsign-certificate status endpoint
