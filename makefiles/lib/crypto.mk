@@ -34,7 +34,9 @@ endif
 OPENSSL_PROBE_INCLUDES := $(filter -I%,$(CFLAGS)) $(INC_CRYPTO) \
                           $(filter -I%,$(CPPFLAGS)) \
                           $(filter -I%,$(CXXFLAGS))
-OPENSSL_HEADER_VERSION := $(strip $(shell printf '#include <openssl/opensslv.h>\nOPENSSL_VERSION_TEXT\n' | \
+# The probe source uses printf's octal escape \043 for '#'.  On MacOS, GNU make 3.81 treats a literal '#' inside a
+# function call as the start of a comment, which truncates the call and fails with a "missing ')'" error.
+OPENSSL_HEADER_VERSION := $(strip $(shell printf '\043include <openssl/opensslv.h>\nOPENSSL_VERSION_TEXT\n' | \
                            $(CXX) -E -P -x c++ $(OPENSSL_PROBE_INCLUDES) - 2>/dev/null | \
                            sed -n 's/^"OpenSSL \([^ "]*\).*/\1/p'))
 ifeq ($(strip $(OPENSSL_HEADER_VERSION)),)
