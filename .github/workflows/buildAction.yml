@@ -86,21 +86,27 @@ jobs:
             mingw-w64-ucrt-x86_64-boost-libs
             mingw-w64-ucrt-x86_64-argon2
             mingw-w64-ucrt-x86_64-nlohmann-json
+            mingw-w64-ucrt-x86_64-expat
+            mingw-w64-ucrt-x86_64-zlib
             mingw-w64-ucrt-x86_64-cppunit
             mingw-w64-ucrt-x86_64-gdb
       - name: install dependencies (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt update && sudo apt install --no-install-recommends -y libboost-program-options-dev libboost-log-dev libboost-thread-dev libboost-filesystem-dev libssl-dev nlohmann-json3-dev libcppunit-dev libargon2-dev build-essential make pkgconf
+        run: sudo apt update && sudo apt install --no-install-recommends -y libboost-program-options-dev libboost-log-dev libboost-thread-dev libboost-filesystem-dev libssl-dev nlohmann-json3-dev libexpat1-dev zlib1g-dev libcppunit-dev libargon2-dev build-essential make pkgconf
       - name: install dependencies (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install boost openssl@3 nlohmann-json cppunit argon2 pkgconf
-          # openssl@3 is keg-only, so its headers and pkg-config file are not in
-          # Homebrew's default prefix; point the build at them explicitly.  The
-          # other formulae are linked into the prefix, which the compiler and
-          # linker do not search by default either, so add it as well.
+          brew install boost openssl@3 nlohmann-json cppunit argon2 expat zlib pkgconf
+          # openssl@3, expat and zlib are keg-only, so their headers and
+          # pkg-config files are not in Homebrew's default prefix; point the
+          # build at them explicitly.  The other formulae are linked into the
+          # prefix, which the compiler and linker do not search by default
+          # either, so add it as well.
           brew_prefix="$(brew --prefix)"
-          echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig:${brew_prefix}/lib/pkgconfig" >> "$GITHUB_ENV"
+          expat_prefix="$(brew --prefix expat)"
+          zlib_prefix="$(brew --prefix zlib)"
+          openssl_prefix="$(brew --prefix openssl@3)"
+          echo "PKG_CONFIG_PATH=${expat_prefix}/lib/pkgconfig:${zlib_prefix}/lib/pkgconfig:${openssl_prefix}/lib/pkgconfig:${brew_prefix}/lib/pkgconfig" >> "$GITHUB_ENV"
           echo "CPPFLAGS=-I${brew_prefix}/include" >> "$GITHUB_ENV"
           echo "LDFLAGS=-L${brew_prefix}/lib" >> "$GITHUB_ENV"
       - name: make

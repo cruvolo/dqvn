@@ -5,11 +5,14 @@
 include $(TOPDIR)/makefiles/lib/nl_json.mk
 include $(TOPDIR)/makefiles/lib/crypto.mk
 include $(TOPDIR)/makefiles/lib/openssl_ssl.mk
+include $(TOPDIR)/makefiles/lib/expat.mk
+include $(TOPDIR)/makefiles/lib/zlib.mk
 
 LIB_DQVN_LDPATH = $(TOPDIR)/lib/src/$(OUTDIR)
 LIB_DQVN_DEP = $(LIB_DQVN_LDPATH)/libdqvn$D
 
-LIB_DQVN = -L$(LIB_DQVN_LDPATH) -ldqvn $(LIB_NLJSON) $(LIB_SSL) $(LIB_CRYPTO)
+LIB_DQVN = -L$(LIB_DQVN_LDPATH) -ldqvn \
+	   $(LIB_NLJSON) $(LIB_SSL) $(LIB_CRYPTO) $(LIB_EXPAT) $(LIB_ZLIB)
 LIB_DQVN_INC = $(TOPDIR)/lib/include/
 
 # archives are built by the config and crypto sub-makes (via subdirs).
