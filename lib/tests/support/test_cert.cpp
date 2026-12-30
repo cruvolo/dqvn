@@ -214,8 +214,17 @@ namespace
             throw std::runtime_error(
                 openssl_detail("test_cert: X509_EXTENSION_create_by_OBJ"));
         }
+        const int before = X509_get_ext_count(cert);
         if (X509_add_ext(cert, ext.get(), -1) != 1)
             throw std::runtime_error(openssl_detail("test_cert: X509_add_ext"));
+        // OpenSSL 4.1 silently drops two-byte SKID/AKID extension values that
+        // have a SEQUENCE or OCTET STRING tag.  Fail loudly rather than return
+        // a certificate missing an extension the test asked for.
+        if (X509_get_ext_count(cert) != before + 1) {
+            throw std::runtime_error(
+                "test_cert: X509_add_ext silently dropped extension '" + oid
+                + "'");
+        }
     }
 
     std::vector<uint8_t>

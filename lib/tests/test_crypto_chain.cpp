@@ -963,8 +963,14 @@ CertificateChainSuite::testMalformedExtensionsRejected()
                           "critical,digitalSignature",
                           dqvn_test::TestCertDigest::sha256);
     bad_aki.add_aki = false;
+    // The malformed value is longer than two bytes: OpenSSL 4.1's
+    // X509_add_ext() treats any two-byte AKID value starting with 0x30 or
+    // 0x04 as an empty key identifier and silently drops the extension, which
+    // would remove the malformed extension before the verifier sees it.
     bad_aki.extensions.push_back(
-        dqvn_test::TestCertExtension{"2.5.29.35", false, std::string("\x30\x01", 2)});
+        dqvn_test::TestCertExtension{"2.5.29.35",
+                                     false,
+                                     std::string("\x30\x02\x80", 3)});
     dqvn_test::TestCert bad_aki_leaf = dqvn_test::make_test_certificate(bad_aki);
     const X509Certificate bad_aki_cert = parse(bad_aki_leaf);
     const ChainVerifyResult aki_result =
