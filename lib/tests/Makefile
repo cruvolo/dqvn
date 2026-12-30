@@ -5,6 +5,7 @@
 include $(TOPDIR)/makefiles/start.mk
 include $(TOPDIR)/makefiles/libdqvn.mk
 include $(TOPDIR)/makefiles/lib/cppunit.mk
+include $(TOPDIR)/makefiles/lib/zlib.mk
 include $(TOPDIR)/makefiles/lib/boost_log.mk
 include $(TOPDIR)/makefiles/lib/boost_asio.mk
 include $(TOPDIR)/makefiles/libdqvn_testsupport.mk
@@ -28,6 +29,7 @@ INCPATH += ../src
 INCPATH += $(LIB_DQVN_TESTSUPPORT_INC)
 INCFLAGS += $(INC_CRYPTO)
 INCFLAGS += $(INC_CPPUNIT)
+INCFLAGS += $(INC_ZLIB)
 
 # The test sources include Log.h (and thus Boost.Log headers), so the shared-
 # library define must precede them; see boost_log.mk.
@@ -120,7 +122,8 @@ dqvn-lib-test$E_CXXFILES = \
 	test_trace_logging.cpp \
 	test_util_files.cpp \
 	test_util_utf8.cpp \
-	test_write_queue.cpp
+	test_write_queue.cpp \
+	test_xml_gzip.cpp
 dqvn-lib-test$E_OBJS = $(dqvn-lib-test$E_CXXFILES:.cpp=$O)
 dqvn-lib-test$E_LIBS_windows = -lbcrypt
 # $(LIB_DQVN_TESTSUPPORT) comes before $(LIB_DQVN) because it depends on it: the

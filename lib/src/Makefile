@@ -54,6 +54,7 @@ libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
 	ClientRecordFile.cpp \
 	ComponentState.cpp \
 	EstablishedMessageHandler.cpp \
+	Gzip.cpp \
 	HashProfile.cpp \
 	HashTree.cpp \
 	Identity.cpp \
@@ -91,7 +92,8 @@ libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
 	Subscription.cpp \
 	Timestamp.cpp \
 	Util.cpp \
-	WriteQueue.cpp
+	WriteQueue.cpp \
+	XmlParser.cpp
 
 libdqvn_OBJS = $(libdqvn_CFILES:.c=$O) $(libdqvn_CXXFILES:.cpp=$O)
 # The .so folds the two archives in with --whole-archive, so it must relink when
