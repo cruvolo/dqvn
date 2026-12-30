@@ -222,8 +222,9 @@
 ## DQ40: Which XML/gzip dependencies?
 
  - zlib
- - Is it worth doing an XML parser and tokenizer instead of extracting the fields we want via regex parsing?
-   (TBD)
+ - expat, used through a small bounded strict parser wrapper (reject DTD/entity
+   declarations and external entities, require strict UTF-8 input, enforce input-size and
+   nesting-depth limits).  Decided 2026-12-30; replaces the earlier open XML question.
 
 ## DQ41: Which NAT mapping protocols and lifecycle?
 

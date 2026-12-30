@@ -36,7 +36,7 @@ that system usable for an early-access release on the `test` network:
    relays; the resulting addresses are added to or replace the advertised address list
    according to configuration (DQ43), with `advertiseAddr` taking precedence.
 5. A small, bounded HTTPS GET client (Boost.Beast + Asio SSL + OpenSSL) and bounded
-   XML/gzip handling (zlib) are added to the library.  The HTTPS client serves the LoTW
+   XML/gzip handling (expat and zlib) are added to the library.  The HTTPS client serves the LoTW
    certificate status ("CRL") lookup and LoTW configuration/update retrieval; libcurl is
    not added.
 6. The default network is verified as `test` and the early-access documentation,
@@ -187,10 +187,11 @@ Two rules shape the plan:
   record format, encrypted key and `.p12` encodings, `.tbk` structure, root/CA inventory,
   certificate profiles, status endpoint behavior, and scope decisions.
 - M7 decisions in `docs/m7-decisions.md`: DQ29-DQ40, DQ43 and the follow-up
-  clarifications are written; DQ41 and DQ42 remain TBD; DQ40 XML approach, DQ33
-  trust-change handling, and the TQSL configuration source/caching mechanism remain
-  TBD as issues #158-#162.  Supersession marker source and superseding key detection
-  are resolved (`supercededCertificate` OID `1.3.6.1.4.1.12348.1.5` and/or CRL
+  clarifications are written; DQ41 and DQ42 remain TBD; DQ33 trust-change handling
+  and the TQSL configuration source/caching mechanism remain TBD as issues #158 and
+  #160-#162 (DQ40's XML question, #159, is resolved).  Supersession marker source and
+  superseding key detection are resolved (`supercededCertificate` OID
+  `1.3.6.1.4.1.12348.1.5` and/or CRL
   `Superseded`/newer `notBefore`).  The attestation lives inside the encrypted QSO
   submission payload, not as a new broadcast message.
 - Network/client building blocks: Boost.Asio-based node and client io_contexts; M4
@@ -213,16 +214,16 @@ Two rules shape the plan:
 - Configuration: `config-default.jsonc` already sets top-level `"network": "test"`, with
   `main`, `test` and `dev` profiles.  No HTTP CA-bundle, LoTW, ADIF, NAT or relay config
   keys exist.
-- XML/gzip: DQVN currently links neither zlib nor an XML parser.  The dev container has
-  zlib and expat headers, but they are not declared build dependencies and the Windows
-  dependency list in `CLAUDE.md` does not include them.
+- XML/gzip: expat and zlib build dependencies are wired into the library makefiles
+  (`makefiles/lib/expat.mk`, `makefiles/lib/zlib.mk`), the CI dependency lists for
+  Linux, macOS and Windows, and the README.  No library code uses them yet.
 - Tests: CppUnit harness with randomized ports and temp paths via
   `lib/tests/support/`; existing LoTW profile/trust tests and certificate fixtures.
 
 ### 4.2 Missing
 
 - Bounded HTTPS GET client with verified TLS, CA-source policy and test seam; bounded
-  gzip and the chosen XML handling with cross-platform build dependencies.
+  gzip (zlib) and bounded expat XML wrapper using the cross-platform build dependencies.
 - Native LoTW SHA-1 helper/canonical data (#128), structured role-bundle loader (#138),
   CRL status helper (#134), common import model (#130), live tqsl (#131), `.p12` (#132)
   and `.tbk` (#133) importers, and status/supersession enforcement (#137).
@@ -239,7 +240,7 @@ Two rules shape the plan:
 - Protocol/config/documentation updates, default-network audit, and early-access release
   verification.
 - The remaining TBDs in section 12 (trust-change handling, TQSL config source/cache,
-  DQ40 XML approach, DQ41/DQ42).
+  DQ41/DQ42).
 
 ## 5. Terms and Invariants
 
@@ -709,16 +710,22 @@ simple, correct, and not subject to tampering or attack.
 
 ### 8.2 XML and gzip handling (DQ40)
 
-DQ40 decided **zlib** for gzip (needed for `.tbk`), with zlib added to the Linux, macOS
-and Windows build dependencies.  The XML parsing approach is an open question: should
-DQVN write an XML parser/tokenizer or extract the few fields it needs with regex
-parsing?  The plan recommendation is a small bounded strict parser/tokenizer rather than
-regex for the nested `.tbk` XML and for untrusted CRL responses, because regex XML
-handling is fragile with entities, nesting, encodings and boundary cases; a targeted
-extractor could be considered only for the flat two-field CRL page if review prefers it.
-Both need bounds, DTD/entity rejection and strict validation, plus bounded gzip output
-size/ratio to stop decompression bombs.  T66 implements the chosen approach; the
-decision is listed in section 12.
+DQ40 decided **zlib** for gzip (needed for `.tbk` and other compressed LoTW input) and
+**expat** for XML parsing (needed for `.tbk`, the LoTW CRL status response, and later the
+UPnP/SOAP client).  Both were added to the Linux (`libexpat1-dev`, `zlib1g-dev`), macOS
+(Homebrew `expat`, `zlib`) and Windows (MSYS2 `mingw-w64-ucrt-x86_64-expat`,
+`mingw-w64-ucrt-x86_64-zlib`) build dependencies through `makefiles/lib/expat.mk` and
+`makefiles/lib/zlib.mk`, with the CI dependency lists and README updated.  Expat was
+chosen over a hand-written tokenizer or regex extraction because the inputs include
+nested `.tbk` XML and untrusted CRL responses, where regex XML handling is fragile with
+entities, nesting, encodings and boundary cases.  DQVN wraps expat in a small bounded
+strict parser rather than exposing expat handlers to callers: reject DOCTYPE/DTD and
+entity declarations, do not resolve external entities, allow only predefined entities
+and character references, require strict UTF-8 input, and enforce input-size,
+nesting-depth, element/attribute/text-length and token limits.  Malformed, truncated or
+oversized input fails with a typed error.  Bounded gzip decompression similarly limits
+output size and expansion ratio to stop decompression bombs.  T66 implements the
+toolkit; T69, T73 and the T88 UPnP client consume it.
 
 ## 9. NAT Traversal and Relays
 
@@ -921,9 +928,10 @@ follow-up clarifications are listed in section 12.
   mandatory TLS peer/hostname verification, CA-source policy, timeouts, caps,
   injectable transport, worker dispatch.  **Blocks T65, T69.**
 
-- **DQ40: Which XML/gzip dependencies?**  Decided: zlib.  Open: XML parser/tokenizer
-  versus extracting needed fields via regex (TBD #159); recommendation is a small
-  bounded strict parser/tokenizer.  **Blocks T66 (#140), T69 (#134), T73 (#133).**
+- **DQ40: Which XML/gzip dependencies?**  Decided: zlib for gzip and expat for XML
+  parsing, wrapped in a small bounded strict parser rejecting DTD/entity declarations,
+  external entities, non-UTF-8 input and size/depth overruns; bounded gzip output-size
+  and expansion-ratio limits.  **Blocks T66 (#140), T69 (#134), T73 (#133).**
 
 - **DQ41: Which NAT mapping protocols and lifecycle?**  TBD (#160; section 9.1
   proposal: PCP/NAT-PMP/UPnP order, lifecycle, config/defaults).  **Blocks T87 (#150),
@@ -949,17 +957,19 @@ M7; existing issues and newly filed issue numbers are shown in the task heading.
   Asio SSL + OpenSSL: URL parsing, TLS peer/hostname verification, SNI, CA-source
   config/Platform hook, timeouts, response caps, redirect policy, injectable transport,
   worker dispatch seam; config keys and tests with a local TLS server/mock.
-- **T66 (#140, DQ40, S/M):** Add zlib dependency to Linux/macOS/Windows makefiles and CI
-  dependency lists; bounded gzip decompression with expansion/ratio limits; implement
-  the DQ40-chosen XML handling (bounded parser/tokenizer recommended, targeted extractor
-  possible for flat CRL) with DTD/entity/oversize/deep/malformed rejection; tests.
+- **T66 (#140, DQ40, S/M):** Use the zlib and expat dependencies wired into the
+  Linux/macOS/Windows makefiles and CI dependency lists; implement bounded gzip
+  decompression with output-size and expansion/ratio limits; implement the bounded expat
+  wrapper with DTD/entity/oversize/deep/malformed rejection and strict UTF-8 encoding;
+  tests.
 - **T67 (#128, M):** LoTW RSA SHA-1 signature helper, canonical LoTW `SIGN_LOTW_V2`/
   `V1` signed-data builder/parser/verify, base64 CRQ path, GABBI/ADIF extraction;
   SHA-1 confined to LoTW format and unreachable from identity APIs; tests.
 - **T68 (#138, S):** Structured role-bundle loader/validator for separate
   root/authorities/user PEM files, consistent classification/profile errors and tests.
 - **T69 (#134, T65, T66, DQ31, M):** LoTW callsign-certificate status/CRL helper:
-  leaf-only lookup, serial bytes/decimal, bounded XML parsing, status mapping
+  leaf-only lookup, serial bytes/decimal, bounded XML parsing via the T66 expat wrapper,
+  status mapping
   (`Unrevoked`, `Superceded`, `Expired`, `Revoked`, `Bad serial`, `Unknown`), minimal
   serial response handling (no collision assumption), injectable transport, `LruMap`
   cache (~128, no age-out, only concrete statuses), root/CA rejection; tests with mock
@@ -978,7 +988,8 @@ M7; existing issues and newly filed issue numbers are shown in the task heading.
 - **T72 (#132, T70, M):** PKCS#12 importer: bounded `d2i_PKCS12`/MAC/authsafe/bags,
   modern PBES2 and weak RC2/3DES modes, bag attributes, duplicate/multiple cert handling,
   wrong-password distinct errors, supplied-chain validation, legacy provider tests.
-- **T73 (#133, T70, T66, M):** `.tbk` importer: bounded gzip/XML, `Certificates` keys/
+- **T73 (#133, T70, T66, M):** `.tbk` importer: bounded gzip/XML via the T66 zlib/expat
+  toolkit, `Certificates` keys/
   certs, ADIF-like `PrivateKey` decoding, multiple entries/duplicates, malformed/bomb
   rejection, supplied-chain validation, tests.
 - **T74 (#137, T69, T70, DQ30-DQ32, M):** Enforce trust/status policy: collect
@@ -1071,7 +1082,8 @@ M7; existing issues and newly filed issue numbers are shown in the task heading.
   worker/timer integration, explicit `advertiseAddr` precedence; tests with fake
   mappers.  DQ41 pending.
 - **T88 (#151, DQ41, T66, T87, M):** UPnP IGD client: SSDP discovery, bounded device/
-  service XML parsing with target restriction, SOAP GetExternalIPAddress/Add/
+  service XML parsing via the T66 expat wrapper with target restriction, SOAP
+  GetExternalIPAddress/Add/
   GetSpecific/Delete mapping, lease handling, malformed/forged response rejection;
   tests with fake SSDP/HTTP server.
 - **T89 (#152, DQ41, T87, M):** NAT-PMP client: gateway discovery, external address and
@@ -1105,7 +1117,7 @@ the wire decisions; T85 waits for T84/T83; NAT work is independent of LoTW excep
 config/docs and the unresolved DQ41/DQ42.  No task may change M6 QSL bytes/id or the M5
 match-hash format without an explicit protocol decision and regression tests.
 
-## 12. Open Clarifications Needed (Issues #158-#162)
+## 12. Open Clarifications Needed (Issues #158, #160-#162)
 
 The previous clarifications are resolved in `docs/m7-decisions.md`: DQ29 updated to
 DQ33 trust_report; both sides emitted when either is non-default and no timestamp;
@@ -1115,21 +1127,19 @@ via imported cert `supercededCertificate` (OID `1.3.6.1.4.1.12348.1.5`, value
 intermediate-only chain; DQ35 filenames/unencrypted 600 and superseding-key detection
 via the marker or same-callsign cert with newer `notBefore`; DQ36/DQ37 `MY_*` mapping
 and offline log processing limited to validation and `--dry-run`; DQ38 whole-file
-validation, force-transmit and auto-new-revision default off; DQ43 default replace.
+validation, force-transmit and auto-new-revision default off; DQ43 default replace;
+DQ40 expat XML parser and zlib gzip handling.
 The remaining TBDs are filed as issues:
 
 1. **Trust-level changes (DQ33, #158):** How to handle changed trust conditions later,
    such as a key's trust level being bumped by positively matched QSLs with trusted keys
    (new revision, updated advisory, or node re-reporting) is TBD.
-2. **XML parsing approach (DQ40, #159):** Decide whether to implement a small bounded
-   XML parser/tokenizer (plan recommendation) or targeted regex extraction for the CRL
-   page and `.tbk` XML, including entity/encoding handling.
-3. **NAT decisions (DQ41 #160 / DQ42 #161):** DQ41 protocol support/order, enable/opt-in
+2. **NAT decisions (DQ41 #160 / DQ42 #161):** DQ41 protocol support/order, enable/opt-in
    default, renewal/retry policy, external address validation and client participation;
    DQ42 whether full TURN TCP relay is in M7 or deferred, and relay credentials/config.
    DQ43's default is fixed to replace on the advertised IP/port list, overridable by
    `advertiseAddr`.
-4. **TQSL configuration data source/caching (DQ36/DQ37, #162):** The TQSL config file
+3. **TQSL configuration data source/caching (DQ36/DQ37, #162):** The TQSL config file
    may be an online operation or cached offline; that mechanism and how the adapted
    data is distributed/validated is still TBD.  Offline log processing is limited to
    validation and `--dry-run`.
@@ -1148,8 +1158,9 @@ value it checks.  No unit test touches the live network or uses a real user key.
   response-size cap, malformed HTTP, 4xx/5xx status, redirect policy, URL parsing
   failures (userinfo, non-https, bad port).  Injectable transport failure propagates as
   a typed error, never as success.
-- XML handling: valid LoTW CRL/TBK-like documents, duplicate/missing fields, malformed
-  tags, DTD/ENTITY rejection, deep nesting, oversized text/attribute, truncated input.
+- XML handling (expat wrapper): valid LoTW CRL/TBK-like documents, duplicate/missing
+  fields, malformed tags, DTD/ENTITY rejection, external entity rejection, non-UTF-8
+  input, deep nesting, oversized text/attribute, truncated input.
   Gzip: valid/empty/truncated/corrupt streams, expansion bomb/ratio cap, output-size
   cap.
 
@@ -1300,9 +1311,10 @@ Tests reflect final DQ41/DQ42/DQ43 choices; proposed coverage:
   online operation or cached offline; the mechanism is TBD.  Keep versions/hashes
   deterministic across peers so satellite/award validation cannot split match hashes;
   offline log processing is only validation and `--dry-run`.
-- **XML/gzip/HTTP attack surface.**  Use bounded zlib expansion/ratio, safe XML parsing
-  (avoid fragile regex if chosen; approach remains TBD), TLS verification mandatory, no
-  SSRF via redirects/Location, worker thread separation, size limits.  Add zlib to
+- **XML/gzip/HTTP attack surface.**  Use bounded zlib expansion/ratio and the bounded
+  expat wrapper (rejecting DTD/entity declarations, external entities, non-UTF-8
+  encodings and depth/size overruns), TLS verification mandatory, no SSRF via
+  redirects/Location, worker thread separation, size limits.  expat and zlib are in the
   Linux, macOS and Windows builds/CI.
 - **ADIF diversity and scale.**  Corpus covers many producers but cannot cover every
   extension; strict diagnostics/error reports and whole-file first-pass validation catch
@@ -1328,7 +1340,8 @@ Completion checklist:
       operator docs and tests.
 - [ ] Bounded HTTPS GET client with verified TLS, CA-source policy, timeouts, caps and
       injectable transport; used by LoTW status helper (future config refresh seam).
-- [ ] Bounded gzip (zlib) and chosen XML handling with cross-platform dependency updates.
+- [ ] Bounded gzip (zlib) and bounded expat XML wrapper with cross-platform dependencies
+      wired into builds and CI.
 - [ ] LoTW profile/chain/status/import tasks #128, #130-#138 complete with DQ30/DQ31
       policy, old-root/legacy rejection, DQ35 keystore (filename convention,
       unencrypted 0600) and tests.
