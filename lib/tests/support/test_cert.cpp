@@ -14,6 +14,7 @@
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/objects.h>
+#include <openssl/opensslv.h>
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
@@ -89,6 +90,21 @@ namespace
         if (detail.empty())
             return what + " failed";
         return what + ": " + detail;
+    }
+
+    void
+    set_asn1_string_data(ASN1_STRING* str, const uint8_t* data, std::size_t len,
+                         const char* what)
+    {
+#if OPENSSL_VERSION_PREREQ(4, 1)
+        if (ASN1_STRING_set1_data(str, data, len) != 1)
+            throw std::runtime_error(openssl_detail(what));
+#else
+        if (len > static_cast<std::size_t>(INT_MAX))
+            throw std::runtime_error(std::string(what) + ": data is too long");
+        if (ASN1_STRING_set(str, data, static_cast<int>(len)) != 1)
+            throw std::runtime_error(openssl_detail(what));
+#endif
     }
 
     void
@@ -187,10 +203,8 @@ namespace
         }
         const unsigned char* const data = reinterpret_cast<const unsigned char*>(
             value.empty() ? "" : value.data());
-        if (ASN1_STRING_set(octets.get(), data,
-                            static_cast<int>(value.size())) != 1) {
-            throw std::runtime_error(openssl_detail("test_cert: ASN1_STRING_set"));
-        }
+        set_asn1_string_data(octets.get(), data, value.size(),
+                             "test_cert: ASN1_STRING_set");
         std::unique_ptr<X509_EXTENSION, ExtDeleter> ext(
             X509_EXTENSION_create_by_OBJ(nullptr,
                                          object.get(),
@@ -226,10 +240,8 @@ namespace
             throw std::runtime_error(
                 openssl_detail("test_cert: ASN1_OCTET_STRING_new"));
         }
-        if (ASN1_STRING_set(octets.get(), keyid.data(),
-                            static_cast<int>(keyid.size())) != 1) {
-            throw std::runtime_error(openssl_detail("test_cert: ASN1_STRING_set"));
-        }
+        set_asn1_string_data(octets.get(), keyid.data(), keyid.size(),
+                             "test_cert: ASN1_STRING_set");
         unsigned char* der = nullptr;
         const int len = i2d_ASN1_OCTET_STRING(octets.get(), &der);
         if (len <= 0) {
@@ -261,10 +273,8 @@ namespace
             throw std::runtime_error(
                 openssl_detail("test_cert: ASN1_OCTET_STRING_new"));
         }
-        if (ASN1_STRING_set(aki->keyid, keyid.data(),
-                            static_cast<int>(keyid.size())) != 1) {
-            throw std::runtime_error(openssl_detail("test_cert: ASN1_STRING_set"));
-        }
+        set_asn1_string_data(aki->keyid, keyid.data(), keyid.size(),
+                             "test_cert: ASN1_STRING_set");
         const ASN1_INTEGER* const issuer_serial = X509_get0_serialNumber(issuer);
         if (issuer_serial == nullptr) {
             throw std::runtime_error(
