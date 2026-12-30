@@ -1135,7 +1135,7 @@ arbitrary callsign and injecting it into the system.  However, in future work
 
 ```jsonc
 {
-  "advisories": [ // optional, not needed unless there is a problem
+  "advisories": [ // optional, not needed unless there is something to report
     {
       "advisory": {
         "reason": "revision_conflict", // two "revision 0" entries found; resubmit revision 1
