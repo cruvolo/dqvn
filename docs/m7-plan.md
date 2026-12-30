@@ -189,10 +189,10 @@ Two rules shape the plan:
 - M7 decisions in `docs/m7-decisions.md`: DQ29-DQ40, DQ43 and the follow-up
   clarifications are written; DQ41 and DQ42 remain TBD; DQ40 XML approach, DQ33
   trust-change handling, and the TQSL configuration source/caching mechanism remain
-  TBD.  Supersession marker source and superseding key detection are resolved
-  (`supercededCertificate` OID `1.3.6.1.4.1.12348.1.5` and/or CRL `Superseded`/newer
-  `notBefore`).  The attestation lives inside the encrypted QSO submission payload, not
-  as a new broadcast message.
+  TBD as issues #158-#162.  Supersession marker source and superseding key detection
+  are resolved (`supercededCertificate` OID `1.3.6.1.4.1.12348.1.5` and/or CRL
+  `Superseded`/newer `notBefore`).  The attestation lives inside the encrypted QSO
+  submission payload, not as a new broadcast message.
 - Network/client building blocks: Boost.Asio-based node and client io_contexts; M4
   connection/peer discovery/IRC/DNS fallback; M5 submission/callsign key distribution
   and `QsoRecordStore`; M6 `QslRecordStore`, signing, delivery, linking, advisories and
@@ -868,7 +868,8 @@ follow-up clarifications are listed in section 12.
   (`sides` matches `qsl.call1/2`, parallel `trust`); emitted when either side is
   non-default and always includes both sides; default `unverified` needs no advisory;
   clients accept varying advisories/store them; nodes may not agree; no timestamp for
-  now; trust-level change handling (e.g. boost from matches) TBD.  **Blocks T77, T80.**
+  now; trust-level change handling (e.g. boost from matches) TBD (#158).  **Blocks
+  T77 (#142), T80 (#144).**
 
 - **DQ34: How are attestations distributed, stored and deduplicated?**  Decided:
   inside encrypted QSO submission payload only; no separate distribution/store/dedup;
@@ -897,14 +898,15 @@ follow-up clarifications are listed in section 12.
   fields mapped to `dxcc`, `country`, `grid4`/`grid6`, `state`, `county`, `cqz`, `ituz`,
   `pota`, `sota`, `iota`, `grid4` array.  Whole-file first-pass validation fails import
   on missing/conflicting fields; award/callsign consistency uses adapted TQSL/LoTW
-  config (online vs cached-offline mechanism TBD); no offline log processing other than
-  validation and `--dry-run`; client keeps local QSO details to prevent duplicates;
-  signing as usual with attestation in ciphertext.  **Blocks T82, T83, T85, T86.**
+  config (online vs cached-offline mechanism TBD #162); no offline log processing other
+  than validation and `--dry-run`; client keeps local QSO details to prevent duplicates;
+  signing as usual with attestation in ciphertext.  **Blocks T82 (#146), T83 (#147),
+  T85 (#82), T86 (#149).**
 
 - **DQ37: How are satellite names canonicalized and updated network-wide?**  Decided:
   use adapted LoTW configuration (see DQ36) for the satellite list/aliases and
-  validation data; TQSL config source/caching mechanism TBD; unknown name fails
-  validation by default with override.  **Blocks T83, T85.**
+  validation data; TQSL config source/caching mechanism TBD (#162); unknown name fails
+  validation by default with override.  **Blocks T83 (#147), T85 (#82).**
 
 - **DQ38: How does batch/ADIF submission work on the client?**  Decided workflow:
   connect first; ADIF input; explicit my-call; whole-file validation before hashing;
@@ -920,33 +922,34 @@ follow-up clarifications are listed in section 12.
   injectable transport, worker dispatch.  **Blocks T65, T69.**
 
 - **DQ40: Which XML/gzip dependencies?**  Decided: zlib.  Open: XML parser/tokenizer
-  versus extracting needed fields via regex (TBD); recommendation is a small bounded
-  strict parser/tokenizer.  **Blocks T66, T69, T73.**
+  versus extracting needed fields via regex (TBD #159); recommendation is a small
+  bounded strict parser/tokenizer.  **Blocks T66 (#140), T69 (#134), T73 (#133).**
 
-- **DQ41: Which NAT mapping protocols and lifecycle?**  TBD (section 9.1 proposal:
-  PCP/NAT-PMP/UPnP order, lifecycle, config/defaults).  **Blocks T87-T90.**
+- **DQ41: Which NAT mapping protocols and lifecycle?**  TBD (#160; section 9.1
+  proposal: PCP/NAT-PMP/UPnP order, lifecycle, config/defaults).  **Blocks T87 (#150),
+  T88 (#151), T89 (#152), T90 (#153).**
 
-- **DQ42: How are TURN relays scoped and used?**  TBD (section 9.2 proposal; decide
-  full TURN vs deferred stub).  **Blocks T91, T92.**
+- **DQ42: How are TURN relays scoped and used?**  TBD (#161; section 9.2 proposal;
+  decide full TURN vs deferred stub).  **Blocks T91 (#154), T92 (#155).**
 
 - **DQ43: How does NAT/relay interact with discovery and advertised addresses?**
   Decided: NAT/relay addresses add to or replace the advertised address list,
-  configurable, default replace; `advertiseAddr` override remains.  **Blocks T87, T92,
-  T93.**
+  configurable, default replace; `advertiseAddr` override remains.  **Blocks T87
+  (#150), T92 (#155), T93 (#156).**
 
 ### Task list
 
 Each task includes its unit/integration tests; size is S, M or L.  Dependencies are the
-task or decision ids in parentheses.  Existing M7 issues are referenced where they
-already exist; tasks marked "new" need gh issues filed when the plan is accepted.
+task or decision ids in parentheses.  Each task is filed as a gh issue under milestone
+M7; existing issues and newly filed issue numbers are shown in the task heading.
 
 ### Phase 1: Foundations and LoTW primitives/import
 
-- **T65 (new, DQ39, M):** Generic bounded HTTPS GET client in `lib` using Boost.Beast +
+- **T65 (#139, DQ39, M):** Generic bounded HTTPS GET client in `lib` using Boost.Beast +
   Asio SSL + OpenSSL: URL parsing, TLS peer/hostname verification, SNI, CA-source
   config/Platform hook, timeouts, response caps, redirect policy, injectable transport,
   worker dispatch seam; config keys and tests with a local TLS server/mock.
-- **T66 (new, DQ40, S/M):** Add zlib dependency to Linux/macOS/Windows makefiles and CI
+- **T66 (#140, DQ40, S/M):** Add zlib dependency to Linux/macOS/Windows makefiles and CI
   dependency lists; bounded gzip decompression with expansion/ratio limits; implement
   the DQ40-chosen XML handling (bounded parser/tokenizer recommended, targeted extractor
   possible for flat CRL) with DTD/entity/oversize/deep/malformed rejection; tests.
@@ -992,13 +995,13 @@ already exist; tasks marked "new" need gh issues filed when the plan is accepted
   domain prefix and null/empty field omission, SHA-256 RSA sign/verify, attestation
   fields (leaf cert, intermediate CA chain excluding roots, `issuedAt`; no callsign-key
   fingerprint), verification result and structured errors; tests.
-- **T76 (new, DQ29, DQ34, T75, M):** QSO submission payload extension: optional
+- **T76 (#141, DQ29, DQ34, T75, M):** QSO submission payload extension: optional
   `attestation`/`attestationSig` fields inside encrypted plaintext,
   `Qso`/`create_submissions` input and output, M6 payload validator known-field/size/
   callsign-signature updates, revision semantics when attestation changes/replaces,
   update M6 tests; no separate
   attestation message/store.
-- **T77 (new, DQ30-DQ34, T69, T74, T75, T76, L):** Node QSL-time verification after
+- **T77 (#142, DQ30-DQ34, T69, T74, T75, T76, L):** Node QSL-time verification after
   payload decryption: attestation/chain/profile/QSO checks, CRL lookup/cache, DQ31
   no-QSL vs untrusted outcomes, emit/merge per-side `trust_report` advisory when either
   side is non-default with both sides included (default unverified omitted), client
@@ -1011,16 +1014,16 @@ already exist; tasks marked "new" need gh issues filed when the plan is accepted
   (`supercededCertificate` or same-callsign cert with newer `notBefore`)/revision
   signal, multiple certs/keys (one valid key at a time),
   duplicate/orphan/pending/deleted reporting, no secret output; tests.
-- **T79 (new, DQ29, DQ34, DQ35, T75, T76, T78, M):** Client attestation creation and
+- **T79 (#143, DQ29, DQ34, DQ35, T75, T76, T78, M):** Client attestation creation and
   automatic attachment to QSO submissions whenever a valid LoTW key exists for the
   current Ed25519 callsign signing key (one valid key at a time), new revision on
   attestation/superseding key change, key distribution ordering; tests.
-- **T80 (new, DQ33, DQ34, DQ36, T76, T77, S):** Protocol/config/docs updates:
+- **T80 (#144, DQ33, DQ34, DQ36, T76, T77, S):** Protocol/config/docs updates:
   `protocol.md` QSO payload attestation fields (no fingerprint, canonicalization,
   intermediates only) and `trust_report` advisory schema (both sides, non-default
   trigger), `ProtocolErrors` sync, config entries, `docs/lotw-operations.md`, README
   early-access notes; tests for updated validators.
-- **T81 (new, T65-T80, L):** LoTW integration end-to-end tests: encrypted payload
+- **T81 (#145, T65-T80, L):** LoTW integration end-to-end tests: encrypted payload
   attestation (not plaintext), automatic attestation/revision flow, QSL-time
   verification, trusted/untrusted `trust_report`, CRL status outcomes, expiry/
   supersession/rotation, restart, duplicate/conflicting advisories, no private key/
@@ -1028,17 +1031,17 @@ already exist; tasks marked "new" need gh issues filed when the plan is accepted
 
 ### Phase 3: ADIF, LoTW configuration data and batch submission
 
-- **T82 (new, DQ36, L):** Bounded ADIF 3.1.x parser and `Qso` mapping library with
+- **T82 (#146, DQ36, L):** Bounded ADIF 3.1.x parser and `Qso` mapping library with
   DQ36 fields (CALL/BAND/FREQ/MODE/date-time/RX/SAT/PROP_MODE/my-call conflict/local QTH
   conflict/award fields mapped to their keys), unknown-SAT override, first-pass
   whole-file validation/diagnostics/errors and tests.
-- **T83 (new, DQ37, T82, T65 conditional, M):** LoTW configuration-derived validation
+- **T83 (#147, DQ37, T82, T65 conditional, M):** LoTW configuration-derived validation
   data: obtain/parse/adapt the TQSL/LoTW config (online or cached-offline source
   mechanism TBD; use T65 if online) with satellite accepted names/aliases, DXCC/ITU,
   state/county/grid and award consistency tables, version/hash determinism, integration
   with ADIF validation and `Qso` satellite canonicalization; tests.  TQSL config
   mechanism blocks final source choice.
-- **T84 (new, user-requested ADIF corpus task, M):** Collect example ADIF files from
+- **T84 (#148, user-requested ADIF corpus task, M):** Collect example ADIF files from
   many sources for import testing: WSJT-X, Log4OM, N1MM, DXLab, N3FJP, fldigi, CQRLog,
   KLog, MacLoggerDX, HRD, Win-Test, Hamrs, QRZ/Club Log/eQSL exports, LoTW GABBI/tqsl
   exports and public contest/club logs; document source URL, license/permission and
@@ -1055,43 +1058,43 @@ already exist; tasks marked "new" need gh issues filed when the plan is accepted
   errors/QSLs, dry-run, auto-new-revision option (default off, M10 may change),
   reply-wait option, progress/final summary/error report; tests per M5 T31 plus new
   DQ38 cases.
-- **T86 (new, DQ36, DQ38, T82-T85, M):** ADIF/batch end-to-end tests and
+- **T86 (#149, DQ36, DQ38, T82-T85, M):** ADIF/batch end-to-end tests and
   `docs/adif-operations.md` including corpus regression, award validation/config data,
   satellite/crossband/portable callsign fixtures, error report legibility and client
   outputs; keep files under 2000 lines.
 
 ### Phase 4: NAT traversal and relays
 
-- **T87 (new, DQ41, DQ43, M):** NAT abstraction/manager, DQ43 add/replace advertised
+- **T87 (#150, DQ41, DQ43, M):** NAT abstraction/manager, DQ43 add/replace advertised
   list mode with default replace, config keys/defaults (pending DQ41), gateway
   selection, public-address validation, lease/renew/delete lifecycle, retry/backoff,
   worker/timer integration, explicit `advertiseAddr` precedence; tests with fake
   mappers.  DQ41 pending.
-- **T88 (new, DQ41, T66, T87, M):** UPnP IGD client: SSDP discovery, bounded device/
+- **T88 (#151, DQ41, T66, T87, M):** UPnP IGD client: SSDP discovery, bounded device/
   service XML parsing with target restriction, SOAP GetExternalIPAddress/Add/
   GetSpecific/Delete mapping, lease handling, malformed/forged response rejection;
   tests with fake SSDP/HTTP server.
-- **T89 (new, DQ41, T87, M):** NAT-PMP client: gateway discovery, external address and
+- **T89 (#152, DQ41, T87, M):** NAT-PMP client: gateway discovery, external address and
   TCP map, nonce/response validation, lease renewal/deletion, error/timeout handling;
   tests with mock UDP gateway.
-- **T90 (new, DQ41, T87, L):** PCP client (RFC 6887): MAP request/response, nonce,
+- **T90 (#153, DQ41, T87, L):** PCP client (RFC 6887): MAP request/response, nonce,
   options, lease/error handling, gateway discovery; tests with mock PCP server.
-- **T91 (new, DQ42, T87, L):** Node-side TURN relay client for configured server if
+- **T91 (#154, DQ42, T87, L):** Node-side TURN relay client for configured server if
   DQ42 keeps it: long-term auth, TCP allocation/RFC 6062 scope, refresh, accept/forward
   connections, release, secret handling, relayed-address advertisement; mock TURN
   server tests; no default relay.
-- **T92 (new, DQ42, DQ43, T87-T91, L):** NAT/relay end-to-end tests and
+- **T92 (#155, DQ42, DQ43, T87-T91, L):** NAT/relay end-to-end tests and
   `docs/nat-operations.md`: protocol fallback order, add/replace advertised list,
   mapping change/restart/cleanup, discovery re-registration, private/CGNAT rejection,
   no host state left by tests, operator troubleshooting.
 
 ### Phase 5: Early-access release and verification
 
-- **T93 (new, DQ43, T80, T86, T92, S/M):** Default-network and early-access audit:
+- **T93 (#156, DQ43, T80, T86, T92, S/M):** Default-network and early-access audit:
   verify `test` remains default in config/help/docs/CLI, remove/flag any main-network
   hardcoding, complete README/operator docs and known limitations (including historical
   backdating and TURN availability), run manual smoke flow on test-style local config.
-- **T94 (new, all, M):** Milestone verification: clean build `make clean && make -j16`,
+- **T94 (#157, all, M):** Milestone verification: clean build `make clean && make -j16`,
   full `make test`, CI portability check (Linux, macOS clang if available, Windows
   mingw syntax/build preparation), line/file-size/whitespace checks, and final review
   checklist.
@@ -1102,7 +1105,7 @@ the wire decisions; T85 waits for T84/T83; NAT work is independent of LoTW excep
 config/docs and the unresolved DQ41/DQ42.  No task may change M6 QSL bytes/id or the M5
 match-hash format without an explicit protocol decision and regression tests.
 
-## 12. Open Clarifications Needed
+## 12. Open Clarifications Needed (Issues #158-#162)
 
 The previous clarifications are resolved in `docs/m7-decisions.md`: DQ29 updated to
 DQ33 trust_report; both sides emitted when either is non-default and no timestamp;
@@ -1113,23 +1116,23 @@ intermediate-only chain; DQ35 filenames/unencrypted 600 and superseding-key dete
 via the marker or same-callsign cert with newer `notBefore`; DQ36/DQ37 `MY_*` mapping
 and offline log processing limited to validation and `--dry-run`; DQ38 whole-file
 validation, force-transmit and auto-new-revision default off; DQ43 default replace.
-The remaining TBDs are:
+The remaining TBDs are filed as issues:
 
-1. **Trust-level changes (DQ33):** How to handle changed trust conditions later, such
-   as a key's trust level being bumped by positively matched QSLs with trusted keys
+1. **Trust-level changes (DQ33, #158):** How to handle changed trust conditions later,
+   such as a key's trust level being bumped by positively matched QSLs with trusted keys
    (new revision, updated advisory, or node re-reporting) is TBD.
-2. **XML parsing approach (DQ40):** Decide whether to implement a small bounded XML
-   parser/tokenizer (plan recommendation) or targeted regex extraction for the CRL page
-   and `.tbk` XML, including entity/encoding handling.
-3. **NAT decisions (DQ41/DQ42):** DQ41 protocol support/order, enable/opt-in default,
-   renewal/retry policy, external address validation and client participation; DQ42
-   whether full TURN TCP relay is in M7 or deferred, and relay credentials/config.
+2. **XML parsing approach (DQ40, #159):** Decide whether to implement a small bounded
+   XML parser/tokenizer (plan recommendation) or targeted regex extraction for the CRL
+   page and `.tbk` XML, including entity/encoding handling.
+3. **NAT decisions (DQ41 #160 / DQ42 #161):** DQ41 protocol support/order, enable/opt-in
+   default, renewal/retry policy, external address validation and client participation;
+   DQ42 whether full TURN TCP relay is in M7 or deferred, and relay credentials/config.
    DQ43's default is fixed to replace on the advertised IP/port list, overridable by
    `advertiseAddr`.
-4. **TQSL configuration data source/caching (DQ36/DQ37):** The TQSL config file may be
-   an online operation or cached offline; that mechanism and how the adapted data is
-   distributed/validated is still TBD.  Offline log processing is limited to validation
-   and `--dry-run`.
+4. **TQSL configuration data source/caching (DQ36/DQ37, #162):** The TQSL config file
+   may be an online operation or cached offline; that mechanism and how the adapted
+   data is distributed/validated is still TBD.  Offline log processing is limited to
+   validation and `--dry-run`.
 
 ## 13. Test Plan
 
