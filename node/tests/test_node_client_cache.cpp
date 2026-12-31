@@ -709,7 +709,7 @@ CPPUNIT_TEST_SUITE_REGISTRATION(ClientCacheSuite);
 // ClientHelloValidationSuite: an inbound client hello must prove its key
 // ---------------------------------------------------------------------------
 // The node validates a clientHello_v1 exactly as it validates a nodeHello_v1:
-// the payload must be well formed, its publicKey must parse as an Ed25519 PEM,
+// the payload must be well formed, its publicKey must parse as a P-384 PEM,
 // and the frame's signature must verify against the key the client is pinned
 // to (or, on first contact, the key it presents).  Before the fix the client
 // branch accepted any client hello -- it never parsed the PEM, never checked

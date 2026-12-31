@@ -22,7 +22,7 @@ namespace dqvn::crypto
     class X509Certificate;
 
     // The algorithm() string of the only identity algorithm.  Node keys,
-    // client keys, and callsign keys are all Ed25519; RSA is for LoTW
+    // client keys, and callsign keys are all P-384; RSA is for LoTW
     // certificates only and is never an identity key.  A caller that holds a
     // key of an unspecified make (the hello validator, the handshake loaders)
     // tests KeyPair::algorithm() against this value, so every check agrees on
@@ -31,8 +31,9 @@ namespace dqvn::crypto
     constexpr const char* kIdentityAlgorithm = "p384";
 
     // A public/private keypair, the base of the library's signing identities.
-    // The concrete subclasses are Ed25519KeyPair (raw 32-byte keys, as used
-    // throughout the POC) and RsaKeyPair (DER-encoded keys).  A keypair may
+    // The concrete subclasses are P384KeyPair (the identity algorithm,
+    // DER-encoded secp384r1 keys), RsaKeyPair (DER-encoded LoTW keys), and the
+    // legacy Ed25519KeyPair (raw 32-byte keys, pending removal).  A keypair may
     // hold only the public key (as loaded from a public-key PEM): such an
     // object can verify signatures but sign() throws std::runtime_error.
     //
@@ -53,22 +54,23 @@ namespace dqvn::crypto
         KeyPair(const KeyPair&) = default;
         KeyPair& operator=(const KeyPair&) = default;
 
-        // Algorithm identifier: "ed25519" or "rsa".
+        // Algorithm identifier: "p384" for the identity algorithm, "rsa" for LoTW,
+        // and "ed25519" only on the legacy Ed25519KeyPair.
         virtual std::string algorithm() const = 0;
 
         // True if a private key is present (i.e. this object can sign).
         virtual bool has_private() const = 0;
 
         // The size of the key in bits, matching libcrypto's EVP_PKEY_bits():
-        // 256 for Ed25519, the RSA modulus size (2048..4096 as generated,
+        // 384 for P-384, the RSA modulus size (2048..4096 as generated,
         // 1024..4096 when loaded) for RSA.
         virtual unsigned int bits() const = 0;
 
         // The public key, and the private key if present.  The byte
-        // representation is subclass-specific: raw 32-byte keys for Ed25519,
-        // DER (SPKI for the public, PKCS#8 for the private) for RSA.
-        // private_key() throws std::runtime_error when only the public key is
-        // held.
+        // representation is subclass-specific: DER for P-384 and RSA (SPKI for
+        // the public key and the subclass's private-key DER), raw 32-byte keys
+        // for the legacy Ed25519KeyPair.  private_key() throws
+        // std::runtime_error when only the public key is held.
         virtual std::vector<uint8_t> public_key() const = 0;
         virtual std::vector<uint8_t> private_key() const = 0;
 
@@ -100,11 +102,11 @@ namespace dqvn::crypto
 
         // --- fingerprint -----------------------------------------------------
 
-        // SHA-256 of the key's raw public-key byte form: the raw 32-byte key for
-        // Ed25519, the raw modulus for RSA.  The byte form that is hashed differs
-        // per subclass, so the digest differs per subclass by construction, but
-        // both are taken from public key material only and neither needs the
-        // private key.
+        // SHA-256 of the key's raw public-key byte form: the normalized 49-byte SEC1
+        // compressed point for P-384, the raw 32-byte key for Ed25519, the raw
+        // modulus for RSA.  The byte form that is hashed differs per subclass,
+        // so the digest differs per subclass by construction, but all are taken
+        // from public key material only and none needs the private key.
         //
         // fingerprint_bytes() is the full 256-bit digest.  fingerprint_int() is
         // its first 64 bits, and fingerprint() renders those 64 bits.  The

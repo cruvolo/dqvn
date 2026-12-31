@@ -1009,7 +1009,7 @@ CPPUNIT_TEST_SUITE_REGISTRATION(NodeHelloTofuSuite);
 // ---------------------------------------------------------------------------
 // NodeHelloPublicKeySuite: the identity algorithm of a hello's publicKey
 // ---------------------------------------------------------------------------
-// Ed25519 is the only identity algorithm.  A hello whose publicKey is empty,
+// P-384 is the only identity algorithm.  A hello whose publicKey is empty,
 // not parseable, truncated, corrupted, or a valid PEM of another algorithm
 // (RSA is for LoTW certificates only) must be refused without any response:
 // the connection is closed immediately, no error_v1 or goodbye_v1 is sent, the

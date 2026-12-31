@@ -570,7 +570,7 @@ namespace dqvn::config
         static std::string resolve_placeholders(const std::string& value);
 
         // If nodeId is empty, generate a fresh node identity (a node id, "N_"
-        // followed by random alphanumerics, plus an Ed25519 keypair) and persist
+        // followed by random alphanumerics, plus a P-384 keypair) and persist
         // via save_identity().  The id is namespaced by component kind so a
         // client can never claim it (see Identity.h).  Requires Log to be
         // initialized before calling.  Throws on file errors.

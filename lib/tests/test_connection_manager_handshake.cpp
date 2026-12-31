@@ -1574,10 +1574,10 @@ OutboundHandshakeSuite::testHelloMalformedPublicKeySendsErrorV1()
 {
     using namespace dqvn;
 
-    // A publicKey that is present but is not a parseable Ed25519 PEM is the
+    // A publicKey that is present but is not a parseable P-384 PEM is the
     // same refusal as an empty one: the payload, not the protocol, is at
     // fault, and the loader's std::runtime_error must not escape the read
-    // handler.  Ed25519 is the only identity algorithm, so a truncated or
+    // handler.  P-384 is the only identity algorithm, so a truncated or
     // corrupted PEM is refused rather than tried as another key type.
     LoopbackListener listener;
     ComponentState server_state = make_state("N_peergarbagekey1");
@@ -1631,10 +1631,10 @@ OutboundHandshakeSuite::testHelloRsaPublicKeySendsErrorV1()
 {
     using namespace dqvn;
 
-    // A well-formed RSA SubjectPublicKeyInfo PEM is not an Ed25519 PEM, and RSA
+    // A well-formed RSA SubjectPublicKeyInfo PEM is not a P-384 PEM, and RSA
     // is for LoTW certificates only, never an identity key.  The dialer's
     // algorithm-agnostic loader can read it (task 33 moved the hello load off
-    // the Ed25519-only loader), so the refusal must come from the shared
+    // the identity-only loader), so the refusal must come from the shared
     // identity-algorithm rule the payload validator also applies, not from the
     // loader failing to parse the body.  The report is still 108 and the detail
     // still names the rule, exactly as before the refactor.

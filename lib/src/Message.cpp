@@ -685,17 +685,17 @@ invalid_msg_id_detail(const std::string& value)
 // and a peer that later presents the real key for that fingerprint would be
 // rejected, or worse, a forged fingerprint would shadow a real key.
 //
-// Ed25519 is the only identity algorithm: node keys, client keys, and callsign
-// keys are all Ed25519 SPKI PEMs.  RSA keys exist for LoTW certificates only
+// P-384 is the only identity algorithm: node keys, client keys, and callsign
+// keys are all P-384 SPKI PEMs.  RSA keys exist for LoTW certificates only
 // and are never an identity key, so an RSA PEM here is as invalid as an empty
 // one.  The check parses with the algorithm-agnostic loader the handshake uses
 // and tests the parsed key's algorithm() against crypto::kIdentityAlgorithm,
 // the shared value that says what may be an identity key, so validation cannot
 // accept an algorithm that the signature check would later refuse (task 33).
 // The loader throws std::invalid_argument for an algorithm it does not
-// implement and std::runtime_error for a PEM libcrypto cannot parse at all; a
-// well-formed PEM of another implemented algorithm (RSA) parses and is refused
-// by the algorithm test instead.
+// implement (including Ed25519) and std::runtime_error for a PEM libcrypto
+// cannot parse at all; a well-formed PEM of another implemented algorithm
+// (RSA) parses and is refused by the algorithm test instead.
 //
 // Returns an empty string when the pair is consistent.
 std::string
@@ -1667,7 +1667,7 @@ validate_qso_submission_payload(const QsoSubmissionPayload& payload,
             + "\" names no callsign signing key known to this node";
     }
 
-    // signature: an Ed25519 callsign signature, always 64 bytes.
+    // signature: a callsign signature, always 64 bytes.
     if (payload.signature.empty())
         return prefix + "signature is empty";
     if (!decode_submission_field("signature", payload.signature, bytes, error))

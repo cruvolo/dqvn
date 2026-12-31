@@ -764,7 +764,7 @@ namespace dqvn
         // Populated when known.  Required when the request was by id; absent
         // for a callsign response because callsign keys have no component id.
         std::string id;
-        // The public key as a SubjectPublicKeyInfo PEM string.  Ed25519 is
+        // The public key as a SubjectPublicKeyInfo PEM string.  P-384 is
         // the only identity algorithm; RSA is refused.
         std::string publicKey;
     };

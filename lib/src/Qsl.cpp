@@ -995,7 +995,7 @@ advisory_from_canonical_json(const nlohmann::json& advisory)
     return result;
 }
 
-// Decode a wire base64 signature into `out` and require the 64-byte Ed25519
+// Decode a wire base64 signature into `out` and require the 64-byte callsign
 // signature length.  Returns false for invalid base64 or a wrong length;
 // callers treat that as a failed signature verification rather than an error.
 bool

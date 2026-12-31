@@ -33,7 +33,7 @@ namespace dqvn
     //
     // A key is held as its algorithm's PEM and is handed out as the abstract
     // crypto::KeyPair, so the store names no concrete key type: what a callsign
-    // key is (an Ed25519 key today, per crypto::kIdentityAlgorithm) is the
+    // key is (a P-384 key today, per crypto::kIdentityAlgorithm) is the
     // crypto layer's to decide, and a caller that needs the algorithm asks the
     // key for it.  A file that holds a key of another algorithm is refused
     // rather than handed out, because a submission signed with it could not be

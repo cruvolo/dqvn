@@ -547,7 +547,7 @@ EstablishedMessageHandler::handle_frame(const std::string& frame)
             // the caller, so it must be an identity algorithm.  The loader that
             // produced it accepts RSA for LoTW certificates, which is never an
             // identity key; refusing it here keeps the same behavior the
-            // Ed25519-only loader had (tasks 33, 34).
+            // identity-only loader had (tasks 33, 34).
             if (peer_key_->algorithm() != crypto::kIdentityAlgorithm)
                 throw std::invalid_argument(
                     "peer public key is a " + peer_key_->algorithm()

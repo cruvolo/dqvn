@@ -48,7 +48,7 @@ namespace {
 // Load the public key a hello presents.  A PEM that does not parse, or that
 // holds another algorithm, is the payload's fault and is reported as
 // ERR_PAYLOAD_INVALID -- the code the listening node uses for the same frame --
-// rather than escaped as the loader's unnumbered standard exception.  Ed25519
+// rather than escaped as the loader's unnumbered standard exception.  P-384
 // is the only identity algorithm (crypto::kIdentityAlgorithm); RSA is for LoTW
 // certificates only.  The load is algorithm-agnostic so a well-formed RSA PEM
 // parses far enough to be refused for its algorithm rather than for its bytes,
@@ -1883,7 +1883,7 @@ OutboundConnectionManager::send_message(const Message& msg,
                 // A relay is signed by its originator's identity key, so the
                 // cached key must be an identity algorithm.  RSA is for LoTW
                 // certificates and is never one; refuse it exactly as the
-                // Ed25519-only loader did, which reaches the corrupt-state
+                // identity-only loader did, which reaches the corrupt-state
                 // handling below (task 33).
                 if (loaded_originator_key->algorithm() != crypto::kIdentityAlgorithm)
                     throw std::invalid_argument(
@@ -2109,7 +2109,7 @@ OutboundConnectionManager::parse_hello_response(const std::string& line,
     // Validate the message (signature, timestamps, payload semantics) before
     // any of its contents is compared against the local network parameters.
     // The presented key is loaded first and on its own, so a malformed or
-    // non-Ed25519 PEM is reported as the payload error it is (108) and does
+    // non-P-384 PEM is reported as the payload error it is (108) and does
     // not escape as an unnumbered loader exception.  Everything
     // msg.validate_incoming() throws already carries the code for the rule it
     // broke -- signature 107, payload semantics 108, timestamps and clock 102-105

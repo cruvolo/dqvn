@@ -3920,7 +3920,7 @@ main(int argc, char* argv[])
 
     // On first startup the client has no identity: clientId and clientKeyPair
     // are null in the default configuration.  Generate a random alphanumeric ID
-    // and an Ed25519 signing keypair, persist them to the config file
+    // and a P-384 signing keypair, persist them to the config file
     // (preserving comments via save_identity()), and log what was generated.
     // This runs after Log::init() so the log message goes to the configured
     // log sink (stdout by default), not stderr.
