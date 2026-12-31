@@ -28,7 +28,7 @@ namespace dqvn::crypto
     // tests KeyPair::algorithm() against this value, so every check agrees on
     // what may be an identity key.  A separate decision would widen the rule;
     // until then there is one algorithm and one value.
-    constexpr const char* kIdentityAlgorithm = "ed25519";
+    constexpr const char* kIdentityAlgorithm = "p384";
 
     // A public/private keypair, the base of the library's signing identities.
     // The concrete subclasses are Ed25519KeyPair (raw 32-byte keys, as used

@@ -826,13 +826,13 @@ void
 ClientHelloValidationSuite::testWhitespacePublicKeyRejected()
 {
     expect_public_key_rejected("  \t  ",
-                               "is not a valid Ed25519 public key PEM");
+                               "is not a valid P-384 public key PEM");
 }
 
 void
 ClientHelloValidationSuite::testGarbagePublicKeyRejected()
 {
-    expect_public_key_rejected("x", "is not a valid Ed25519 public key PEM");
+    expect_public_key_rejected("x", "is not a valid P-384 public key PEM");
 }
 
 // A payload with no publicKey field at all is refused while the frame is
@@ -879,7 +879,7 @@ ClientHelloValidationSuite::testTruncatedPemRejected()
 {
     const std::string pem = test_keypair()->public_key_pem();
     expect_public_key_rejected(pem.substr(0, pem.size() / 2),
-                               "is not a valid Ed25519 public key PEM");
+                               "is not a valid P-384 public key PEM");
 }
 
 void
@@ -892,7 +892,7 @@ ClientHelloValidationSuite::testCorruptedPemBodyRejected()
     CPPUNIT_ASSERT(body != std::string::npos);
     CPPUNIT_ASSERT(body + 5 < pem.size());
     pem[body + 5] = '@';
-    expect_public_key_rejected(pem, "is not a valid Ed25519 public key PEM");
+    expect_public_key_rejected(pem, "is not a valid P-384 public key PEM");
 }
 
 void
@@ -904,8 +904,8 @@ ClientHelloValidationSuite::testRsaPublicKeyRejected()
     static const std::string rsa_pem =
         dqvn::crypto::RsaKeyPair::generate().public_key_pem();
     expect_public_key_rejected(rsa_pem,
-                               "is not a valid Ed25519 public key PEM "
-                               "(Ed25519 is the only identity algorithm; "
+                               "is not a valid P-384 public key PEM "
+                               "(P-384 is the only identity algorithm; "
                                "RSA is for LoTW certificates only)");
 }
 

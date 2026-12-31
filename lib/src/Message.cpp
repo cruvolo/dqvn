@@ -708,16 +708,16 @@ invalid_public_key_fingerprint_detail(const char* msg_type,
     const std::string field = std::string(msg_type) + ": " + key_field;
     if (pem.empty())
         return field + " is empty";
-    const std::string rule = " (Ed25519 is the only identity algorithm; RSA is "
+    const std::string rule = " (P-384 is the only identity algorithm; RSA is "
                              "for LoTW certificates only): ";
     std::unique_ptr<crypto::KeyPair> key;
     try {
         key = crypto::KeyPair::load_public_key_pem(pem);
     } catch (const std::exception& e) {
-        return field + " is not a valid Ed25519 public key PEM" + rule + e.what();
+        return field + " is not a valid P-384 public key PEM" + rule + e.what();
     }
     if (key->algorithm() != crypto::kIdentityAlgorithm)
-        return field + " is not a valid Ed25519 public key PEM" + rule
+        return field + " is not a valid P-384 public key PEM" + rule
                + "the key is a " + key->algorithm() + " key";
 
     const std::string fp_field =

@@ -167,7 +167,7 @@ resolve_key(const Hash256& fingerprint,
     if (key->algorithm() != crypto::kIdentityAlgorithm) {
         return fail(result, QslPairValidationReason::invalid_key,
                     side + ".publicKeyFingerprint",
-                    "callsign signing key is not an Ed25519 key");
+                    "callsign signing key is not a P-384 key");
     }
     return true;
 }

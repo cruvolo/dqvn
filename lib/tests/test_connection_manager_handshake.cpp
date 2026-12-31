@@ -1613,7 +1613,7 @@ OutboundHandshakeSuite::testHelloMalformedPublicKeySendsErrorV1()
         log.find("[108]") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal names the unparseable publicKey: " + log,
-        log.find("not a valid Ed25519 public key PEM") != std::string::npos);
+        log.find("not a valid P-384 public key PEM") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE("the manager answered the refused hello",
                            reply.received);
     CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.msg_type);

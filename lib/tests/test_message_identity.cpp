@@ -72,12 +72,12 @@ class MessageIdentitySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSeenByAcceptsClientOriginator);
     CPPUNIT_TEST(testMalformedSeenByRefused);
     CPPUNIT_TEST(testNodeHelloRequiresNodeId);
-    CPPUNIT_TEST(testNodeHelloPublicKeyMustBeEd25519);
+    CPPUNIT_TEST(testNodeHelloPublicKeyMustBeP384);
     CPPUNIT_TEST(testHelloFingerprintMustMatchPublicKey);
     CPPUNIT_TEST(testFingerprintRequiredWhereverTheKeyIs);
     CPPUNIT_TEST(testHelloPublicKeyAlgorithmPolicyAgreesWithHandshake);
     CPPUNIT_TEST(testClientHelloRequiresClientId);
-    CPPUNIT_TEST(testClientHelloPublicKeyMustBeEd25519);
+    CPPUNIT_TEST(testClientHelloPublicKeyMustBeP384);
     CPPUNIT_TEST(testDiscoveryRespRequiresNodeIds);
     CPPUNIT_TEST_SUITE_END();
 
@@ -91,12 +91,12 @@ public:
     void testSeenByAcceptsClientOriginator();
     void testMalformedSeenByRefused();
     void testNodeHelloRequiresNodeId();
-    void testNodeHelloPublicKeyMustBeEd25519();
+    void testNodeHelloPublicKeyMustBeP384();
     void testHelloFingerprintMustMatchPublicKey();
     void testFingerprintRequiredWhereverTheKeyIs();
     void testHelloPublicKeyAlgorithmPolicyAgreesWithHandshake();
     void testClientHelloRequiresClientId();
-    void testClientHelloPublicKeyMustBeEd25519();
+    void testClientHelloPublicKeyMustBeP384();
     void testDiscoveryRespRequiresNodeIds();
 };
 
@@ -332,7 +332,7 @@ MessageIdentitySuite::testClientHelloRequiresClientId()
 }
 
 void
-MessageIdentitySuite::testNodeHelloPublicKeyMustBeEd25519()
+MessageIdentitySuite::testNodeHelloPublicKeyMustBeP384()
 {
     const std::string valid_pem = dqvn_test::test_public_key_pem();
 
@@ -369,11 +369,11 @@ MessageIdentitySuite::testNodeHelloPublicKeyMustBeEd25519()
     };
     const std::vector<Case> cases = {
         {"empty", "", "is empty"},
-        {"whitespace", "  \n\t  ", "not a valid Ed25519 public key PEM"},
-        {"garbage", "not a pem", "not a valid Ed25519 public key PEM"},
-        {"truncated", truncated, "not a valid Ed25519 public key PEM"},
-        {"corrupted body", corrupted, "not a valid Ed25519 public key PEM"},
-        {"rsa", rsa_pem, "not a valid Ed25519 public key PEM"},
+        {"whitespace", "  \n\t  ", "not a valid P-384 public key PEM"},
+        {"garbage", "not a pem", "not a valid P-384 public key PEM"},
+        {"truncated", truncated, "not a valid P-384 public key PEM"},
+        {"corrupted body", corrupted, "not a valid P-384 public key PEM"},
+        {"rsa", rsa_pem, "not a valid P-384 public key PEM"},
     };
 
     for (const Case& c : cases) {
@@ -633,14 +633,14 @@ MessageIdentitySuite::testHelloPublicKeyAlgorithmPolicyAgreesWithHandshake()
     c.id = "C_client1";
     c.userAgent = "dqvn/0.3.0";
 
-    // A valid Ed25519 SPKI PEM is an identity key: both hello types accept it.
-    const std::string ed_pem = dqvn_test::test_public_key_pem();
-    n.publicKey = ed_pem;
+    // A valid P-384 SPKI PEM is an identity key: both hello types accept it.
+    const std::string identity_pem = dqvn_test::test_public_key_pem();
+    n.publicKey = identity_pem;
     n.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
-    c.publicKey = ed_pem;
+    c.publicKey = identity_pem;
     c.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
-    CPPUNIT_ASSERT_MESSAGE("node hello refused a valid Ed25519 key", n.validate().empty());
-    CPPUNIT_ASSERT_MESSAGE("client hello refused a valid Ed25519 key", c.validate().empty());
+    CPPUNIT_ASSERT_MESSAGE("node hello refused a valid P-384 key", n.validate().empty());
+    CPPUNIT_ASSERT_MESSAGE("client hello refused a valid P-384 key", c.validate().empty());
 
     // A genuine RSA SubjectPublicKeyInfo PEM is well formed and loads, but RSA
     // is not an identity algorithm (it is for LoTW certificates).  Both hello
@@ -683,7 +683,7 @@ MessageIdentitySuite::testHelloPublicKeyAlgorithmPolicyAgreesWithHandshake()
 }
 
 void
-MessageIdentitySuite::testClientHelloPublicKeyMustBeEd25519()
+MessageIdentitySuite::testClientHelloPublicKeyMustBeP384()
 {
     dqvn::ClientHelloPayload p;
     p.id = "C_client1";
@@ -699,7 +699,7 @@ MessageIdentitySuite::testClientHelloPublicKeyMustBeEd25519()
 
     p.publicKey = "not a pem";
     const std::string error = p.validate();
-    CPPUNIT_ASSERT(error.find("not a valid Ed25519 public key PEM")
+    CPPUNIT_ASSERT(error.find("not a valid P-384 public key PEM")
                    != std::string::npos);
 
     const dqvn::ComponentState state = make_test_state("C_client1");

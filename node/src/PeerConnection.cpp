@@ -70,7 +70,7 @@ namespace
         if (key.algorithm() != dqvn::crypto::kIdentityAlgorithm)
             throw std::invalid_argument(
                 "hello public key is a " + key.algorithm()
-                + " key; Ed25519 is the only identity algorithm");
+                + " key; P-384 is the only identity algorithm");
     }
 
     // Fill a discovery entry's key and its fingerprint from a cached public-key
@@ -1881,7 +1881,7 @@ PeerConnection::send_message(const Message& msg,
                     throw std::invalid_argument(
                         "cached public key is a "
                         + loaded_originator_key->algorithm()
-                        + " key; Ed25519 is the only identity algorithm");
+                        + " key; P-384 is the only identity algorithm");
                 signing_key = loaded_originator_key.get();
             }
         } catch (const std::exception& e) {

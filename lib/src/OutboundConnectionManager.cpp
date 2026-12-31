@@ -64,12 +64,12 @@ load_hello_public_key(const std::string& pem, const std::string& from_id)
     } catch (const std::exception& e) {
         throw ProtocolException(ERR_PAYLOAD_INVALID,
             "hello from " + from_id + " has a publicKey that is not a valid "
-            "Ed25519 public key PEM: " + e.what());
+            "P-384 public key PEM: " + e.what());
     }
     if (key->algorithm() != crypto::kIdentityAlgorithm) {
         throw ProtocolException(ERR_PAYLOAD_INVALID,
             "hello from " + from_id + " has a publicKey that is a "
-            + key->algorithm() + " key; Ed25519 is the only identity algorithm "
+            + key->algorithm() + " key; P-384 is the only identity algorithm "
             "(RSA is for LoTW certificates only)");
     }
     return key;
@@ -1889,7 +1889,7 @@ OutboundConnectionManager::send_message(const Message& msg,
                     throw std::invalid_argument(
                         "cached public key is a "
                         + loaded_originator_key->algorithm()
-                        + " key; Ed25519 is the only identity algorithm");
+                        + " key; P-384 is the only identity algorithm");
                 signing_key = loaded_originator_key.get();
             }
         } catch (const std::exception& e) {
