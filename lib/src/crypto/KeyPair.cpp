@@ -8,6 +8,7 @@
 #include "Bytes.h"
 #include "Util.h"
 #include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 #include "crypto/RsaKeyPair.h"
 #include "crypto/Sha256.h"
 #include "crypto/X509Certificate.h"
@@ -233,12 +234,37 @@ namespace dqvn::crypto
 
         // Convert a parsed private EVP_PKEY into the matching KeyPair
         // subclass.  RSA keys go through RsaKeyPair's DER constructor, which
-        // enforces the 1024..4096-bit ingest range; Ed25519 keys are passed to
-        // the raw-key constructor, which validates the 32-byte length.
+        // enforces the 1024..4096-bit ingest range; EC keys go through
+        // P384KeyPair's DER constructor, which pins the curve to secp384r1;
+        // Ed25519 keys are passed to the raw-key constructor, which validates
+        // the 32-byte length.
         std::unique_ptr<KeyPair>
         key_pair_from_private_pkey(EVP_PKEY* pkey)
         {
             const int id = EVP_PKEY_id(pkey);
+            if (id == EVP_PKEY_EC) {
+                unsigned char* der = nullptr;
+                const int len = i2d_PrivateKey(pkey, &der);
+                if (len <= 0 || der == nullptr) {
+                    if (der != nullptr)
+                        OPENSSL_free(der);
+                    EVP_PKEY_free(pkey);
+                    throw std::runtime_error(KeyPair::openssl_error(
+                        "crypto::KeyPair: i2d_PrivateKey failed"));
+                }
+                std::vector<uint8_t> priv(der, der + len);
+                OPENSSL_free(der);
+                EVP_PKEY_free(pkey);
+                try {
+                    std::unique_ptr<KeyPair> key =
+                        std::make_unique<P384KeyPair>(priv);
+                    cleanse_bytes(priv);
+                    return key;
+                } catch (...) {
+                    cleanse_bytes(priv);
+                    throw;
+                }
+            }
             if (id == EVP_PKEY_ED25519) {
                 std::size_t len = 0;
                 if (EVP_PKEY_get_raw_private_key(pkey, nullptr, &len) <= 0) {
@@ -290,7 +316,7 @@ namespace dqvn::crypto
             EVP_PKEY_free(pkey);
             throw std::invalid_argument(
                 "crypto::KeyPair::load_private_key_pem: unsupported key algorithm "
-                + key_algorithm_name(id) + " (supported: ed25519, rsa)");
+                + key_algorithm_name(id) + " (supported: ed25519, p384, rsa)");
         }
 
         // Extract a raw Ed25519 public key from a parsed EVP_PKEY for generic
