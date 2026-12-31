@@ -47,13 +47,26 @@ from its header `src`, or whose ID is in the other namespace, is refused.  IDs
 appear in the `src`, `dest`, `sourceRoute`, and `seenBy` header fields and in
 `msgId`.
 
-An identity public key travels as an Ed25519 SubjectPublicKeyInfo PEM.  Ed25519
-is the only identity algorithm: node keys, client keys, and callsign keys are
-all Ed25519.  RSA keys are used for LoTW certificates only and are never an
-identity key, so a hello whose `publicKey` is empty, not parseable, or an
-algorithm other than Ed25519 is refused exactly as any other invalid hello:
-the connection is closed immediately without an `error_v1` or `goodbye_v1`, and
-the reason is logged (see "Connection sequence").
+An identity public key travels as a P-384 (secp384r1) SubjectPublicKeyInfo PEM.  P-384 is
+the only identity algorithm: node keys, client keys, and callsign keys are all P-384.  RSA
+keys are used for LoTW certificates only and are never an identity key, so a hello whose
+`publicKey` is empty, not parseable, or an algorithm other than P-384 is refused exactly as
+any other invalid hello: the connection is closed immediately without an `error_v1` or
+`goodbye_v1`, and the reason is logged (see "Connection sequence").
+
+A key reference on the wire is a fingerprint: base64url of the 32-byte SHA-256 digest of
+the key's normalized 49-byte SEC1 compressed public-key point, always 43 characters.
+Every P-384 key must be normalized to this form before fingerprinting, regardless of
+whether its PEM/SPKI carries the compressed or uncompressed point.  The fingerprint is
+over the 49-byte SEC1 value only.
+
+A signature is the fixed 96-byte IEEE P1363 `r||s` form.  On the wire and in storage it is
+base64url, always 128 characters.  Signatures are low-S canonicalized: the signer emits
+`s <= n/2` (replacing `s` with `n - s` when it is larger), and the verifier rejects any
+signature with `s > n/2`, where `n` is the secp384r1 curve order.  Signing is always
+deterministic, using the OpenSSL `nonce-type:1` signature parameter; there is no
+random-nonce option.  DER is used only for key storage and PEM serialization (SPKI public
+keys and PKCS#8 private keys), never for signatures on the wire or in storage.
 
 ### Framing
 
@@ -388,8 +401,8 @@ without another wire format change.
   "userAgent": "dqvn-node v0.0.1",
   "comment": "Welcome to DQVN node, administered by CALLSIGN; see qrz.com for contact info",
   "listeningOn": [ "129.21.3.103:16230", "[2600:0420:f5:59::73]:16230" ],
-  "publicKey": <PEM base64>,
-  "publicKeyFingerprint": <base64>,
+  "publicKey": <P-384 SPKI PEM>,
+  "publicKeyFingerprint": <base64url fingerprint, 43 chars>,
   "shardBitmask": 61440,   /* 0xF000: the top four bits of the hash */
   "shardValue": 16384,     /* 0x4000: those bits read 0100 */
   "networkParams": {
@@ -439,8 +452,8 @@ never relayed: only the component it names as `src` may send it.
   "id": "<id>",
   "userAgent": "dqvn-client v0.0.1",
   "comment": "operated by CALLSIGN"
-  "publicKey": <PEM base64>,
-  "publicKeyFingerprint": <base64>,
+  "publicKey": <P-384 SPKI PEM>,
+  "publicKeyFingerprint": <base64url fingerprint, 43 chars>,
 }
 ```
 
@@ -652,8 +665,8 @@ reply and must not be left waiting for one.
       "userAgent": "dqvn_node v0.0.1",
       "comment": "administered by CALLSIGN",
       "listeningOn": [ "129.21.3.103:16230", "[2600:0420:f5:59::73]:16230" ],
-      "publicKey": <PEM base64>,
-      "publicKeyFingerprint": <base64>,
+      "publicKey": <P-384 SPKI PEM>,
+      "publicKeyFingerprint": <base64url fingerprint, 43 chars>,
       "shardBitmask": 61440,   /* 0xF000: the top four bits of the hash */
       "shardValue": 16384      /* 0x4000: those bits read 0100 */
     },
@@ -662,8 +675,8 @@ reply and must not be left waiting for one.
       "userAgent": "dqvn_node v0.0.1",
       "comment": "administered by CALLSIGN",
       "listeningOn": [ "129.21.3.104:16230", "[2600:0420:f5:59::88]:16230" ],
-      "publicKey": <PEM base64>,
-      "publicKeyFingerprint": <base64>,
+      "publicKey": <P-384 SPKI PEM>,
+      "publicKeyFingerprint": <base64url fingerprint, 43 chars>,
       "shardBitmask": 61440,   /* 0xF000 */
       "shardValue": 32768      /* 0x8000: those bits read 1000 */
     },
@@ -771,14 +784,15 @@ messages.
 
 ```json
 {
-  "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAPsXiVKmWtX/ovCIwymtFoEtzuDthWKq+CknOawA7wSI=\n-----END PUBLIC KEY-----\n",
-  "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
+  "publicKey": "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAETLXNkn6fAfCfOnrZfXohqz0dRL1woszz\ndMvUS+WASaO4hgQNbW0gBebzfs1XyQVTnxHe3JF82Or8y/j89Wqj8ZTuAyrRcgBT\nAlulln09lTVew9Lfi0I/jScBnop4/8ng\n-----END PUBLIC KEY-----\n",
+  "publicKeyFingerprint": "F0naEy4EyIpqzAThTozb5Gptc24eCJPqpYREMvqj1rs"
 }
 ```
 
 The key and the fingerprint must agree. See `fingerprint_wire()` for how `publicKeyFingerprint` is generated.
-`publicKey` must be a public-key type PEM of the only identity algorithm (Ed25519).  This is validated by the
-receiving node before accepting or relaying the message.
+`publicKey` must be a P-384 SubjectPublicKeyInfo PEM; a key of any other algorithm is refused.
+`publicKeyFingerprint` is the 43-character wire fingerprint (SHA-256 of the key's normalized 49-byte SEC1
+compressed point). These are validated by the receiving node before accepting or relaying the message.
 
 A node keeps the keys it accepts, so a later `qsoSubmission_v1` naming a fingerprint can be resolved to the
 correct key.
@@ -800,7 +814,7 @@ refusing it at once.
   "revision": 0,
   "payload": "fk7EE-IMIZCij0mEm_-t8A:m2oNs01....hx3IASBCAo:DJDPQqUndudZ4tvB1M37Bg",
   "keypart": "dn--DOZ55eIj1W7U-NnSi0nBYJZahoaYctDQJwVYzPs",
-  "signature": "9TAJ4IoXiQtSO8FOuaXO0b9d8OrleAL0Ay7cCXGUVOKAomvzMcCBVsyhw1TW-XEPBmlPnZsUqIShlAzWQnkSCg",
+  "signature": "Dn5WD5Hp4axU1WbQf2gn3RNkuis1wU7z30p7JdpSW9G8F5Ge7_UuqvBViWik-MXcQBJpzSGnmz_XP24ImAriKGsc7IRMChaagbm5UP68QkDA0ouDnSIz5E7Av7_0YVEt",
   "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
 }
 ```
@@ -1046,9 +1060,9 @@ must be represented as strings.
 | `advisories` | no | Array of advisory entries, each with its own `signedBy`. |
 | `updatedAt` | no | Delivering node's stored last-update time for the record, positive Unix seconds.  Required on frames a node delivers to a client; optional on node-to-node frames. |
 
-Each `signedBy` entry has only `id` (node id), `publicKeyFingerprint` (base64url,
-32-byte SHA-256 fingerprint of that node's identity key), and `signature` (base64url
-of the signature).
+Each `signedBy` entry has only `id` (node id), `publicKeyFingerprint` (base64url fingerprint of that node's
+identity key), and `signature` (base64url of the fixed signature).  A `signedBy` entry inside an advisory uses
+the same fields and encoding.
 
 `qsl` fields:
 
@@ -1145,7 +1159,7 @@ arbitrary callsign and injecting it into the system.  However, in future work
       "signedBy": [
         {
           "id": "N_examplenode2",
-          "signature": "c2lnbmF0dXJlMg", // over wire qsl_v1.id + "|" + canonical advisory
+          "signature": "c2lnbmF0dXJlMgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", // over wire qsl_v1.id + "|" + canonical advisory
           "publicKeyFingerprint": "GKRmo4npSz0ZnJu5BV6_E8UWWlC0iMP-K8wlPAAzObm"
         }
       ]
@@ -1193,7 +1207,7 @@ arbitrary callsign and injecting it into the system.  However, in future work
   "signedBy": [
     {
       "id": "N_examplenode1",
-      "signature": "c2lnbmF0dXJlMQ",
+      "signature": "c2lnbmF0dXJlMQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
       "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
     }
   ],
@@ -1231,7 +1245,7 @@ Cross-band:
   "signedBy": [
     {
       "id": "N_examplenode1",
-      "signature": "c2lnbmF0dXJlMQ",
+      "signature": "c2lnbmF0dXJlMQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
       "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
     }
   ],
@@ -1265,7 +1279,7 @@ Cross-mode:
   "signedBy": [
     {
       "id": "N_examplenode1",
-      "signature": "c2lnbmF0dXJlMQ",
+      "signature": "c2lnbmF0dXJlMQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
       "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
     }
   ],
@@ -1300,7 +1314,7 @@ and not cross-mode since this satellite only does FM).
   "signedBy": [
     {
       "id": "N_examplenode1",
-      "signature": "c2lnbmF0dXJlMQ",
+      "signature": "c2lnbmF0dXJlMQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
       "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
     }
   ],
@@ -1339,7 +1353,7 @@ Payload fields:
 | Field | Required | Meaning |
 |-------|----------|---------|
 | `type` | yes | `node`, `client` or `callsign`. |
-| `reqFingerprint` | one of | Wire-form key fingerprint: base64url, 32 bytes SHA-256.  Exactly one of `reqFingerprint` and `reqId` must be present and non-empty.  Callsign keys are requested only by fingerprint. |
+| `reqFingerprint` | one of | Wire-form key fingerprint: base64url, SHA-256 over the key's normalized form.  Exactly one of `reqFingerprint` and `reqId` must be present and non-empty.  Callsign keys are requested only by fingerprint. |
 | `reqId` | one of | Component id of the requested node or client.  Must match the `N_` or `C_` namespace named by `type`; forbidden when `type` is `callsign`. |
 
 A responder answers with `keyResp_v1` when it holds the key, or with `error_v1`
@@ -1421,7 +1435,7 @@ validation failure and is not re-enqueued.
   "type": "node",                   // required, mirrors request
   "fingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6", // required, matches publicKey
   "id": "N_dslksfjd",               // present when known; absent for callsign
-  "publicKey": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----\n" // required Ed25519 PEM
+  "publicKey": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----\n" // required P-384 SPKI PEM
 }
 ```
 

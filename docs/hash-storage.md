@@ -256,22 +256,25 @@ entry_id = SHA256( "dqvn-entry-v1"       || 0x00
                  || revision              (u64 big-endian)
                  || fingerprint           (32 bytes raw, callsign key fingerprint)
                  || keypart               (32 bytes raw)
-                 || payload_signature )   (64 bytes raw)
+                 || payload_signature )   (96 bytes raw)
 ```
 
 `match_hash`, `fingerprint` and `keypart` are the decoded bytes, not their base64 text. The
-`payload_signature` is the callsign key's signature, which `Qso::create_submissions()` computes
+`payload_signature` is the callsign key's fixed 96-byte IEEE P1363 signature (`r||s`,
+zero-padded), which `Qso::create_submissions()` computes
 over the **plaintext** award payload (`my_call`, `their_call`, `utc_date`, `band`, `mode`,
-`awards`), not over the ciphertext. That makes it the content commitment of the award data, and
-it gives the id three properties the design needs:
+`awards`), not over the ciphertext.  That makes it the content commitment of the
+award data, and it gives the id three properties the design needs:
 
 - It is **stable across re-encryption.** A retransmission that encrypts the same award data
   with a fresh IV has a different ciphertext but the same signature, so it is the same entry.
 - It **changes exactly when the award data changes** (for a fixed match hash, the other signed
   fields are fixed), so a changed award is never silently collapsed into the old record under
   one id.
-- It is **deterministic** under Ed25519, so two independent framings of the same award produce
-  one id rather than two.
+- It is **deterministic** under P-384.  Signatures are low-S canonicalized (the signer emits `s
+  <= n/2` and the verifier rejects `s > n/2`), and signing is always deterministic
+  (`nonce-type:1`; there is no random-nonce option), so two independent framings of the same
+  award produce one id rather than two.
 
 The exclusions are as important:
 
