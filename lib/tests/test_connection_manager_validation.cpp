@@ -17,52 +17,71 @@ using namespace dqvn_ocm_test;
 
 namespace
 {
-    // Read one frame from the fake peer's socket, with a deadline.  The fake
-    // peer runs on the listener's io_context, so the read is driven there; the
-    // reply the manager sends is what is being waited for.  Returns the frame
-    // without its terminator, or nothing when none arrived in time: a reply
-    // that never comes must fail the assertion that wanted it rather than
-    // block the whole test binary.
+    // Reads newline-terminated frames from the fake peer's socket, with a
+    // deadline per frame.  The fake peer runs on the listener's io_context, so
+    // the read is driven there; the reply the manager sends is what is being
+    // waited for.  Returns the frame without its terminator, or nothing when
+    // none arrived in time: a reply that never comes must fail the assertion
+    // that wanted it rather than block the whole test binary.
+    //
+    // The buffer spans calls: one socket read can carry several frames (the
+    // manager's error_v1 and goodbye_v1 are often written back to back), and
+    // async_read_until pulls any trailing bytes into the buffer.  Keeping the
+    // buffer across calls preserves those bytes for the next frame.
+    class FrameReader
+    {
+    public:
+        std::optional<std::string> read(boost::asio::ip::tcp::socket& sock,
+                                        boost::asio::io_context& io,
+                                        std::chrono::milliseconds timeout)
+        {
+            bool got_frame = false;
+
+            // The deadline ends a wait that would otherwise never finish, so a
+            // missing reply fails the test instead of hanging it.  Closing the
+            // socket is what ends the read, leaving the context no work to do.
+            boost::asio::steady_timer deadline(io, timeout);
+            deadline.async_wait(
+                [&sock](const boost::system::error_code& ec) {
+                    if (ec)
+                        return;
+                    boost::system::error_code ignored;
+                    sock.close(ignored);
+                });
+
+            boost::asio::async_read_until(
+                sock, buf_, '\n',
+                [&got_frame, &deadline](const boost::system::error_code& ec,
+                                        std::size_t) {
+                    got_frame = !ec;
+                    deadline.cancel();
+                });
+
+            // A stopped context must be restarted before it will run again.
+            io.restart();
+            io.run();
+            if (!got_frame)
+                return std::nullopt;
+
+            std::istream is(&buf_);
+            std::string line;
+            std::getline(is, line);
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            return line;
+        }
+
+    private:
+        boost::asio::streambuf buf_;
+    };
+
     std::optional<std::string> read_frame_with_deadline(
         boost::asio::ip::tcp::socket& sock,
         boost::asio::io_context& io,
         std::chrono::milliseconds timeout)
     {
-        boost::asio::streambuf buf;
-        bool got_frame = false;
-
-        // The deadline ends a wait that would otherwise never finish, so a
-        // missing reply fails the test instead of hanging it.  Closing the
-        // socket is what ends the read, leaving the context no work to do.
-        boost::asio::steady_timer deadline(io, timeout);
-        deadline.async_wait(
-            [&sock](const boost::system::error_code& ec) {
-                if (ec)
-                    return;
-                boost::system::error_code ignored;
-                sock.close(ignored);
-            });
-
-        boost::asio::async_read_until(
-            sock, buf, '\n',
-            [&got_frame, &deadline](const boost::system::error_code& ec,
-                                    std::size_t) {
-                got_frame = !ec;
-                deadline.cancel();
-            });
-
-        // A stopped context must be restarted before it will run again.
-        io.restart();
-        io.run();
-        if (!got_frame)
-            return std::nullopt;
-
-        std::istream is(&buf);
-        std::string line;
-        std::getline(is, line);
-        if (!line.empty() && line.back() == '\r')
-            line.pop_back();
-        return line;
+        FrameReader reader;
+        return reader.read(sock, io, timeout);
     }
 
     // An installed originator key lookup that knows one client id.  Used to
@@ -135,7 +154,8 @@ namespace
                     return;
 
                 // error_v1 first, then goodbye_v1, then the close.
-                const std::optional<std::string> first = read_frame_with_deadline(
+                FrameReader reader;
+                const std::optional<std::string> first = reader.read(
                     sock, listener.io(), std::chrono::milliseconds(3000));
                 if (first) {
                     try {
@@ -150,7 +170,7 @@ namespace
                         // error_num stays -1
                     }
                 }
-                const std::optional<std::string> second = read_frame_with_deadline(
+                const std::optional<std::string> second = reader.read(
                     sock, listener.io(), std::chrono::milliseconds(3000));
                 if (second) {
                     try {
@@ -908,7 +928,8 @@ OutboundValidationSuite::testOversizedFrameAbortsConnection()
             ec.clear();
 
             // error_v1 first, then goodbye_v1, then the close.
-            const std::optional<std::string> first = read_frame_with_deadline(
+            FrameReader reader;
+            const std::optional<std::string> first = reader.read(
                 sock, listener.io(), std::chrono::milliseconds(3000));
             if (first) {
                 try {
@@ -922,7 +943,7 @@ OutboundValidationSuite::testOversizedFrameAbortsConnection()
                     // error_num stays -1
                 }
             }
-            const std::optional<std::string> second = read_frame_with_deadline(
+            const std::optional<std::string> second = reader.read(
                 sock, listener.io(), std::chrono::milliseconds(3000));
             if (second) {
                 try {
