@@ -817,6 +817,8 @@ public:
         const CommandResult r = run_remote({"--version"});
         CPPUNIT_ASSERT_EQUAL(kToolOk, r.exit_code);
         CPPUNIT_ASSERT(contains(r.out, "dqvn-node-remote"));
+        CPPUNIT_ASSERT(contains(r.out, "external libraries:"));
+        CPPUNIT_ASSERT(contains(r.out, "zlib: compiled against "));
         CPPUNIT_ASSERT(r.err.empty());
     }
 
@@ -1153,6 +1155,8 @@ public:
         const CommandResult version = run_store_tool({"--version"});
         CPPUNIT_ASSERT_EQUAL(kToolOk, version.exit_code);
         CPPUNIT_ASSERT(contains(version.out, "dqvn-node-store"));
+        CPPUNIT_ASSERT(contains(version.out, "external libraries:"));
+        CPPUNIT_ASSERT(contains(version.out, "expat: compiled against "));
         CPPUNIT_ASSERT(version.err.empty());
     }
 

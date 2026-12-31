@@ -25,12 +25,14 @@ INCPATH += ../include/$(OUTDIR)
 INCFLAGS += $(INC_CRYPTO)
 INCFLAGS += $(INC_SSL)
 INCFLAGS += $(INC_NLJSON)
+INCFLAGS += $(INC_ARGON2)
 INCFLAGS += $(INC_EXPAT)
 INCFLAGS += $(INC_ZLIB)
 
 # Boost.Log is a shared library; BOOST_LOG_DYN_LINK (from boost_log.mk) selects
 # the shared-library declarations and must precede any <boost/log/...> include.
 CPPFLAGS += $(LIB_BOOST_LOG_DEFS)
+CPPFLAGS += $(LIB_ARGON2_DEFS)
 
 # The per-OS platform implementation is compiled in to match the single #ifdef
 # in Platform::instance(): linux compiles with __linux__, macos with __APPLE__,
@@ -46,6 +48,7 @@ libdqvn_CXXFILES_windows = WindowsPlatform.cpp WindowsNamedEvent.cpp
 
 libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
 	libdqvn.cpp \
+	LibraryVersions.cpp \
 	Base64.cpp \
 	Bytes.cpp \
 	CallsignKeyStore.cpp \

@@ -36,6 +36,7 @@
 
 #include <Platform.h>
 #include "test_support.h"
+#include "libdqvn.h"
 
 // The client binary the rest of the suite spawns, handed in by the Makefile so
 // this file needs no copy of that path.
@@ -303,6 +304,9 @@ harness_print_diagnostics()
          trimmed(read_text("/proc/sys/fs/pipe-user-pages-soft")));
 #endif
     std::cout << std::endl;
+
+    std::cout << dqvn::library_build() << "\n";
+    std::cout << dqvn::external_library_versions();
 }
 
 // Suite: the harness itself.  Registered with the default registry like every

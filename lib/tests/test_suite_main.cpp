@@ -38,11 +38,13 @@ class SmokeSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(SmokeSuite);
     CPPUNIT_TEST(testLibraryVersion);
+    CPPUNIT_TEST(testExternalLibraryVersions);
     CPPUNIT_TEST(testCppunitHarness);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testLibraryVersion();
+    void testExternalLibraryVersions();
     void testCppunitHarness();
 };
 
@@ -57,6 +59,42 @@ SmokeSuite::testLibraryVersion()
     const char *version = dqvn::library_version();
     CPPUNIT_ASSERT(version != nullptr);
     CPPUNIT_ASSERT(std::string(version).size() > 0);
+}
+
+void
+SmokeSuite::testExternalLibraryVersions()
+{
+    // The version report names every external library the library uses and
+    // gives a compiled-against version for each.  Only the libraries that
+    // report a runtime version carry a linked clause; the header-only library
+    // and the libraries without a runtime version query do not.
+    const std::string versions = dqvn::external_library_versions();
+    CPPUNIT_ASSERT(versions.rfind("external libraries:\n", 0) == 0);
+    struct Expected
+    {
+        const char* name;
+        bool has_linked;
+    };
+    for (const Expected& expected :
+         {Expected{"argon2", false},
+          Expected{"boost", false},
+          Expected{"expat", true},
+          Expected{"nlohmann_json", false},
+          Expected{"openssl", true},
+          Expected{"zlib", true}}) {
+        const std::string prefix =
+            std::string("  ") + expected.name + ": compiled against ";
+        const std::size_t at = versions.find(prefix);
+        CPPUNIT_ASSERT_MESSAGE(std::string("missing version line for ") + expected.name,
+                               at != std::string::npos);
+        const std::size_t line_end = versions.find('\n', at);
+        CPPUNIT_ASSERT(line_end != std::string::npos);
+        const std::string line = versions.substr(at, line_end - at);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            std::string("linked clause mismatch for ") + expected.name,
+            expected.has_linked,
+            line.find(", linked against ") != std::string::npos);
+    }
 }
 
 void

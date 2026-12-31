@@ -123,6 +123,7 @@ namespace
                   << DQVN_NODE_REMOTE_VER_VERSION << "\n";
         std::cout << DQVN_NODE_REMOTE_BUILD << "\n";
         std::cout << dqvn::library_build() << "\n";
+        std::cout << dqvn::external_library_versions();
         return EXIT_SUCCESS;
     }
 

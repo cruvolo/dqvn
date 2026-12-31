@@ -238,6 +238,9 @@ public:
         const CommandResult r = run_client({"version"});
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT(contains(r.out, "dqvn-client"));
+        CPPUNIT_ASSERT(contains(r.out, "external libraries:"));
+        CPPUNIT_ASSERT(contains(r.out, "openssl: compiled against "));
+        CPPUNIT_ASSERT(contains(r.out, ", linked against "));
         CPPUNIT_ASSERT(r.err.empty());
     }
 
@@ -248,6 +251,8 @@ public:
         const CommandResult r = run_client({"--version"});
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT(contains(r.out, "dqvn-client"));
+        CPPUNIT_ASSERT(contains(r.out, "external libraries:"));
+        CPPUNIT_ASSERT(contains(r.out, "zlib: compiled against "));
         CPPUNIT_ASSERT(r.err.empty());
     }
 

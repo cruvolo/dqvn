@@ -176,6 +176,7 @@ version_command()
     std::cout << DQVN_CLIENT_VER_COMPONENT << " " << DQVN_CLIENT_VER_VERSION << "\n";
     std::cout << DQVN_CLIENT_BUILD << "\n";
     std::cout << dqvn::library_build() << "\n";
+    std::cout << dqvn::external_library_versions();
     return EXIT_SUCCESS;
 }
 

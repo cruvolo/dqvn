@@ -50,6 +50,8 @@ public:
         const CommandResult r = run_node({"--version"});
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT(contains(r.out, "dqvn-node"));
+        CPPUNIT_ASSERT(contains(r.out, "external libraries:"));
+        CPPUNIT_ASSERT(contains(r.out, "openssl: compiled against "));
         CPPUNIT_ASSERT(r.err.empty());
     }
 };
