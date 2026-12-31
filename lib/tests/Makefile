@@ -59,6 +59,7 @@ dqvn-lib-test$E_CXXFILES = \
 	test_crypto_keypair_fingerprint.cpp \
 	test_crypto_keypair_loader.cpp \
 	test_crypto_p384_fingerprint.cpp \
+	test_crypto_p384_signature.cpp \
 	test_crypto_rsa_extensions.cpp \
 	test_crypto_chain.cpp \
 	test_crypto_x509.cpp \

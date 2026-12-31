@@ -65,8 +65,10 @@ base64url, always 128 characters.  Signatures are low-S canonicalized: the signe
 `s <= n/2` (replacing `s` with `n - s` when it is larger), and the verifier rejects any
 signature with `s > n/2`, where `n` is the secp384r1 curve order.  Signing is always
 deterministic, using the OpenSSL `nonce-type:1` signature parameter; there is no
-random-nonce option.  DER is used only for key storage and PEM serialization (SPKI public
-keys and PKCS#8 private keys), never for signatures on the wire or in storage.
+random-nonce option.  The ECDSA message digest is SHA-384; this is separate from the key
+fingerprint, which is SHA-256 over the 49-byte SEC1 compressed point.  DER is used only
+for key storage and PEM serialization (SPKI public keys and PKCS#8 private keys), never
+for signatures on the wire or in storage.
 
 ### Framing
 

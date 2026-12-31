@@ -7,15 +7,19 @@
 #include "Util.h"
 #include "crypto/X509Certificate.h"
 
+#include <openssl/bn.h>
+#include <openssl/core_names.h>
 #include <openssl/crypto.h>
 #include <openssl/ec.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/objects.h>
+#include <openssl/params.h>
 #include <openssl/x509.h>
 
 #include <climits>
 #include <iterator>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -32,6 +36,9 @@ namespace dqvn::crypto
         constexpr size_t kP384CoordinateBytes = 48;
         constexpr size_t kP384CompressedPointBytes = 1 + kP384CoordinateBytes;
         constexpr size_t kP384UncompressedPointBytes = 1 + 2 * kP384CoordinateBytes;
+        // IEEE P1363 fixed-length signature: 48-byte big-endian r followed by
+        // 48-byte big-endian s, each zero-padded, 96 bytes total.
+        constexpr size_t kP384SignatureBytes = 2 * kP384CoordinateBytes;
 
         // The algorithm libcrypto reports for a parsed key, for error
         // messages: the short name ("RSA", "ED25519") or the numeric type id
@@ -239,6 +246,289 @@ namespace dqvn::crypto
             const unsigned int bits = checked_p384_curve(pkey, what);
             checked_p384_public_point(pkey, what);
             return bits;
+        }
+
+        // The ECDSA message digest for P-384 signing is SHA-384.  This is
+        // independent of the key fingerprint, which is SHA-256 over the
+        // 49-byte SEC1 compressed public point.
+        const EVP_MD*
+        p384_digest()
+        {
+            const EVP_MD* const md = EVP_sha384();
+            if (md == nullptr) {
+                throw std::runtime_error(KeyPair::openssl_error(
+                    "crypto::P384KeyPair: EVP_sha384 failed"));
+            }
+            return md;
+        }
+
+        struct BignumDeleter
+        {
+            void operator()(BIGNUM* bn) const
+            {
+                BN_free(bn);
+            }
+        };
+        using BignumPtr = std::unique_ptr<BIGNUM, BignumDeleter>;
+
+        struct EcdsaSigDeleter
+        {
+            void operator()(ECDSA_SIG* sig) const
+            {
+                ECDSA_SIG_free(sig);
+            }
+        };
+        using EcdsaSigPtr = std::unique_ptr<ECDSA_SIG, EcdsaSigDeleter>;
+
+        // Read the secp384r1 order n from the key for the low-S comparisons.
+        BignumPtr
+        p384_curve_order(EVP_PKEY* pkey, const char* what)
+        {
+            BIGNUM* raw = nullptr;
+            if (EVP_PKEY_get_bn_param(pkey,
+                                      OSSL_PKEY_PARAM_EC_ORDER,
+                                      &raw) != 1) {
+                if (raw != nullptr)
+                    BN_free(raw);
+                const std::string msg = std::string(what)
+                    + ": EVP_PKEY_get_bn_param(EC_ORDER) failed";
+                throw std::runtime_error(KeyPair::openssl_error(msg.c_str()));
+            }
+            if (raw == nullptr) {
+                throw std::runtime_error(
+                    std::string(what) + ": EC order is null");
+            }
+            return BignumPtr(raw);
+        }
+
+        // Deterministic P-384 ECDSA over SHA-384.  Signs `data` with
+        // nonce-type:1 set unconditionally on the EVP_PKEY_CTX returned by
+        // EVP_DigestSignInit(), and returns OpenSSL's internal DER signature.
+        // The caller converts it to the P1363 form immediately; DER never
+        // leaves P384KeyPair.
+        std::vector<uint8_t>
+        p384_evp_sign_der(EVP_PKEY* pkey, const std::vector<uint8_t>& data)
+        {
+            const EVP_MD* const md = p384_digest();
+            EVP_MD_CTX* ctx = EVP_MD_CTX_new();
+            if (ctx == nullptr) {
+                throw std::runtime_error(KeyPair::openssl_error(
+                    "crypto::P384KeyPair: EVP_MD_CTX_new failed"));
+            }
+            try {
+                EVP_PKEY_CTX* pctx = nullptr;
+                if (EVP_DigestSignInit(ctx, &pctx, md, nullptr, pkey) != 1)
+                    throw std::runtime_error(KeyPair::openssl_error(
+                        "crypto::P384KeyPair: EVP_DigestSignInit failed"));
+                if (pctx == nullptr) {
+                    throw std::runtime_error(
+                        "crypto::P384KeyPair: EVP_DigestSignInit returned no "
+                        "EVP_PKEY_CTX");
+                }
+
+                // nonce-type must be set on the EVP_PKEY_CTX returned by
+                // EVP_DigestSignInit(); EVP_MD_CTX_set_params() fails
+                // silently.  There is no random-nonce path.
+                int nonce_type = 1;
+                OSSL_PARAM params[] = {
+                    OSSL_PARAM_construct_int(
+                        OSSL_SIGNATURE_PARAM_NONCE_TYPE, &nonce_type),
+                    OSSL_PARAM_construct_end(),
+                };
+                if (EVP_PKEY_CTX_set_params(pctx, params) != 1)
+                    throw std::runtime_error(KeyPair::openssl_error(
+                        "crypto::P384KeyPair: setting nonce-type failed"));
+
+                size_t sig_len = 0;
+                if (EVP_DigestSign(ctx,
+                                   nullptr,
+                                   &sig_len,
+                                   data.data(),
+                                   data.size()) != 1)
+                    throw std::runtime_error(KeyPair::openssl_error(
+                        "crypto::P384KeyPair: EVP_DigestSign #1 failed"));
+                std::vector<uint8_t> der(sig_len);
+                if (EVP_DigestSign(ctx,
+                                   der.data(),
+                                   &sig_len,
+                                   data.data(),
+                                   data.size()) != 1)
+                    throw std::runtime_error(KeyPair::openssl_error(
+                        "crypto::P384KeyPair: EVP_DigestSign #2 failed"));
+                der.resize(sig_len);
+                EVP_MD_CTX_free(ctx);
+                ctx = nullptr;
+                return der;
+            } catch (...) {
+                if (ctx != nullptr)
+                    EVP_MD_CTX_free(ctx);
+                throw;
+            }
+        }
+
+        // Convert OpenSSL's DER ECDSA signature to the 96-byte P1363 form,
+        // normalizing s to low-S (s <= n/2, replacing s with n - s when it is
+        // larger).  r and s are each serialized as 48 big-endian zero-padded
+        // bytes with BN_bn2binpad().  Any DER parse or conversion failure is a
+        // libcrypto or internal error and throws std::runtime_error.
+        std::vector<uint8_t>
+        ecdsa_der_to_p1363_low_s(EVP_PKEY* pkey,
+                                 const std::vector<uint8_t>& der)
+        {
+            if (der.size() > static_cast<size_t>(LONG_MAX))
+                throw std::runtime_error(
+                    "crypto::P384KeyPair: ECDSA signature DER is too large");
+            const unsigned char* p = der.data();
+            EcdsaSigPtr sig(d2i_ECDSA_SIG(
+                nullptr, &p, static_cast<long>(der.size())));
+            if (sig == nullptr)
+                throw std::runtime_error(KeyPair::openssl_error(
+                    "crypto::P384KeyPair: d2i_ECDSA_SIG failed"));
+            if (p != der.data() + der.size())
+                throw std::runtime_error(
+                    "crypto::P384KeyPair: trailing data after ECDSA "
+                    "signature DER");
+
+            const BIGNUM* r = nullptr;
+            const BIGNUM* s = nullptr;
+            ECDSA_SIG_get0(sig.get(), &r, &s);
+            if (r == nullptr || s == nullptr) {
+                throw std::runtime_error(
+                    "crypto::P384KeyPair: ECDSA_SIG_get0 returned null r or s");
+            }
+
+            const BignumPtr order = p384_curve_order(
+                pkey, "crypto::P384KeyPair::sign");
+            if (BN_is_zero(r) || BN_is_negative(r)
+                    || BN_is_zero(s) || BN_is_negative(s)
+                    || BN_cmp(r, order.get()) >= 0
+                    || BN_cmp(s, order.get()) >= 0) {
+                throw std::runtime_error(
+                    "crypto::P384KeyPair: ECDSA sign produced an "
+                    "out-of-range r or s");
+            }
+
+            BignumPtr half(BN_new());
+            if (half == nullptr)
+                throw std::runtime_error(KeyPair::openssl_error(
+                    "crypto::P384KeyPair: BN_new failed"));
+            if (BN_rshift1(half.get(), order.get()) != 1)
+                throw std::runtime_error(KeyPair::openssl_error(
+                    "crypto::P384KeyPair: BN_rshift1 failed"));
+
+            BignumPtr s_norm;
+            if (BN_cmp(s, half.get()) > 0) {
+                BignumPtr low(BN_new());
+                if (low == nullptr)
+                    throw std::runtime_error(KeyPair::openssl_error(
+                        "crypto::P384KeyPair: BN_new failed"));
+                if (BN_sub(low.get(), order.get(), s) != 1)
+                    throw std::runtime_error(KeyPair::openssl_error(
+                        "crypto::P384KeyPair: BN_sub failed"));
+                if (BN_is_zero(low.get()) || BN_is_negative(low.get())
+                        || BN_cmp(low.get(), half.get()) > 0) {
+                    throw std::runtime_error(
+                        "crypto::P384KeyPair: low-S normalization produced "
+                        "an invalid s");
+                }
+                s_norm = std::move(low);
+            } else {
+                s_norm.reset(BN_dup(s));
+                if (s_norm == nullptr)
+                    throw std::runtime_error(KeyPair::openssl_error(
+                        "crypto::P384KeyPair: BN_dup failed"));
+            }
+
+            std::vector<uint8_t> out(kP384SignatureBytes);
+            const int r_written = BN_bn2binpad(r,
+                                                out.data(),
+                                                static_cast<int>(kP384CoordinateBytes));
+            if (r_written != static_cast<int>(kP384CoordinateBytes))
+                throw std::runtime_error(KeyPair::openssl_error(
+                    "crypto::P384KeyPair: BN_bn2binpad(r) failed"));
+            const int s_written = BN_bn2binpad(
+                s_norm.get(),
+                out.data() + kP384CoordinateBytes,
+                static_cast<int>(kP384CoordinateBytes));
+            if (s_written != static_cast<int>(kP384CoordinateBytes))
+                throw std::runtime_error(KeyPair::openssl_error(
+                    "crypto::P384KeyPair: BN_bn2binpad(s) failed"));
+            return out;
+        }
+
+        // Validate a 96-byte P1363 signature and convert it to the DER form
+        // the shared EVP verify path consumes.  Returns false for a wrong
+        // length, an out-of-range r or s, or a high-S signature; throws
+        // std::runtime_error only on a genuine libcrypto failure.
+        bool
+        p1363_to_der_low_s(EVP_PKEY* pkey,
+                           const std::vector<uint8_t>& signature,
+                           std::vector<uint8_t>& der_out,
+                           const char* what)
+        {
+            if (signature.size() != kP384SignatureBytes)
+                return false;
+
+            BignumPtr r(BN_bin2bn(signature.data(),
+                                  static_cast<int>(kP384CoordinateBytes),
+                                  nullptr));
+            if (r == nullptr)
+                throw std::runtime_error(KeyPair::openssl_error(
+                    "crypto::P384KeyPair: BN_bin2bn(r) failed"));
+            BignumPtr s(BN_bin2bn(signature.data() + kP384CoordinateBytes,
+                                  static_cast<int>(kP384CoordinateBytes),
+                                  nullptr));
+            if (s == nullptr)
+                throw std::runtime_error(KeyPair::openssl_error(
+                    "crypto::P384KeyPair: BN_bin2bn(s) failed"));
+
+            const BignumPtr order = p384_curve_order(pkey, what);
+            if (BN_is_zero(r.get()) || BN_is_negative(r.get())
+                    || BN_cmp(r.get(), order.get()) >= 0
+                    || BN_is_zero(s.get()) || BN_is_negative(s.get())
+                    || BN_cmp(s.get(), order.get()) >= 0) {
+                return false;
+            }
+
+            BignumPtr half(BN_new());
+            if (half == nullptr)
+                throw std::runtime_error(KeyPair::openssl_error(
+                    "crypto::P384KeyPair: BN_new failed"));
+            if (BN_rshift1(half.get(), order.get()) != 1)
+                throw std::runtime_error(KeyPair::openssl_error(
+                    "crypto::P384KeyPair: BN_rshift1 failed"));
+            if (BN_cmp(s.get(), half.get()) > 0)
+                return false;
+
+            EcdsaSigPtr sig(ECDSA_SIG_new());
+            if (sig == nullptr)
+                throw std::runtime_error(KeyPair::openssl_error(
+                    "crypto::P384KeyPair: ECDSA_SIG_new failed"));
+            if (ECDSA_SIG_set0(sig.get(), r.get(), s.get()) != 1)
+                throw std::runtime_error(KeyPair::openssl_error(
+                    "crypto::P384KeyPair: ECDSA_SIG_set0 failed"));
+            // Ownership of r and s passed to the ECDSA_SIG on success.
+            r.release();
+            s.release();
+
+            unsigned char* der = nullptr;
+            const int der_len = i2d_ECDSA_SIG(sig.get(), &der);
+            if (der_len <= 0 || der == nullptr) {
+                if (der != nullptr)
+                    OPENSSL_free(der);
+                throw std::runtime_error(KeyPair::openssl_error(
+                    "crypto::P384KeyPair: i2d_ECDSA_SIG failed"));
+            }
+            std::vector<uint8_t> out;
+            try {
+                out.assign(der, der + der_len);
+            } catch (...) {
+                OPENSSL_free(der);
+                throw;
+            }
+            OPENSSL_free(der);
+            der_out = std::move(out);
+            return true;
         }
 
         // DER-encode an EVP_PKEY: the traditional ECPrivateKey form for a
@@ -507,30 +797,55 @@ namespace dqvn::crypto
             throw std::invalid_argument(
                 "crypto::P384KeyPair::sign: data to sign is empty");
 
-        // T4 implements the deterministic P1363 signature: EVP sign with
-        // EVP_sha384() and nonce-type:1 set on the EVP_PKEY_CTX captured from
-        // EVP_DigestSignInit(), then d2i_ECDSA_SIG(), low-S normalization, and
-        // BN_bn2binpad() into the fixed 48-byte big-endian r followed by the
-        // 48-byte s.  OpenSSL's DER form is never returned.  T2 fails closed.
-        throw std::runtime_error(
-            "crypto::P384KeyPair::sign: P1363 signing is not implemented yet "
-            "(T4)");
+        EVP_PKEY* pkey = decode_private_der(private_der_);
+        try {
+            // OpenSSL signs deterministic ECDSA over SHA-384 with
+            // nonce-type:1 and emits DER internally; convert it immediately
+            // to the fixed 96-byte P1363 low-S form.  DER never leaves this
+            // class.
+            const std::vector<uint8_t> der = p384_evp_sign_der(pkey, data);
+            const std::vector<uint8_t> p1363 =
+                ecdsa_der_to_p1363_low_s(pkey, der);
+            EVP_PKEY_free(pkey);
+            pkey = nullptr;
+            return p1363;
+        } catch (...) {
+            if (pkey)
+                EVP_PKEY_free(pkey);
+            throw;
+        }
     }
 
     bool
     P384KeyPair::verify(const std::vector<uint8_t>& signature,
                         const std::vector<uint8_t>& data) const
     {
-        (void)signature;
-        (void)data;
+        // Only the fixed 96-byte P1363 form is accepted; DER or any other
+        // length is a failed verification, not an exception.
+        if (signature.size() != kP384SignatureBytes)
+            return false;
 
-        // T4 implements verification of the fixed 96-byte P1363 r||s form:
-        // reject any other length, split r and s, require 1 <= r,s < n and
-        // low-S,  build an ECDSA_SIG with ECDSA_SIG_set0(), DER-encode it with
-        // i2d_ECDSA_SIG(), and call the shared EVP verify path with
-        // EVP_sha384().  T2 returns false (fail-closed) rather than accepting
-        // DER.
-        return false;
+        EVP_PKEY* pkey = decode_public_der(public_der_);
+        try {
+            std::vector<uint8_t> der;
+            if (!p1363_to_der_low_s(pkey,
+                                    signature,
+                                    der,
+                                    "crypto::P384KeyPair::verify")) {
+                EVP_PKEY_free(pkey);
+                pkey = nullptr;
+                return false;
+            }
+            const bool ok =
+                KeyPair::evp_verify(pkey, der, data, p384_digest());
+            EVP_PKEY_free(pkey);
+            pkey = nullptr;
+            return ok;
+        } catch (...) {
+            if (pkey)
+                EVP_PKEY_free(pkey);
+            throw;
+        }
     }
 
     std::vector<uint8_t>

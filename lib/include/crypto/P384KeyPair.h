@@ -39,12 +39,14 @@ namespace dqvn::crypto
     // uncompressed point.  The SPKI DER stored by public_key() is key storage,
     // not fingerprint input, and must never be hashed for a fingerprint.
     //
-    // Signatures: the protocol form (T4) is the fixed 96-byte IEEE P1363
-    // r||s encoding, big-endian, zero-padded to 48 bytes each, low-S
-    // canonicalized, and produced deterministically with OpenSSL nonce-type:1.
-    // OpenSSL's internal DER signature is converted inside this class and is
-    // never exposed on the wire or in storage.  T2 supplies the key loading
-    // core only; sign()/verify() are fail-closed placeholders until T4.
+    // Signatures: the protocol form is the fixed 96-byte IEEE P1363 r||s
+    // encoding, big-endian, zero-padded to 48 bytes each, low-S canonicalized,
+    // and produced deterministically with OpenSSL nonce-type:1.  The ECDSA
+    // message digest is SHA-384; this is separate from the fingerprint, which
+    // is SHA-256 over the 49-byte SEC1 compressed point.  OpenSSL's internal
+    // DER signature is converted inside this class and is never exposed on
+    // the wire or in storage.  verify() accepts only the 96-byte P1363 form
+    // and rejects high-S, out-of-range, and malformed signatures.
     class P384KeyPair : public KeyPair
     {
     public:
@@ -120,7 +122,15 @@ namespace dqvn::crypto
 
         // Standard PKCS#8 PEM (see KeyPair::private_key_pem()).
         std::string private_key_pem() const override;
+        // Sign `data` as deterministic P-384 ECDSA over SHA-384 (nonce-type:1)
+        // and return the 96-byte IEEE P1363 r||s signature, low-S normalized.
+        // Throws std::invalid_argument for empty data and std::runtime_error
+        // when no private key is held or libcrypto fails.
         std::vector<uint8_t> sign(const std::vector<uint8_t>& data) const override;
+
+        // Verify a 96-byte P1363 signature.  Returns false for a wrong length,
+        // out-of-range r or s, high-S s, or non-matching signature; throws
+        // std::runtime_error only on a genuine libcrypto failure.
         bool verify(const std::vector<uint8_t>& signature,
                     const std::vector<uint8_t>& data) const override;
 

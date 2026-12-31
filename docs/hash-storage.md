@@ -263,8 +263,10 @@ entry_id = SHA256( "dqvn-entry-v1"       || 0x00
 `payload_signature` is the callsign key's fixed 96-byte IEEE P1363 signature (`r||s`,
 zero-padded), which `Qso::create_submissions()` computes
 over the **plaintext** award payload (`my_call`, `their_call`, `utc_date`, `band`, `mode`,
-`awards`), not over the ciphertext.  That makes it the content commitment of the
-award data, and it gives the id three properties the design needs:
+`awards`), not over the ciphertext.  The ECDSA message digest for that P-384 signature is
+SHA-384; the key fingerprint and every node hash in this section are SHA-256.  That makes
+it the content commitment of the award data, and it gives the id three properties the
+design needs:
 
 - It is **stable across re-encryption.** A retransmission that encrypts the same award data
   with a fresh IV has a different ciphertext but the same signature, so it is the same entry.

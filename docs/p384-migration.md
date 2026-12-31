@@ -304,7 +304,10 @@ subclass converts:
 
 The shared base plumbing supports the rest with a small change:
 
-- `sign`/`verify` take an `md`: `P384KeyPair` passes `EVP_sha384()`.  RSA keeps `EVP_sha256()`.
+- `sign`/`verify` take an `md`: `P384KeyPair` passes `EVP_sha384()`, the ECDSA
+  message digest for P-384.  RSA keeps `EVP_sha256()`.  This signing digest is
+  separate from the key fingerprint, which remains SHA-256 over the 49-byte
+  SEC1 compressed point (section 5.1).
 - `KeyPair::evp_sign` (`lib/src/crypto/KeyPair.cpp:678-710`) and `evp_verify` (`:713-738`) query the
   signature length and verify with `signature.size()`.  The base plumbing is unchanged for P1363
   except for deterministic signing.
