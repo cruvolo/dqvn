@@ -28,6 +28,7 @@
 #include "Bytes.h"
 #include "crypto/Ed25519KeyPair.h"
 #include "crypto/KeyPair.h"
+#include "crypto/P384KeyPair.h"
 #include "crypto/RsaKeyPair.h"
 #include "crypto/X509Certificate.h"
 #include "test_support.h"
@@ -616,32 +617,44 @@ RsaKeyPairExtensionsSuite::testKeyPairGenericEncryptedLoaders()
     CPPUNIT_ASSERT_EQUAL(der_hex(rsa.public_key()),
                          der_hex(loaded_rsa->public_key()));
 
-    // Encrypted Ed25519 PKCS#8 through the same generic loader.
+    // Encrypted P-384 PKCS#8 through the same generic loader.
+    const dqvn::crypto::P384KeyPair p384 =
+        dqvn::crypto::P384KeyPair::generate();
+    EVP_PKEY* p384_pkey = decode_private_pem(p384.private_key_pem());
+    const std::string p384_encrypted =
+        encrypt_pkcs8_pem(p384_pkey, passphrase);
+    EVP_PKEY_free(p384_pkey);
+
+    int calls = 0;
+    CountingPassphrase provider{passphrase, &calls};
+    std::unique_ptr<dqvn::crypto::KeyPair> loaded_p384 =
+        dqvn::crypto::KeyPair::load_private_key_pem(p384_encrypted, provider);
+    CPPUNIT_ASSERT_EQUAL(1, calls);
+    CPPUNIT_ASSERT_EQUAL(std::string("p384"), loaded_p384->algorithm());
+    CPPUNIT_ASSERT(loaded_p384->has_private());
+    CPPUNIT_ASSERT_EQUAL(der_hex(p384.private_key()),
+                         der_hex(loaded_p384->private_key()));
+    CPPUNIT_ASSERT_EQUAL(der_hex(p384.public_key()),
+                         der_hex(loaded_p384->public_key()));
+    const std::vector<uint8_t> message =
+        dqvn::Bytes::from_string("generic encrypted p384");
+    const std::vector<uint8_t> signature = loaded_p384->sign(message);
+    CPPUNIT_ASSERT(p384.verify(signature, message));
+
+    CPPUNIT_ASSERT_THROW(
+        dqvn::crypto::KeyPair::load_private_key_pem(p384_encrypted, "wrong"),
+        std::runtime_error);
+
+    // Encrypted Ed25519 PKCS#8 is now rejected as an unsupported algorithm by
+    // the generic loader (even when the passphrase is correct).
     const dqvn::crypto::Ed25519KeyPair ed =
         dqvn::crypto::Ed25519KeyPair::generate();
     EVP_PKEY* ed_pkey = decode_private_pem(ed.private_key_pem());
     const std::string ed_encrypted = encrypt_pkcs8_pem(ed_pkey, passphrase);
     EVP_PKEY_free(ed_pkey);
-
-    int calls = 0;
-    CountingPassphrase provider{passphrase, &calls};
-    std::unique_ptr<dqvn::crypto::KeyPair> loaded_ed =
-        dqvn::crypto::KeyPair::load_private_key_pem(ed_encrypted, provider);
-    CPPUNIT_ASSERT_EQUAL(1, calls);
-    CPPUNIT_ASSERT_EQUAL(std::string("ed25519"), loaded_ed->algorithm());
-    CPPUNIT_ASSERT(loaded_ed->has_private());
-    CPPUNIT_ASSERT_EQUAL(der_hex(ed.private_key()),
-                         der_hex(loaded_ed->private_key()));
-    CPPUNIT_ASSERT_EQUAL(der_hex(ed.public_key()),
-                         der_hex(loaded_ed->public_key()));
-    const std::vector<uint8_t> message =
-        dqvn::Bytes::from_string("generic encrypted ed25519");
-    const std::vector<uint8_t> signature = loaded_ed->sign(message);
-    CPPUNIT_ASSERT(ed.verify(signature, message));
-
     CPPUNIT_ASSERT_THROW(
-        dqvn::crypto::KeyPair::load_private_key_pem(ed_encrypted, "wrong"),
-        std::runtime_error);
+        dqvn::crypto::KeyPair::load_private_key_pem(ed_encrypted, passphrase),
+        std::invalid_argument);
 }
 
 void
@@ -675,7 +688,23 @@ RsaKeyPairExtensionsSuite::testKeyPairSpkiAndCertificate()
     const std::vector<uint8_t> signature = private_key.sign(message);
     CPPUNIT_ASSERT(from_cert->verify(signature, message));
 
-    // Ed25519 SPKI DER: SEQUENCE { AlgorithmIdentifier(id-Ed25519), BIT
+    // P-384 SPKI DER dispatches to P384KeyPair.
+    const dqvn::crypto::P384KeyPair p384 =
+        dqvn::crypto::P384KeyPair::generate();
+    std::unique_ptr<dqvn::crypto::KeyPair> from_p384_spki =
+        dqvn::crypto::KeyPair::from_public_key_spki(p384.public_key());
+    CPPUNIT_ASSERT_EQUAL(std::string("p384"), from_p384_spki->algorithm());
+    CPPUNIT_ASSERT_EQUAL(384u, from_p384_spki->bits());
+    CPPUNIT_ASSERT(!from_p384_spki->has_private());
+    CPPUNIT_ASSERT_EQUAL(der_hex(p384.public_key()),
+                         der_hex(from_p384_spki->public_key()));
+    const std::vector<uint8_t> p384_message =
+        dqvn::Bytes::from_string("generic spki p384");
+    const std::vector<uint8_t> p384_sig = p384.sign(p384_message);
+    CPPUNIT_ASSERT(from_p384_spki->verify(p384_sig, p384_message));
+
+    // Ed25519 SPKI DER is now rejected as unsupported by the generic SPKI
+    // dispatch.  Its DER is SEQUENCE { AlgorithmIdentifier(id-Ed25519), BIT
     // STRING(0 unused bits, 32-byte raw key) }.
     const dqvn::crypto::Ed25519KeyPair ed =
         dqvn::crypto::Ed25519KeyPair::generate();
@@ -683,15 +712,19 @@ RsaKeyPairExtensionsSuite::testKeyPairSpkiAndCertificate()
         dqvn::Bytes::from_hex("302a300506032b6570032100");
     const std::vector<uint8_t> ed_public = ed.public_key();
     ed_spki.insert(ed_spki.end(), ed_public.begin(), ed_public.end());
-    std::unique_ptr<dqvn::crypto::KeyPair> from_ed_spki =
+    bool ed_rejected = false;
+    try {
         dqvn::crypto::KeyPair::from_public_key_spki(ed_spki);
-    CPPUNIT_ASSERT_EQUAL(std::string("ed25519"), from_ed_spki->algorithm());
-    CPPUNIT_ASSERT_EQUAL(der_hex(ed_public),
-                         der_hex(from_ed_spki->public_key()));
-    const std::vector<uint8_t> ed_sig = ed.sign(message);
-    CPPUNIT_ASSERT(from_ed_spki->verify(ed_sig, message));
+    } catch (const std::invalid_argument& e) {
+        ed_rejected = true;
+        const std::string what = e.what();
+        CPPUNIT_ASSERT(what.find("ED25519") != std::string::npos);
+        CPPUNIT_ASSERT(what.find("p384, rsa") != std::string::npos);
+    }
+    CPPUNIT_ASSERT(ed_rejected);
 
-    // Non-RSA/non-Ed25519 certificate keys and malformed SPKI are rejected.
+    // A P-256 certificate's EC key is on the wrong curve for P-384 and is
+    // still rejected, as is malformed SPKI.
     const dqvn_test::TestCert ec =
         dqvn_test::make_self_signed_cert("ec.test", {}, {});
     const X509Certificate ec_parsed = X509Certificate::load_pem(ec.cert_pem);

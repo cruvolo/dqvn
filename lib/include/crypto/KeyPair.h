@@ -43,7 +43,7 @@ namespace dqvn::crypto
     // supplies algorithm-agnostic PEM loaders (including passphrase-aware
     // private-key loading) and generic SPKI/certificate public-key loading,
     // for a caller that holds a key of an unspecified make (a peer or
-    // trust-store key, say) and cannot know whether it is Ed25519 or RSA
+    // trust-store key, say) and cannot know whether it is P-384 or RSA
     // beforehand.
     class KeyPair
     {
@@ -179,15 +179,16 @@ namespace dqvn::crypto
 
         // Load a key from a PEM string without knowing its algorithm: the
         // type is read from the PEM and dispatched to the matching subclass,
-        // so the result is an Ed25519KeyPair or an RsaKeyPair (returned as the
+        // so the result is a P384KeyPair or an RsaKeyPair (returned as the
         // abstract base).  The public-key loader produces a verify-only
         // keypair, the private-key loader one that can sign.  These are the
         // subclass loaders' counterparts for a caller that does not already
-        // know what it holds; an algorithm these classes do not implement
-        // throws std::invalid_argument.  A malformed PEM or an encrypted
-        // private key throws std::runtime_error (the private-key loader never
-        // prompts on stdin); an RSA key whose modulus is outside the loader
-        // policy throws std::invalid_argument, as RsaKeyPair's own loaders do.
+        // know what it holds; an EC key on any curve other than secp384r1 and
+        // every other unsupported algorithm throws std::invalid_argument.  A
+        // malformed PEM or an encrypted private key throws std::runtime_error
+        // (the private-key loader never prompts on stdin); an RSA key whose
+        // modulus is outside the loader policy throws std::invalid_argument, as
+        // RsaKeyPair's own loaders do.
         static std::unique_ptr<KeyPair> load_public_key_pem(const std::string& pem);
         static std::unique_ptr<KeyPair> load_private_key_pem(const std::string& pem);
 
@@ -195,8 +196,9 @@ namespace dqvn::crypto
         // unencrypted PKCS#8 or PKCS#1 PEM, encrypted PKCS#8 (PBES2/PBKDF2),
         // and legacy DEK-Info private-key PEM (including 3DES, loading OpenSSL
         // 3's legacy provider when available).  They never prompt on stdin and
-        // dispatch the decrypted key to Ed25519KeyPair or RsaKeyPair by its
-        // algorithm; unsupported algorithms throw std::invalid_argument, and
+        // dispatch the decrypted key to P384KeyPair or RsaKeyPair by its
+        // algorithm; EC keys on any curve other than secp384r1 and every other
+        // unsupported algorithm throw std::invalid_argument, and
         // malformed/missing input throws std::runtime_error.
         //
         // The string overload copies the passphrase into an internal buffer
@@ -228,9 +230,10 @@ namespace dqvn::crypto
 
         // Construct a verify-only keypair from a DER SubjectPublicKeyInfo,
         // dispatching on its algorithm: RSA becomes an RsaKeyPair (preserving
-        // the 1024..4096-bit ingest range), Ed25519 becomes an
-        // Ed25519KeyPair.  Other algorithms are unsupported and throw
-        // std::invalid_argument; malformed DER throws std::runtime_error.
+        // the 1024..4096-bit ingest range), secp384r1 EC becomes a
+        // P384KeyPair, and any other EC curve or algorithm is unsupported and
+        // throws std::invalid_argument; malformed DER throws
+        // std::runtime_error.
         static std::unique_ptr<KeyPair> from_public_key_spki(
             const std::vector<uint8_t>& spki_der);
 

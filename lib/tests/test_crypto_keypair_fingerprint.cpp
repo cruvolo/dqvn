@@ -234,12 +234,11 @@ KeyPairFingerprintSuite::testKnownEd25519PrivateKeyFingerprint()
     CPPUNIT_ASSERT(key.has_private());
     CPPUNIT_ASSERT_EQUAL(std::string(kKnownEd25519Fingerprint), key.fingerprint());
 
-    // The same answer through the algorithm-agnostic loader, as the cache
-    // would see it.
-    const std::unique_ptr<dqvn::crypto::KeyPair> generic =
-        dqvn::crypto::KeyPair::load_private_key_pem(kKnownEd25519PrivatePem);
-    CPPUNIT_ASSERT_EQUAL(std::string(kKnownEd25519Fingerprint),
-                         generic->fingerprint());
+    // The algorithm-agnostic loader now dispatches only P-384 and RSA, so the
+    // Ed25519 fixture is rejected as an unsupported algorithm.
+    CPPUNIT_ASSERT_THROW(
+        dqvn::crypto::KeyPair::load_private_key_pem(kKnownEd25519PrivatePem),
+        std::invalid_argument);
 }
 
 void
@@ -361,11 +360,12 @@ KeyPairFingerprintSuite::testFingerprintLongKnownVectors()
     CPPUNIT_ASSERT_EQUAL(std::string(kKnownRsaLongFingerprint),
                          rsa.fingerprint_long());
 
-    // The generic base renders the same string through the virtual.
-    const std::unique_ptr<dqvn::crypto::KeyPair> ed_base =
-        dqvn::crypto::KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
-    CPPUNIT_ASSERT_EQUAL(std::string(kKnownEd25519LongFingerprint),
-                         ed_base->fingerprint_long());
+    // The generic base renders the same string through the virtual for RSA;
+    // Ed25519 is no longer dispatched by the generic loader.
+    const std::unique_ptr<dqvn::crypto::KeyPair> rsa_base =
+        dqvn::crypto::KeyPair::load_public_key_pem(kKnownRsaPublicPem);
+    CPPUNIT_ASSERT_EQUAL(std::string(kKnownRsaLongFingerprint),
+                         rsa_base->fingerprint_long());
 }
 
 void
@@ -579,14 +579,12 @@ KeyPairFingerprintSuite::testFingerprintBytesFromStringEmptyThrows()
 void
 KeyPairFingerprintSuite::testFingerprintIntMatchesRendered()
 {
-    // fingerprint() and fingerprint_int() are two views of one value, and both
-    // subclasses and the generic base agree on each.
+    // fingerprint() and fingerprint_int() are two views of one value, and the
+    // RSA key agrees through both the concrete class and the generic base.
     const dqvn::crypto::Ed25519KeyPair ed =
         dqvn::crypto::Ed25519KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
-    const std::unique_ptr<dqvn::crypto::KeyPair> ed_base =
-        dqvn::crypto::KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
-    CPPUNIT_ASSERT_EQUAL(ed.fingerprint_int(), ed_base->fingerprint_int());
-    CPPUNIT_ASSERT_EQUAL(ed.fingerprint(), ed_base->fingerprint());
+    CPPUNIT_ASSERT_EQUAL(std::string(kKnownEd25519Fingerprint),
+                         ed.fingerprint());
 
     // "1837 43ef ca8b 1497" is 0x183743efca8b1497.
     CPPUNIT_ASSERT_EQUAL(UINT64_C(0x183743efca8b1497), ed.fingerprint_int());
@@ -594,6 +592,12 @@ KeyPairFingerprintSuite::testFingerprintIntMatchesRendered()
     const dqvn::crypto::RsaKeyPair rsa =
         dqvn::crypto::RsaKeyPair::load_public_key_pem(kKnownRsaPublicPem);
     CPPUNIT_ASSERT_EQUAL(UINT64_C(0x680b7df7298b7c5c), rsa.fingerprint_int());
+
+    // The generic base agrees on the RSA key through the virtual.
+    const std::unique_ptr<dqvn::crypto::KeyPair> rsa_base =
+        dqvn::crypto::KeyPair::load_public_key_pem(kKnownRsaPublicPem);
+    CPPUNIT_ASSERT_EQUAL(rsa.fingerprint_int(), rsa_base->fingerprint_int());
+    CPPUNIT_ASSERT_EQUAL(rsa.fingerprint(), rsa_base->fingerprint());
 }
 
 void
