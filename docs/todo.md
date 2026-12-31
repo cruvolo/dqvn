@@ -1,5 +1,10 @@
 # Design questions To Do
 
+[ ] Consider variable length identity key signatures, would be needed for post-quantum crypto algorithms.
+    - Hash storage
+    - Message verification
+    - where else?
+
 [ ] Client in 'benchmark' mode: submit a bunch of qsos, see how storage scales;
     generate matches for some percentage to see how qsl generation scales;
     scripts to fan out several clients benchmarking the same node.

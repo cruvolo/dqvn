@@ -794,12 +794,16 @@ the subclass computes the compressed form explicitly rather than relying on any 
 
 ## 10. Task list to complete the P-384 migration
 
-Not yet filed in GitHub.  Dependencies are listed for each task.  This is a wholesale replacement:
-no task preserves Ed25519 compatibility, installed keys, TOFU state, or old datastore contents.
+Filed in GitHub under milestone `M06.1 -- switch from Ed25519 to P-384`: T1 is #163, T2 #164,
+T3 #165, T4 #166, T5 #167, T6 #168, T7 #169, T8 #170, T9 #171, T10 #172, T11 #173,
+T12 #174, T13 #175, T14 #176, T15 #177, T16 #178, and T17 #179.  Dependencies are linked in
+GitHub as blocked-by relationships and listed for each task below.  This is a wholesale
+replacement: no task preserves Ed25519 compatibility, installed keys, TOFU state, or old
+datastore contents.
 
 ### Protocol and documentation
 
-- [ ] **T1: Record all fixed decisions in `protocol.md` and `docs/hash-storage.md`.**
+- [ ] **T1: Record all fixed decisions in `protocol.md` and `docs/hash-storage.md`.** (gh #163)
   P-384 is the only identity algorithm, Ed25519 identity support is removed, RSA remains LoTW-only,
   and all keys/configs/caches/datastores restart from scratch.  Record that a fingerprint is
   SHA-256 of the normalized 49-byte SEC1 compressed point and `fingerprint_bytes()` hashes only
@@ -809,7 +813,7 @@ no task preserves Ed25519 compatibility, installed keys, TOFU state, or old data
   not signatures.  Update `docs/hash-storage.md` section 6.1 from 64-byte to 96-byte raw signature.
   Dependencies: none.
 
-- [ ] **T2: Implement `P384KeyPair` core and key loading.**
+- [ ] **T2: Implement `P384KeyPair` core and key loading.** (gh #164)
   Add `lib/include/crypto/P384KeyPair.h` and `lib/src/crypto/P384KeyPair.cpp` modeled on
   `RsaKeyPair`: secp384r1 generation through `EVP_PKEY_CTX`, DER SPKI public / PKCS#8 private
   storage, string/istream/file PEM loaders including passphrase overloads, SPKI and certificate
@@ -820,7 +824,7 @@ no task preserves Ed25519 compatibility, installed keys, TOFU state, or old data
   off-curve points are rejected at load.  Add `P384KeyPair.cpp` to `lib/src/crypto/Makefile`.
   Dependencies: T1.
 
-- [ ] **T3: Implement the 49-byte SEC1 fingerprint normalization.**
+- [ ] **T3: Implement the 49-byte SEC1 fingerprint normalization.** (gh #165)
   In `P384KeyPair::fingerprint_bytes()`, normalize every loaded public key (compressed or
   uncompressed PEM/SPKI) to the 49-byte SEC1 compressed point `(0x02 or 0x03) || X` and pass only
   that 49-byte vector to `fingerprint_sha256_cached()`.  Verify the normalized vector is length 49
@@ -829,7 +833,7 @@ no task preserves Ed25519 compatibility, installed keys, TOFU state, or old data
   43-character `fingerprint_wire()`.
   Dependencies: T1, T2.
 
-- [ ] **T4: Implement 96-byte P1363 signatures with low-S and deterministic nonce.**
+- [ ] **T4: Implement 96-byte P1363 signatures with low-S and deterministic nonce.** (gh #166)
   `P384KeyPair::sign()` calls EVP with `EVP_sha384()` and captures the `EVP_PKEY_CTX*` from
   `EVP_DigestSignInit()` to set `nonce-type:1` unconditionally (extend the shared `evp_sign()` or
   implement the path in the subclass); parse the returned DER with `d2i_ECDSA_SIG()`, normalize
@@ -843,7 +847,7 @@ no task preserves Ed25519 compatibility, installed keys, TOFU state, or old data
 
 ### Identity gate, generators, and removal of Ed25519
 
-- [ ] **T5: Replace Ed25519 with P-384 in the four `KeyPair.cpp` dispatchers.**
+- [ ] **T5: Replace Ed25519 with P-384 in the four `KeyPair.cpp` dispatchers.** (gh #167)
   Update `key_pair_from_private_pkey()` (`lib/src/crypto/KeyPair.cpp:238-294`),
   `KeyPair::load_public_key_pem()` (`:520-542`), `KeyPair::load_private_key_pem()` (`:544-563`),
   and `KeyPair::from_public_key_spki()` (`:619-667`): remove the Ed25519 branches and the
@@ -852,7 +856,7 @@ no task preserves Ed25519 compatibility, installed keys, TOFU state, or old data
   `p384, rsa`.  Keep RSA dispatch for LoTW.
   Dependencies: T2, T4.
 
-- [ ] **T6: Set the identity gate to P-384 and reword diagnostics.**
+- [ ] **T6: Set the identity gate to P-384 and reword diagnostics.** (gh #168)
   Change `lib/include/crypto/KeyPair.h:31` to `kIdentityAlgorithm = "p384"` (matching
   `P384KeyPair::algorithm()`); the 11 comparison sites (`Message.cpp:719`,
   `EstablishedMessageHandler.cpp:551,567`, `OutboundConnectionManager.cpp:69,1888`,
@@ -866,26 +870,26 @@ no task preserves Ed25519 compatibility, installed keys, TOFU state, or old data
   `CallsignPubKeyStore.h:77`, `Config.cpp:42-47`, `dqvn-node.cpp:3014`, `dqvn-client.cpp:3923`.
   Dependencies: T1, T2.
 
-- [ ] **T7: Switch key generation to P-384.**
+- [ ] **T7: Switch key generation to P-384.** (gh #169)
   Update `Config.cpp:generate_identity_keypair()` (`lib/src/config/Config.cpp:48-53`) and
   `CallsignKeyStore.cpp:generate_callsign_keypair()` (`lib/src/CallsignKeyStore.cpp:41-46`) to
   return `P384KeyPair::generate()`, keeping the abstract `crypto::KeyPair` return types.  Update
   their comments that currently say Ed25519/task 33.
   Dependencies: T2.
 
-- [ ] **T8: Change QSO submission signature validation to 96 bytes.**
+- [ ] **T8: Change QSO submission signature validation to 96 bytes.** (gh #170)
   Replace the exact-64-byte check in `validate_qso_submission_payload()`
   (`lib/src/Message.cpp:1670-1676`) and the 64-byte wording in `lib/include/Message.h:434` with the
   fixed 96-byte P1363 requirement.  Update error details and any message-validation tests.
   Dependencies: T1.
 
-- [ ] **T9: Change QSL and advisory signature verification to 96 bytes.**
+- [ ] **T9: Change QSL and advisory signature verification to 96 bytes.** (gh #171)
   Change `decode_signature_b64()` (`lib/src/Qsl.cpp:998-1010`), `verify_qsl_signature()` (`:1138`),
   and `verify_advisory_signature()` (`:1160`) to require 96 bytes, and update `lib/include/Qsl.h:208-233`
   comments.  Wrong length remains a verification failure, not an exception.
   Dependencies: T1.
 
-- [ ] **T10: Change `HashTree::PayloadSignature` and stored entries to 96 bytes.**
+- [ ] **T10: Change `HashTree::PayloadSignature` and stored entries to 96 bytes.** (gh #172)
   Replace `std::array<uint8_t,64>` (`lib/include/HashTree.h:252-255,273`) with
   `std::array<uint8_t,96>` and update comments; `decode_identity_fields()`
   (`lib/src/HashTree.cpp:236-250`), `HashTree::entry_id()` (`:1641-1656`), and
@@ -897,14 +901,14 @@ no task preserves Ed25519 compatibility, installed keys, TOFU state, or old data
 
 ### Caches, audit, and remaining documentation
 
-- [ ] **T11: Audit signature equality, dedup, and malleability paths.**
+- [ ] **T11: Audit signature equality, dedup, and malleability paths.** (gh #173)
   Check `lib/src/QslReceiver.cpp:23-34,99-110`, `lib/src/QslRecordStore.cpp:114-120,168-180`, and
   `lib/src/MatchCoordinator.cpp:81-100`; verify deterministic 96-byte P1363 signatures keep dedup
   stable and low-S rejection prevents malleated duplicates.  Grep production code for remaining
   `64`, `Ed25519`, `DER`, and `signature` assumptions and fix stale comments/log strings.
   Dependencies: T4, T8, T9, T10.
 
-- [ ] **T12: Verify key, fingerprint, cache, and key-query paths for P-384-only operation.**
+- [ ] **T12: Verify key, fingerprint, cache, and key-query paths for P-384-only operation.** (gh #174)
   Exercise `Message.cpp` (`invalid_public_key_fingerprint_detail()`, hellos, discovery,
   `callsignSigningKey_v1`, `keyReq_v1`, `keyResp_v1`), `CallsignPubKeyStore`, `CallsignKeyStore`,
   `KeyQueryHandler`, `PeerCache::identity_by_fingerprint()`, `ClientCache::client_by_fingerprint()`,
@@ -914,7 +918,7 @@ no task preserves Ed25519 compatibility, installed keys, TOFU state, or old data
   are refused, not silently loaded.
   Dependencies: T2, T3, T5, T6, T7, T10.
 
-- [ ] **T13: Sweep remaining documentation and comments.**
+- [ ] **T13: Sweep remaining documentation and comments.** (gh #175)
   Update stale Ed25519-only or DER-signature statements in `README.md`, `docs/post-quantum-crypto.md`,
   `docs/todo.md`, shared headers, and any other docs not covered by T1/T6.  Keep decision text in
   this document aligned with the implementation.
@@ -922,7 +926,7 @@ no task preserves Ed25519 compatibility, installed keys, TOFU state, or old data
 
 ### Tests and verification
 
-- [ ] **T14: Add P-384 crypto unit tests.**
+- [ ] **T14: Add P-384 crypto unit tests.** (gh #176)
   Cover key generation, PEM and DER round trips, passphrase-protected loading, SPKI/certificate
   loading, curve pinning rejection of P-256/secp256k1/Brainpool EC keys, off-curve point rejection,
   fingerprint normalization to the same 49-byte compressed point from compressed and uncompressed
@@ -931,7 +935,7 @@ no task preserves Ed25519 compatibility, installed keys, TOFU state, or old data
   and out-of-range rejection.
   Dependencies: T2, T3, T4.
 
-- [ ] **T15: Convert the existing test suite and add P-384-only integration coverage.**
+- [ ] **T15: Convert the existing test suite and add P-384-only integration coverage.** (gh #177)
   Replace `Ed25519KeyPair` test helpers and fixtures with `P384KeyPair` or the parent `KeyPair`,
   update node/client integration tests (handshakes, discovery, key request/response, callsign key
   publication, QSO submission validation/storage/sync, QSL signature verification/dedup, TOFU
@@ -940,14 +944,14 @@ no task preserves Ed25519 compatibility, installed keys, TOFU state, or old data
   mixed-algorithm compatibility tests are needed.
   Dependencies: T2, T3, T4, T5, T6, T7, T10, T14.
 
-- [ ] **T16: Remove `Ed25519KeyPair` and all Ed25519 identity remnants.**
+- [ ] **T16: Remove `Ed25519KeyPair` and all Ed25519 identity remnants.** (gh #178)
   Delete `lib/include/crypto/Ed25519KeyPair.h` and `lib/src/crypto/Ed25519KeyPair.cpp`, remove
   `Ed25519KeyPair.cpp` from `lib/src/crypto/Makefile` (keeping `P384KeyPair.cpp` added in T2), and
   remove any remaining includes, references, cases, and tests for Ed25519 identity keys.  Keep RSA
   for LoTW.
   Dependencies: T5, T6, T7, T15.
 
-- [ ] **T17: Run full verification.**
+- [ ] **T17: Run full verification.** (gh #179)
   `make clean && make -j16` then `make test`; run the targeted crypto, message, QSL, hash-tree,
   node, and client suites; check Windows/macOS compile paths as needed for the new dispatcher/EC
   code; ensure no trailing whitespace, CRLF, or em/en dash characters were introduced.
