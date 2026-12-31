@@ -125,7 +125,10 @@ namespace dqvn::crypto
                     const std::vector<uint8_t>& data) const override;
 
         // The full SHA-256 fingerprint of the key's normalized 49-byte SEC1
-        // compressed public point (T3).  Throws until T3 implements it.
+        // compressed public point (see KeyPair::fingerprint_bytes()).  The
+        // compressed point is computed from the loaded key, so compressed and
+        // uncompressed PEM/SPKI inputs yield the same digest; SPKI DER and the
+        // 97-byte uncompressed point are never hashed.
         std::vector<uint8_t> fingerprint_bytes() const override;
 
     private:

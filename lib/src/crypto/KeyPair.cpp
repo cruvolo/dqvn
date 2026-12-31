@@ -252,7 +252,14 @@ namespace dqvn::crypto
                     throw std::runtime_error(KeyPair::openssl_error(
                         "crypto::KeyPair: i2d_PrivateKey failed"));
                 }
-                std::vector<uint8_t> priv(der, der + len);
+                std::vector<uint8_t> priv;
+                try {
+                    priv.assign(der, der + len);
+                } catch (...) {
+                    OPENSSL_free(der);
+                    EVP_PKEY_free(pkey);
+                    throw;
+                }
                 OPENSSL_free(der);
                 EVP_PKEY_free(pkey);
                 try {

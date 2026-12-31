@@ -30,6 +30,7 @@ namespace dqvn::crypto
         // The SEC1 single-byte point prefixes: 0x02/0x03 select the parity of
         // Y in the compressed form; 0x04 marks the uncompressed form.
         constexpr size_t kP384CoordinateBytes = 48;
+        constexpr size_t kP384CompressedPointBytes = 1 + kP384CoordinateBytes;
         constexpr size_t kP384UncompressedPointBytes = 1 + 2 * kP384CoordinateBytes;
 
         // The algorithm libcrypto reports for a parsed key, for error
@@ -91,15 +92,15 @@ namespace dqvn::crypto
             return static_cast<unsigned int>(nbits);
         }
 
-        // Verify that the key's public point is a valid point on secp384r1.
-        // libcrypto's decoders reject an off-curve point on current releases,
-        // but this explicit check keeps the guarantee on every supported
-        // release and mirrors the requirement that an off-curve key is
-        // rejected at load rather than failing later like a signature problem.
-        // EVP_PKEY_get1_encoded_public_key() always returns the uncompressed
-        // 0x04 form, whatever point encoding the key was loaded with.
-        void
-        checked_p384_public_point(EVP_PKEY* pkey, const char* what)
+        // Extract the public point of an already-decoded key in libcrypto's
+        // uncompressed SEC1 encoding: 0x04 followed by 48-byte big-endian X
+        // and 48-byte big-endian Y, 97 bytes total.  This is the form
+        // EVP_PKEY_get1_encoded_public_key() always returns, whatever point
+        // encoding the key was loaded with.  Throws std::runtime_error on a
+        // libcrypto failure and std::invalid_argument on an unexpected
+        // encoding.
+        std::vector<uint8_t>
+        encoded_p384_public_point(EVP_PKEY* pkey, const char* what)
         {
             unsigned char* encoded = nullptr;
             const size_t encoded_len =
@@ -121,9 +122,30 @@ namespace dqvn::crypto
                     + std::to_string(encoded_len) + " bytes)");
             }
 
+            std::vector<uint8_t> point;
+            try {
+                point.assign(encoded, encoded + encoded_len);
+            } catch (...) {
+                OPENSSL_free(encoded);
+                throw;
+            }
+            OPENSSL_free(encoded);
+            return point;
+        }
+
+        // Verify that the key's public point is a valid point on secp384r1.
+        // libcrypto's decoders reject an off-curve point on current releases,
+        // but this explicit check keeps the guarantee on every supported
+        // release and mirrors the requirement that an off-curve key is
+        // rejected at load rather than failing later like a signature problem.
+        void
+        checked_p384_public_point(EVP_PKEY* pkey, const char* what)
+        {
+            const std::vector<uint8_t> encoded =
+                encoded_p384_public_point(pkey, what);
+
             EC_GROUP* group = EC_GROUP_new_by_curve_name(NID_secp384r1);
             if (group == nullptr) {
-                OPENSSL_free(encoded);
                 const std::string msg =
                     std::string(what) + ": EC_GROUP_new_by_curve_name failed";
                 throw std::runtime_error(KeyPair::openssl_error(msg.c_str()));
@@ -131,7 +153,6 @@ namespace dqvn::crypto
             EC_POINT* point = EC_POINT_new(group);
             if (point == nullptr) {
                 EC_GROUP_free(group);
-                OPENSSL_free(encoded);
                 const std::string msg =
                     std::string(what) + ": EC_POINT_new failed";
                 throw std::runtime_error(KeyPair::openssl_error(msg.c_str()));
@@ -139,15 +160,14 @@ namespace dqvn::crypto
 
             const int parsed = EC_POINT_oct2point(group,
                                                   point,
-                                                  encoded,
-                                                  encoded_len,
+                                                  encoded.data(),
+                                                  encoded.size(),
                                                   nullptr);
             if (parsed != 1) {
                 const std::string detail =
                     KeyPair::openssl_error("EC_POINT_oct2point failed");
                 EC_POINT_free(point);
                 EC_GROUP_free(group);
-                OPENSSL_free(encoded);
                 throw std::runtime_error(
                     std::string(what) + ": public key point is not a valid "
                     + kP384CurveName + " point: " + detail);
@@ -159,7 +179,6 @@ namespace dqvn::crypto
                     KeyPair::openssl_error("EC_POINT_is_on_curve failed");
                 EC_POINT_free(point);
                 EC_GROUP_free(group);
-                OPENSSL_free(encoded);
                 throw std::runtime_error(
                     std::string(what) + ": EC_POINT_is_on_curve failed: "
                     + detail);
@@ -167,7 +186,6 @@ namespace dqvn::crypto
             if (on_curve == 0) {
                 EC_POINT_free(point);
                 EC_GROUP_free(group);
-                OPENSSL_free(encoded);
                 throw std::invalid_argument(
                     std::string(what) + ": public key point is not on "
                     + kP384CurveName);
@@ -175,7 +193,42 @@ namespace dqvn::crypto
 
             EC_POINT_free(point);
             EC_GROUP_free(group);
-            OPENSSL_free(encoded);
+        }
+
+        // Normalize a P-384 public key to the canonical 49-byte SEC1
+        // compressed point, 0x02 or 0x03 followed by the 48-byte big-endian X
+        // coordinate.  The encoding is computed from the uncompressed point
+        // with the odd/even rule on Y, with no curve arithmetic and without
+        // relying on any API-retained point form; this ensures a key loaded
+        // from a compressed or uncompressed PEM/SPKI yields the same bytes.
+        // The result length is checked and any other length is an internal
+        // error.
+        std::vector<uint8_t>
+        p384_compressed_public_point(EVP_PKEY* pkey, const char* what)
+        {
+            const std::vector<uint8_t> uncompressed =
+                encoded_p384_public_point(pkey, what);
+            const size_t x_offset = 1;
+            const size_t y_last_offset = kP384UncompressedPointBytes - 1;
+            const uint8_t prefix =
+                (uncompressed[y_last_offset] & 1) != 0 ? 0x03 : 0x02;
+
+            std::vector<uint8_t> compressed;
+            compressed.reserve(kP384CompressedPointBytes);
+            compressed.push_back(prefix);
+            compressed.insert(compressed.end(),
+                              uncompressed.begin() + x_offset,
+                              uncompressed.begin() + x_offset
+                                  + kP384CoordinateBytes);
+            if (compressed.size() != kP384CompressedPointBytes) {
+                throw std::runtime_error(
+                    std::string(what)
+                    + ": normalized P-384 compressed point has "
+                    + std::to_string(compressed.size())
+                    + " bytes, expected "
+                    + std::to_string(kP384CompressedPointBytes));
+            }
+            return compressed;
         }
 
         // Pin the curve and validate the public point of a decoded key; the
@@ -207,7 +260,13 @@ namespace dqvn::crypto
                     : "crypto::P384KeyPair: i2d_PUBKEY failed";
                 throw std::runtime_error(KeyPair::openssl_error(msg.c_str()));
             }
-            std::vector<uint8_t> out(der, der + len);
+            std::vector<uint8_t> out;
+            try {
+                out.assign(der, der + len);
+            } catch (...) {
+                OPENSSL_free(der);
+                throw;
+            }
             OPENSSL_free(der);
             return out;
         }
@@ -477,16 +536,31 @@ namespace dqvn::crypto
     std::vector<uint8_t>
     P384KeyPair::fingerprint_bytes() const
     {
-        // T3 implements the canonical P-384 fingerprint input: the 49-byte
-        // SEC1 compressed public point (0x02/0x03 || X), normalized from the
-        // loaded key whatever point encoding its PEM/SPKI carries, with only
-        // those 49 bytes passed to fingerprint_sha256_cached().  The SPKI DER
-        // returned by public_key() is storage and must not be hashed: that
-        // would make the fingerprint depend on the SPKI encoding.  T2 fails
-        // closed until T3 implements the normalization.
-        throw std::runtime_error(
-            "crypto::P384KeyPair::fingerprint_bytes: 49-byte SEC1 fingerprint "
-            "normalization is not implemented yet (T3)");
+        // The P-384 fingerprint hashes only the key's normalized 49-byte SEC1
+        // compressed point (0x02/0x03 || X), never the SPKI DER returned by
+        // public_key(), the 97-byte uncompressed point, or any API-retained
+        // encoding.  Normalizing the loaded key makes a compressed-point PEM
+        // and an uncompressed-point PEM for the same key produce the same
+        // fingerprint.  The immutable key's cache is checked first so a
+        // second call does not decode or normalize again.
+        if (fingerprint_bytes_cached_)
+            return fingerprint_bytes_;
+
+        EVP_PKEY* pkey = decode_public_der(public_der_);
+        try {
+            const std::vector<uint8_t> compressed =
+                p384_compressed_public_point(
+                    pkey, "crypto::P384KeyPair::fingerprint_bytes");
+            const std::vector<uint8_t> bytes =
+                fingerprint_sha256_cached(compressed);
+            EVP_PKEY_free(pkey);
+            pkey = nullptr;
+            return bytes;
+        } catch (...) {
+            if (pkey)
+                EVP_PKEY_free(pkey);
+            throw;
+        }
     }
 
     P384KeyPair
