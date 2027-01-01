@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -228,6 +228,12 @@ print_submission_usage(std::ostream& os)
           "The key itself is published to a node in a callsignSigningKey_v1\n"
           "message before any submission that names it: a submission carries\n"
           "only the key's fingerprint, so a node must already hold the key.\n"
+          "\n"
+          "When client.subscribe patterns are configured (by --subscribe,\n"
+          "--subscribe-strict or the configuration), a one-hop subscribeReq_v1\n"
+          "for them is sent to the node before the callsignSigningKey_v1\n"
+          "message, so the node delivers qsl_v1 records while the submission\n"
+          "runs and during the acknowledgement wait.\n"
           "\n"
           "Sending needs a node, so the command runs peer discovery and dials\n"
           "one unless --no-discovery is given; a run that cannot reach a node\n"
@@ -562,7 +568,9 @@ callsign_key_command(const po::variables_map& vm,
 // encrypt it into one submission per timestamp bucket
 // (Qso::create_submissions), and send the resulting frames to a node: the
 // callsignSigningKey_v1 message that publishes the signing key first, then the
-// submissions.  --dry-run prints the frames instead and contacts no node.
+// submissions.  When the client has subscription patterns configured, the
+// connection also sends a one-hop subscribeReq_v1 to the node before the key.
+// --dry-run prints the frames instead and contacts no node.
 //
 // The options were already parsed by main() into the shared variables_map.  The
 // active network profile from the loaded configuration supplies the hashing
@@ -1564,6 +1572,14 @@ build_submission_frames(const dqvn::ComponentState& state,
 // order, then waits for the answers to the submissions and closes the
 // connection once the wait is over.
 //
+// When the client has subscription patterns configured, the connection first
+// sends a one-hop subscribeReq_v1 to the node it dialed, before the
+// callsignSigningKey_v1 frame.  The subscribe request can only be built once
+// the node's id is known from its hello, so it is inserted ahead of the key
+// frame at that point; the node then treats the connection as a subscribed
+// client and delivers qsl_v1 records (catch-up and live) while the submission
+// frames are sent and answered.
+//
 // One frame is queued at a time: each write completion queues the next, so a
 // frame that fails to write stops the run instead of being followed by frames
 // the node cannot use.  A submission whose key message never arrived is one a
@@ -1615,6 +1631,11 @@ public:
 
     // The id the peer announced in its hello, used in the send logs.
     void set_remote_id(const std::string& remote_id) { remote_id_ = remote_id; }
+
+    // Queue a one-hop subscribeReq_v1 ahead of the key and submission frames.
+    // The request names the connected node as its destination, so it is built
+    // after the hello and inserted here rather than in the constructor.
+    void set_subscribe_request(dqvn::Message frame);
 
     // Handle one validated inbound application message.  Messages that answer a
     // frame of this run are logged and counted here; the rest go to the usual
@@ -1670,6 +1691,12 @@ void
 SubmissionRun::start()
 {
     send_next();
+}
+
+void
+SubmissionRun::set_subscribe_request(dqvn::Message frame)
+{
+    frames_.insert(frames_.begin(), std::move(frame));
 }
 
 void
@@ -1736,6 +1763,15 @@ void
 SubmissionRun::log_sent(const dqvn::Message& frame) const
 {
     const std::string& type = frame.header().msgType;
+
+    if (type == "subscribeReq_v1") {
+        const auto& req =
+            static_cast<const dqvn::SubscribeReqPayload&>(frame.payload());
+        Log::info() << "submission: subscribeReq_v1 sent to " << remote_id_
+                    << " (" << req.callsigns.size() << " pattern(s), after="
+                    << req.after << ")";
+        return;
+    }
 
     if (type == "callsignSigningKey_v1") {
         const auto& key =
@@ -1890,20 +1926,158 @@ on_submission_disconnect(dqvn_client::ClientKeyRuntime& key_runtime,
     run.on_disconnect(reason);
 }
 
+struct SubscribeAfter
+{
+    int64_t after = 0;
+    std::optional<int64_t> saved_cursor;
+};
+
+bool
+compute_subscribe_after(dqvn::QslCursorStore& cursor_store,
+                        const std::string& node_id,
+                        const std::optional<int64_t>& since,
+                        int skew_seconds,
+                        SubscribeAfter& result,
+                        std::string& error)
+{
+    result = SubscribeAfter();
+    if (since) {
+        result.after = *since;
+        return true;
+    }
+    try {
+        result.saved_cursor = cursor_store.cursor_for_node(node_id);
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
+    }
+    if (!result.saved_cursor)
+        return true;
+    const int64_t skew = skew_seconds > 0 ? skew_seconds : 0;
+    result.after = *result.saved_cursor > skew
+        ? *result.saved_cursor - skew
+        : 0;
+    return true;
+}
+
+// The one-hop subscribeReq_v1 frame built for a connected node, with the
+// catch-up state it was built from.  A cursor read failure leaves `after` at 0
+// so the frame is still built (`cursor_ok` false, `cursor_error` set), letting
+// the caller either subscribe from the beginning or fail the command; a frame
+// build failure (signing) is reported separately in `build_error` and leaves
+// `frame` empty.
+struct SubscribeRequestBuild
+{
+    std::optional<dqvn::Message> frame;
+    SubscribeAfter selected;
+    bool cursor_ok = true;
+    std::string cursor_error;
+    std::string build_error;
+};
+
+// Compute the catch-up position for `node_id` (saved cursor minus skew, or
+// `since` when set) and build the subscribeReq_v1 frame that requests
+// `patterns` from that position.  subscribeReq_v1 is one-hop: addressed to the
+// connected node and never relayed onward.
+SubscribeRequestBuild
+build_subscribe_request(const dqvn::ComponentState& client_state,
+                        dqvn::QslCursorStore& cursor_store,
+                        const std::string& node_id,
+                        const std::vector<std::string>& patterns,
+                        const std::optional<int64_t>& since,
+                        int skew_seconds)
+{
+    SubscribeRequestBuild result;
+    result.cursor_ok = compute_subscribe_after(cursor_store, node_id, since,
+                                               skew_seconds, result.selected,
+                                               result.cursor_error);
+    try {
+        auto payload = std::make_unique<dqvn::SubscribeReqPayload>();
+        payload->callsigns = patterns;
+        payload->after = result.selected.after;
+        result.frame.emplace(std::move(payload), client_state, node_id,
+                             dqvn::now() + 30);
+    } catch (const std::exception& e) {
+        result.build_error = e.what();
+    }
+    return result;
+}
+
+struct SubmissionConnectContext
+{
+    const dqvn::ComponentState* client_state = nullptr;
+    dqvn::OutboundConnectionManager* manager = nullptr;
+    SubmissionRun* run = nullptr;
+    dqvn::QslCursorStore* cursors = nullptr;
+    const std::vector<std::string>* patterns = nullptr;
+    int skew_seconds = 0;
+    std::string* remote_id = nullptr;
+    std::string* failure = nullptr;
+};
+
+// Handle the connection outcome of one submission run.  On failure the reason
+// is recorded for the caller; on success the subscription request (when
+// patterns are configured) is built and queued ahead of the key and submission
+// frames, then the run starts sending.
+void
+on_submission_connect(SubmissionConnectContext& ctx,
+                      std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
+                      std::string peer_id,
+                      std::string error_msg)
+{
+    if (!error_msg.empty()) {
+        if (ctx.failure)
+            *ctx.failure = error_msg;
+        return;
+    }
+
+    if (ctx.remote_id)
+        *ctx.remote_id = peer_id;
+    Log::info() << "submission: connected to " << peer_id;
+    ctx.run->set_remote_id(peer_id);
+
+    if (ctx.patterns && !ctx.patterns->empty()) {
+        SubscribeRequestBuild prep = build_subscribe_request(
+            *ctx.client_state, *ctx.cursors, peer_id, *ctx.patterns,
+            std::nullopt, ctx.skew_seconds);
+        if (!prep.cursor_ok) {
+            Log::warn() << "submission: cannot read QSL cursor for " << peer_id
+                        << ": " << prep.cursor_error
+                        << "; subscribing with after=0";
+        }
+        if (!prep.frame) {
+            const std::string reason =
+                "failed to build subscribeReq_v1: " + prep.build_error;
+            if (ctx.failure)
+                *ctx.failure = reason;
+            Log::error() << "submission: " << reason;
+            ctx.manager->close_with_goodbye(reason, false);
+            return;
+        }
+        requested_subscribe_patterns = *ctx.patterns;
+        ctx.run->set_subscribe_request(std::move(*prep.frame));
+    }
+    ctx.run->start();
+}
+
 // Send `submissions` -- the qsoSubmission_v1 payloads for one QSO, one per
 // timestamp bucket -- to a node, after publishing the callsign signing key they
 // are signed under.  This is the "submission" command's caller of
 // submission_command().
 //
-// Every frame is a broadcast, so reaching one node is enough: that node keeps
-// the key and the submissions and relays them to its peers.  The run is
-// test-connection's: run peer discovery unless --no-discovery says otherwise
-// (and unless a peer has already been reached, in which case the cache is
-// enough), dial a node, send the frames on the established connection, listen
-// for `ack_timeout_seconds` -- the full window, not cut short when every frame
-// has an answer -- for the answers any node sends to the submissions, and close
-// with a goodbye.  `ttl` is the ttl every frame carries; the caller has already
-// held it to the value a frame may carry.
+// Every key and submission frame is a broadcast, so reaching one node is
+// enough: that node keeps the key and the submissions and relays them to its
+// peers.  When the client has subscription patterns configured, the connection
+// first sends a one-hop subscribeReq_v1 to the dialed node, before the key
+// frame, so the node treats the connection as a subscribed client and delivers
+// qsl_v1 records while the submission runs.  The run is test-connection's: run
+// peer discovery unless --no-discovery says otherwise (and unless a peer has
+// already been reached, in which case the cache is enough), dial a node, send
+// the frames on the established connection, listen for `ack_timeout_seconds` --
+// the full window, not cut short when every frame has an answer -- for the
+// answers any node sends to the submissions, and close with a goodbye.  `ttl`
+// is the ttl every broadcast frame carries; the caller has already held it to
+// the value a frame may carry.
 //
 // Returns true once every frame has been written, false when no node could be
 // reached or a write failed, in which case the reason is logged.
@@ -1952,6 +2126,8 @@ send_submissions(const po::variables_map& vm,
     boost::asio::io_context io;
     auto mgr = std::make_shared<dqvn::OutboundConnectionManager>(
         io, peer_cache, network.name);
+    const std::vector<std::string> subscribe_patterns = cfg.client_subscribe();
+    dqvn::QslCursorStore cursor_store(cfg.client_qsls_dir());
     mgr->set_write_limits(
         static_cast<std::size_t>(cfg.client_write_queue_max_bytes()),
         static_cast<std::size_t>(cfg.client_write_queue_max_frames()));
@@ -2004,6 +2180,16 @@ send_submissions(const po::variables_map& vm,
     std::string remote_id;
     std::string failure;
 
+    SubmissionConnectContext connect_ctx;
+    connect_ctx.client_state = &client_state;
+    connect_ctx.manager = mgr.get();
+    connect_ctx.run = run.get();
+    connect_ctx.cursors = &cursor_store;
+    connect_ctx.patterns = &subscribe_patterns;
+    connect_ctx.skew_seconds = cfg.client_qsl_cursor_skew_sec();
+    connect_ctx.remote_id = &remote_id;
+    connect_ctx.failure = &failure;
+
     mgr->start(client_state,
                dqvn::ConnectionType::client,
                "dqvn-client-submission",
@@ -2018,19 +2204,9 @@ send_submissions(const po::variables_map& vm,
                0,
                cfg.client_idle_ping_timeout(),
                cfg.client_pong_timeout(),
-               [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
-                   std::string peer_id,
-                   std::string error_msg) {
-                   if (!error_msg.empty()) {
-                       failure = error_msg;
-                       return;
-                   }
-
-                   remote_id = peer_id;
-                   Log::info() << "submission: connected to " << peer_id;
-                   run->set_remote_id(peer_id);
-                   run->start();
-               });
+               std::bind(&on_submission_connect, std::ref(connect_ctx),
+                         std::placeholders::_1, std::placeholders::_2,
+                         std::placeholders::_3));
 
     // Run until every frame is written, the acknowledgement wait ends and the
     // goodbye drains, or until the manager gives up on reaching a node.
@@ -2541,40 +2717,6 @@ parse_since_option(const po::variables_map& vm,
     }
 }
 
-struct SubscribeAfter
-{
-    int64_t after = 0;
-    std::optional<int64_t> saved_cursor;
-};
-
-bool
-compute_subscribe_after(dqvn::QslCursorStore& cursor_store,
-                        const std::string& node_id,
-                        const std::optional<int64_t>& since,
-                        int skew_seconds,
-                        SubscribeAfter& result,
-                        std::string& error)
-{
-    result = SubscribeAfter();
-    if (since) {
-        result.after = *since;
-        return true;
-    }
-    try {
-        result.saved_cursor = cursor_store.cursor_for_node(node_id);
-    } catch (const std::exception& e) {
-        error = e.what();
-        return false;
-    }
-    if (!result.saved_cursor)
-        return true;
-    const int64_t skew = skew_seconds > 0 ? skew_seconds : 0;
-    result.after = *result.saved_cursor > skew
-        ? *result.saved_cursor - skew
-        : 0;
-    return true;
-}
-
 void
 handle_subscription_message(SubscriptionRun& run,
                             const dqvn::Message& msg)
@@ -2639,16 +2781,17 @@ struct SubscribeConnectHandler
         if (!ctx.patterns || ctx.patterns->empty())
             return;
 
-        SubscribeAfter selected;
-        std::string cursor_error;
-        if (!compute_subscribe_after(*ctx.cursors, remote_id, *ctx.since,
-                                     ctx.skew_seconds, selected, cursor_error)) {
+        SubscribeRequestBuild prep = build_subscribe_request(
+            *ctx.client_state, *ctx.cursors, remote_id, *ctx.patterns,
+            *ctx.since, ctx.skew_seconds);
+        if (!prep.cursor_ok) {
             Log::error() << ctx.command << ": cannot read QSL cursor for "
-                         << remote_id << ": " << cursor_error;
+                         << remote_id << ": " << prep.cursor_error;
             ctx.run->fail("cannot read QSL cursor for " + remote_id + ": "
-                          + cursor_error);
+                          + prep.cursor_error);
             return;
         }
+        const SubscribeAfter& selected = prep.selected;
         Log::debug() << ctx.command << ": QSL catch-up for " << remote_id
                      << ": savedCursor="
                      << (selected.saved_cursor
@@ -2660,18 +2803,17 @@ struct SubscribeConnectHandler
                              ? std::to_string(ctx.since->value())
                              : std::string("none"))
                      << " after=" << selected.after;
-
-        auto payload = std::make_unique<dqvn::SubscribeReqPayload>();
-        payload->callsigns = *ctx.patterns;
-        payload->after = selected.after;
-        const auto now = dqvn::now();
+        if (!prep.frame) {
+            Log::warn() << ctx.command
+                        << ": failed to send subscribeReq_v1: "
+                        << prep.build_error;
+            ctx.run->fail(std::string("failed to send subscribeReq_v1: ")
+                          + prep.build_error);
+            return;
+        }
         try {
-            // subscribeReq_v1 is one-hop: addressed to the connected node and
-            // never relayed onward.
-            dqvn::Message msg(std::move(payload), *ctx.client_state,
-                              remote_id, now + 30);
             requested_subscribe_patterns = *ctx.patterns;
-            ctx.manager->send_message(msg);
+            ctx.manager->send_message(*prep.frame);
             ctx.run->start(remote_id);
             Log::info() << ctx.command << ": subscribeReq_v1 sent to "
                         << remote_id << " (" << ctx.patterns->size()

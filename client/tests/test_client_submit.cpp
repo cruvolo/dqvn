@@ -35,6 +35,7 @@
 #include <Base64.h>
 #include <HashProfile.h>
 #include <Message.h>
+#include <QslCursorStore.h>
 #include <Timestamp.h>
 #include <crypto/P384KeyPair.h>
 #include <crypto/Hash.h>
@@ -153,6 +154,16 @@ serve_submission_run_with_behavior(dqvn_test::TcpListener& listener,
         run.frames.push_back(*line);
         try {
             const dqvn::Message msg = dqvn::Message::deserialize(*line);
+            if (msg.header().msgType == "subscribeReq_v1") {
+                const auto& req =
+                    static_cast<const dqvn::SubscribeReqPayload&>(msg.payload());
+                auto resp = std::make_unique<dqvn::SubscribeRespPayload>();
+                resp->callsigns = req.callsigns;
+                dqvn::Message response(std::move(resp), server_state, client_id,
+                                       dqvn::now() + 30);
+                listener.send_all(response.serialize());
+                continue;
+            }
             if (msg.header().msgType != "qsoSubmission_v1")
                 continue;
             const auto& sub =
@@ -269,6 +280,14 @@ submission_payload_of(const std::string& frame)
 {
     const dqvn::Message msg = dqvn::Message::deserialize(frame);
     return static_cast<const dqvn::QsoSubmissionPayload&>(msg.payload());
+}
+
+// The decoded subscribeReq_v1 payload of a frame.
+dqvn::SubscribeReqPayload
+subscribe_payload_of(const std::string& frame)
+{
+    const dqvn::Message msg = dqvn::Message::deserialize(frame);
+    return static_cast<const dqvn::SubscribeReqPayload&>(msg.payload());
 }
 
 // The key lookup the node applies to a submission (validate_qso_submission_
@@ -466,6 +485,9 @@ class ClientSubmitSuite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE(ClientSubmitSuite);
     CPPUNIT_TEST(testPublishesTheCallsignSigningKey);
     CPPUNIT_TEST(testSendsOneSubmissionPerBucketAfterTheKey);
+    CPPUNIT_TEST(testSubscribeRequestPrecedesTheKey);
+    CPPUNIT_TEST(testSubscribeRequestUsesSavedCursor);
+    CPPUNIT_TEST(testSubscribeOptionOnSubmissionExpandsPatterns);
     CPPUNIT_TEST(testSubmissionsPassTheNodeStructuralCheck);
     CPPUNIT_TEST(testPublishedKeySignatureAndAnonymity);
     CPPUNIT_TEST(testConfiguredTtlReachesTheWire);
@@ -490,6 +512,9 @@ class ClientSubmitSuite : public CppUnit::TestFixture
 public:
     void testPublishesTheCallsignSigningKey();
     void testSendsOneSubmissionPerBucketAfterTheKey();
+    void testSubscribeRequestPrecedesTheKey();
+    void testSubscribeRequestUsesSavedCursor();
+    void testSubscribeOptionOnSubmissionExpandsPatterns();
     void testSubmissionsPassTheNodeStructuralCheck();
     void testPublishedKeySignatureAndAnonymity();
     void testConfiguredTtlReachesTheWire();
@@ -643,6 +668,146 @@ ClientSubmitSuite::testSendsOneSubmissionPerBucketAfterTheKey()
     // document.  --dry-run is the mode that prints them.
     CPPUNIT_ASSERT_MESSAGE("the run printed a submission document: " + r.out,
                            !contains(r.out, "matchHash"));
+}
+
+// A configured subscription is requested on the submission connection before
+// the callsign signing key is published: subscribeReq_v1 is one-hop and names
+// the connected node, and the node only delivers qsl_v1 to a subscribed client.
+void
+ClientSubmitSuite::testSubscribeRequestPrecedesTheKey()
+{
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t fake_port = listener.port();
+    const std::string fake_node_id = "N_fakenode";
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
+
+    RunFrames run;
+    std::thread server(serve_submission_run,
+                       std::ref(listener),
+                       std::cref(fake_node_id),
+                       fake_port,
+                       std::cref(node_key),
+                       std::ref(run));
+
+    const TempConfigFile cfg(network_config(
+        5, 3, kStandardSalt2026, R"({"subscribe": ["K1ABC"]})"));
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
+    seed_loopback_peer(home.path(), fake_port);
+
+    std::vector<std::string> args = submission_args("K1ABC", "--debug");
+    args.push_back("--config");
+    args.push_back(cfg.path());
+    const CommandResult r = run_client_in_config_home(home.path(), args);
+    server.join();
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+    CPPUNIT_ASSERT_MESSAGE("the client did not greet the fake node", run.greeted.load());
+    CPPUNIT_ASSERT_MESSAGE("the subscribe response was not handled: " + r.out,
+                           contains(r.out, "inbound subscribeResp_v1"));
+    CPPUNIT_ASSERT(contains(r.out, "subscription to 1 pattern(s) confirmed"));
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("subscribeReq_v1 did not come before the key",
+                                 std::string("subscribeReq_v1, callsignSigningKey_v1, "
+                                             "qsoSubmission_v1, qsoSubmission_v1, "
+                                             "qsoSubmission_v1, goodbye_v1"),
+                                 type_list(run.frames));
+
+    const std::vector<std::string> requests = run.of_type("subscribeReq_v1");
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), requests.size());
+    const dqvn::Message req_msg = dqvn::Message::deserialize(requests[0]);
+    // One-hop: addressed to the connected node, not broadcast.
+    CPPUNIT_ASSERT_EQUAL(fake_node_id, req_msg.header().dest);
+    CPPUNIT_ASSERT_EQUAL(1, req_msg.header().ttl);
+    const dqvn::SubscribeReqPayload req = subscribe_payload_of(requests[0]);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), req.callsigns.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), req.callsigns[0]);
+    CPPUNIT_ASSERT_EQUAL(int64_t(0), req.after);
+}
+
+// The subscription catch-up cursor is shared with the subscribe command: a
+// saved cursor for the node (minus the configured skew) becomes `after`.
+void
+ClientSubmitSuite::testSubscribeRequestUsesSavedCursor()
+{
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t fake_port = listener.port();
+    const std::string fake_node_id = "N_fakenode";
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
+
+    RunFrames run;
+    std::thread server(serve_submission_run,
+                       std::ref(listener),
+                       std::cref(fake_node_id),
+                       fake_port,
+                       std::cref(node_key),
+                       std::ref(run));
+
+    const TempConfigFile cfg(network_config(
+        5, 3, kStandardSalt2026,
+        R"({"qslCursorSkewSec": 100, "subscribe": ["K1ABC"]})"));
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
+    seed_loopback_peer(home.path(), fake_port);
+    dqvn::QslCursorStore cursors(home.path() + "/client/qsls");
+    cursors.advance_cursor(fake_node_id, 5000);
+
+    std::vector<std::string> args = submission_args();
+    args.push_back("--config");
+    args.push_back(cfg.path());
+    const CommandResult r = run_client_in_config_home(home.path(), args);
+    server.join();
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+    const std::vector<std::string> requests = run.of_type("subscribeReq_v1");
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), requests.size());
+    CPPUNIT_ASSERT_EQUAL(int64_t(4900), subscribe_payload_of(requests[0]).after);
+}
+
+// --subscribe on the submission command expands each callsign to the four
+// standard glob patterns and the request carries all of them.
+void
+ClientSubmitSuite::testSubscribeOptionOnSubmissionExpandsPatterns()
+{
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t fake_port = listener.port();
+    const std::string fake_node_id = "N_fakenode";
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
+
+    RunFrames run;
+    std::thread server(serve_submission_run,
+                       std::ref(listener),
+                       std::cref(fake_node_id),
+                       fake_port,
+                       std::cref(node_key),
+                       std::ref(run));
+
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
+    seed_loopback_peer(home.path(), fake_port);
+
+    std::vector<std::string> args = submission_args();
+    args.push_back("--config");
+    args.push_back(cfg.path());
+    args.push_back("--subscribe");
+    args.push_back("K1ABC");
+    const CommandResult r = run_client_in_config_home(home.path(), args);
+    server.join();
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+    const std::vector<std::string> requests = run.of_type("subscribeReq_v1");
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), requests.size());
+    const dqvn::SubscribeReqPayload req = subscribe_payload_of(requests[0]);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(4), req.callsigns.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), req.callsigns[0]);
+    CPPUNIT_ASSERT_EQUAL(std::string("K1ABC/*"), req.callsigns[1]);
+    CPPUNIT_ASSERT_EQUAL(std::string("*/K1ABC"), req.callsigns[2]);
+    CPPUNIT_ASSERT_EQUAL(std::string("*/K1ABC/*"), req.callsigns[3]);
+    const std::string types = type_list(run.frames);
+    CPPUNIT_ASSERT_MESSAGE("subscribeReq_v1 did not come before the key: " + types,
+                           types.compare(0, std::string("subscribeReq_v1, ").size(),
+                                         "subscribeReq_v1, ") == 0);
 }
 
 // The frames a node has to accept: each submission passes the structural check
