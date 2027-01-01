@@ -4,6 +4,30 @@ Status: design study, for review
 Scope: replacing or complementing Ed25519 with NIST-standardised post-quantum signatures
 Related: `proposal.md` Part 4, `protocol.md` "Header" and "The basics", `docs/payload-compression.md`
 
+**Revision note (2027-01-01):** this design study was written before milestone M06.1
+(`docs/p384-migration.md`), which replaced Ed25519 with P-384 as the only identity algorithm.
+The Ed25519 measurements and figures retained below are historical baselines, and these premises
+are now stale:
+
+- **Identity algorithm (sections 1 and 2):** identity keys are P-384, not Ed25519; Ed25519
+  identity support is removed.  Signatures are fixed 96-byte IEEE P1363 P-384 values (low-S,
+  deterministic via `nonce-type:1`), not 64-byte Ed25519 values; DER is used only for key
+  storage and PEM serialization, never for signatures.
+- **Key publication and embedding (sections 4.2 and 6.3):** keys are referenced on the wire by
+  SHA-256 fingerprint; `qsoSubmission_v1` and QSL `signedBy` entries carry
+  `publicKeyFingerprint`, not an embedded `publicKey`.  The callsign key is published once in
+  `callsignSigningKey_v1` and resolved by fingerprint.
+- **Per-frame PEM re-parse (sections 2 and 7):** the concrete `Ed25519KeyPair` call sites now
+  use `crypto::KeyPair`, and parsed keys are cached per component by `KeyCache` rather than
+  re-parsed from PEM on every frame.
+- **Config identity (section 6.4):** the identity is a P-384 PKCS#8 PEM loaded
+  algorithm-agnostically; no `keyAlgorithm` field is required because the PEM carries the
+  algorithm.
+- **TOFU key pinning (section 6.5):** pinning compares the received PEM text exactly, so a peer
+  must present a stable PEM spelling; fingerprint normalization to the 49-byte SEC1 compressed
+  point is separate from the pin comparison.  Caches restart from scratch, so no migration
+  path is needed.
+
 ---
 
 ## 1. Executive summary

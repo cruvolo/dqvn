@@ -1,10 +1,11 @@
 # Migrating DQVN signing from Ed25519 to P-384
 
-Assessment only.  No production code was changed to produce this document.  It records what a switch
-of the identity signing algorithm from Ed25519 to NIST P-384 (secp384r1) would touch, which changes
-are mechanical, which are protocol decisions, and how OpenSSL's deterministic-ECDSA option (the
-`nonce-type` signature parameter) affects the answer.  Tests are excluded from the assessment
-sections, as requested; the task list at the end includes the test work.
+Assessment and implementation record.  The original assessment changed no production code; it
+records what a switch of the identity signing algorithm from Ed25519 to NIST P-384 (secp384r1)
+touches, which changes are mechanical, which are protocol decisions, and how OpenSSL's
+deterministic-ECDSA option (the `nonce-type` signature parameter) affects the answer.  Tests are
+excluded from the assessment sections, as requested; the task list at the end includes the test
+work.
 
 **Revision note (2026-12-31):** this revision updates the document for the code as it now stands
 and for the following design decisions, which are now fixed:
@@ -43,6 +44,9 @@ Three codebase changes since the first draft also matter:
   QSL signature verification, and `HashTree::Entry`.  The first draft said nothing in the tree
   depended on a 64-byte signature; that is no longer true.  Under the fixed-length P1363 decision,
   these become fixed 96-byte checks rather than variable-length DER parsing.
+
+**Implementation status (2027-01-01):** tasks T1-T13 (gh #163-#175) are implemented; T14-T17
+(gh #176-#179) remain open.  Checkboxes in section 10 reflect this.
 
 ## 1. Bottom line
 
@@ -279,7 +283,8 @@ and `fingerprint_bytes()` hashes only those 49 bytes.  See section 5.1.
 
 Model the key storage on **`RsaKeyPair` (553 lines .cpp / 162 lines .h), not `Ed25519KeyPair`**.
 P-384 keys have no canonical fixed "raw" byte form for storage, so use DER: SPKI for the public key,
-PKCS#8 for the private key, `d2i_PUBKEY` / `i2d_PUBKEY` for the public key, `d2i_AutoPrivateKey` for
+traditional ECPrivateKey DER for the private key (the PKCS#8 PEM form is used for
+`private_key_pem()`), `d2i_PUBKEY` / `i2d_PUBKEY` for the public key, `d2i_AutoPrivateKey` for
 the private key, and key generation through `EVP_PKEY_CTX` with `ec_paramgen_curve:secp384r1`.
 For fingerprints, as decided in section 5.1, every public key is normalized to the 49-byte SEC1
 compressed point and only those 49 bytes are hashed.  Estimate **~300-350 lines** for the keypair
@@ -810,7 +815,7 @@ datastore contents.
 
 ### Protocol and documentation
 
-- [ ] **T1: Record all fixed decisions in `protocol.md` and `docs/hash-storage.md`.** (gh #163)
+- [x] **T1: Record all fixed decisions in `protocol.md` and `docs/hash-storage.md`.** (gh #163)
   P-384 is the only identity algorithm, Ed25519 identity support is removed, RSA remains LoTW-only,
   and all keys/configs/caches/datastores restart from scratch.  Record that a fingerprint is
   SHA-256 of the normalized 49-byte SEC1 compressed point and `fingerprint_bytes()` hashes only
@@ -820,10 +825,11 @@ datastore contents.
   not signatures.  Update `docs/hash-storage.md` section 6.1 from 64-byte to 96-byte raw signature.
   Dependencies: none.
 
-- [ ] **T2: Implement `P384KeyPair` core and key loading.** (gh #164)
+- [x] **T2: Implement `P384KeyPair` core and key loading.** (gh #164)
   Add `lib/include/crypto/P384KeyPair.h` and `lib/src/crypto/P384KeyPair.cpp` modeled on
-  `RsaKeyPair`: secp384r1 generation through `EVP_PKEY_CTX`, DER SPKI public / PKCS#8 private
-  storage, string/istream/file PEM loaders including passphrase overloads, SPKI and certificate
+  `RsaKeyPair`: secp384r1 generation through `EVP_PKEY_CTX`, DER SPKI public / traditional
+  ECPrivateKey private storage (PKCS#8 PEM output), string/istream/file PEM loaders including
+  passphrase overloads, SPKI and certificate
   construction, `algorithm()` returning `"p384"`, `bits()` 384, `public_key()`, `private_key()`,
   `public_key_pem()`, `private_key_pem()`.  Pin the curve in every loader and construction path:
   verify the key is EC and exactly secp384r1 (group name and/or `EVP_PKEY_bits() == 384`), reject
@@ -831,7 +837,7 @@ datastore contents.
   off-curve points are rejected at load.  Add `P384KeyPair.cpp` to `lib/src/crypto/Makefile`.
   Dependencies: T1.
 
-- [ ] **T3: Implement the 49-byte SEC1 fingerprint normalization.** (gh #165)
+- [x] **T3: Implement the 49-byte SEC1 fingerprint normalization.** (gh #165)
   In `P384KeyPair::fingerprint_bytes()`, normalize every loaded public key (compressed or
   uncompressed PEM/SPKI) to the 49-byte SEC1 compressed point `(0x02 or 0x03) || X` and pass only
   that 49-byte vector to `fingerprint_sha256_cached()`.  Verify the normalized vector is length 49
@@ -840,7 +846,7 @@ datastore contents.
   43-character `fingerprint_wire()`.
   Dependencies: T1, T2.
 
-- [ ] **T4: Implement 96-byte P1363 signatures with low-S and deterministic nonce.** (gh #166)
+- [x] **T4: Implement 96-byte P1363 signatures with low-S and deterministic nonce.** (gh #166)
   `P384KeyPair::sign()` calls EVP with `EVP_sha384()` and captures the `EVP_PKEY_CTX*` from
   `EVP_DigestSignInit()` to set `nonce-type:1` unconditionally (extend the shared `evp_sign()` or
   implement the path in the subclass); parse the returned DER with `d2i_ECDSA_SIG()`, normalize
@@ -854,7 +860,7 @@ datastore contents.
 
 ### Identity gate, generators, and removal of Ed25519
 
-- [ ] **T5: Replace Ed25519 with P-384 in the four `KeyPair.cpp` dispatchers.** (gh #167)
+- [x] **T5: Replace Ed25519 with P-384 in the four `KeyPair.cpp` dispatchers.** (gh #167)
   Update `key_pair_from_private_pkey()` (`lib/src/crypto/KeyPair.cpp:238-294`),
   `KeyPair::load_public_key_pem()` (`:520-542`), `KeyPair::load_private_key_pem()` (`:544-563`),
   and `KeyPair::from_public_key_spki()` (`:619-667`): remove the Ed25519 branches and the
@@ -863,7 +869,7 @@ datastore contents.
   `p384, rsa`.  Keep RSA dispatch for LoTW.
   Dependencies: T2, T4.
 
-- [ ] **T6: Set the identity gate to P-384 and reword diagnostics.** (gh #168)
+- [x] **T6: Set the identity gate to P-384 and reword diagnostics.** (gh #168)
   Change `lib/include/crypto/KeyPair.h:31` to `kIdentityAlgorithm = "p384"` (matching
   `P384KeyPair::algorithm()`); the 11 comparison sites (`Message.cpp:719`,
   `EstablishedMessageHandler.cpp:551,567`, `OutboundConnectionManager.cpp:69,1888`,
@@ -877,26 +883,26 @@ datastore contents.
   `CallsignPubKeyStore.h:77`, `Config.cpp:42-47`, `dqvn-node.cpp:3014`, `dqvn-client.cpp:3923`.
   Dependencies: T1, T2.
 
-- [ ] **T7: Switch key generation to P-384.** (gh #169)
+- [x] **T7: Switch key generation to P-384.** (gh #169)
   Update `Config.cpp:generate_identity_keypair()` (`lib/src/config/Config.cpp:48-53`) and
   `CallsignKeyStore.cpp:generate_callsign_keypair()` (`lib/src/CallsignKeyStore.cpp:41-46`) to
   return `P384KeyPair::generate()`, keeping the abstract `crypto::KeyPair` return types.  Update
   their comments that currently say Ed25519/task 33.
   Dependencies: T2.
 
-- [ ] **T8: Change QSO submission signature validation to 96 bytes.** (gh #170)
+- [x] **T8: Change QSO submission signature validation to 96 bytes.** (gh #170)
   Replace the exact-64-byte check in `validate_qso_submission_payload()`
   (`lib/src/Message.cpp:1670-1676`) and the 64-byte wording in `lib/include/Message.h:434` with the
   fixed 96-byte P1363 requirement.  Update error details and any message-validation tests.
   Dependencies: T1.
 
-- [ ] **T9: Change QSL and advisory signature verification to 96 bytes.** (gh #171)
+- [x] **T9: Change QSL and advisory signature verification to 96 bytes.** (gh #171)
   Change `decode_signature_b64()` (`lib/src/Qsl.cpp:998-1010`), `verify_qsl_signature()` (`:1138`),
   and `verify_advisory_signature()` (`:1160`) to require 96 bytes, and update `lib/include/Qsl.h:208-233`
   comments.  Wrong length remains a verification failure, not an exception.
   Dependencies: T1.
 
-- [ ] **T10: Change `HashTree::PayloadSignature` and stored entries to 96 bytes.** (gh #172)
+- [x] **T10: Change `HashTree::PayloadSignature` and stored entries to 96 bytes.** (gh #172)
   Replace `std::array<uint8_t,64>` (`lib/include/HashTree.h:252-255,273`) with
   `std::array<uint8_t,96>` and update comments; `decode_identity_fields()`
   (`lib/src/HashTree.cpp:236-250`), `HashTree::entry_id()` (`:1641-1656`), and
@@ -908,14 +914,14 @@ datastore contents.
 
 ### Caches, audit, and remaining documentation
 
-- [ ] **T11: Audit signature equality, dedup, and malleability paths.** (gh #173)
+- [x] **T11: Audit signature equality, dedup, and malleability paths.** (gh #173)
   Check `lib/src/QslReceiver.cpp:23-34,99-110`, `lib/src/QslRecordStore.cpp:114-120,168-180`, and
   `lib/src/MatchCoordinator.cpp:81-100`; verify deterministic 96-byte P1363 signatures keep dedup
   stable and low-S rejection prevents malleated duplicates.  Grep production code for remaining
   `64`, `Ed25519`, `DER`, and `signature` assumptions and fix stale comments/log strings.
   Dependencies: T4, T8, T9, T10.
 
-- [ ] **T12: Verify key, fingerprint, cache, and key-query paths for P-384-only operation.** (gh #174)
+- [x] **T12: Verify key, fingerprint, cache, and key-query paths for P-384-only operation.** (gh #174)
   Exercise `Message.cpp` (`invalid_public_key_fingerprint_detail()`, hellos, discovery,
   `callsignSigningKey_v1`, `keyReq_v1`, `keyResp_v1`), `CallsignPubKeyStore`, `CallsignKeyStore`,
   `KeyQueryHandler`, `PeerCache::identity_by_fingerprint()`, `ClientCache::client_by_fingerprint()`,
@@ -925,7 +931,7 @@ datastore contents.
   are refused, not silently loaded.
   Dependencies: T2, T3, T5, T6, T7, T10.
 
-- [ ] **T13: Sweep remaining documentation and comments.** (gh #175)
+- [x] **T13: Sweep remaining documentation and comments.** (gh #175)
   Update stale Ed25519-only or DER-signature statements in `README.md`, `docs/post-quantum-crypto.md`,
   `docs/todo.md`, shared headers, and any other docs not covered by T1/T6.  Keep decision text in
   this document aligned with the implementation.
