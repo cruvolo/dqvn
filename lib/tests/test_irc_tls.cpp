@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -8,11 +8,16 @@
 // self-signed certificate, so no external server or certificate file is used.
 
 #include "IrcClient.h"
+#include "Platform.h"
 
 #include "mock_irc_server.h"
 #include "test_support.h"
 
 #include <Log.h>
+
+#include <openssl/err.h>
+#include <openssl/x509.h>
+#include <openssl/x509_vfy.h>
 
 #include <boost/asio/error.hpp>
 #include <boost/asio/io_context.hpp>
@@ -22,6 +27,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -108,6 +115,7 @@ class IrcTlsSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNoAuthQuitIsOrderly);
     CPPUNIT_TEST(testConnectDeadlineOnStalledConnect);
     CPPUNIT_TEST(testNoAuthHandshakeTimeout);
+    CPPUNIT_TEST(testSystemCaCertificatesNonEmpty);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -118,6 +126,7 @@ public:
     void testNoAuthQuitIsOrderly();
     void testConnectDeadlineOnStalledConnect();
     void testNoAuthHandshakeTimeout();
+    void testSystemCaCertificatesNonEmpty();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(IrcTlsSuite);
@@ -448,4 +457,42 @@ IrcTlsSuite::testNoAuthHandshakeTimeout()
     CPPUNIT_ASSERT(elapsed < std::chrono::milliseconds(1000));
     CPPUNIT_ASSERT(!stream->is_open());
     stream->close();
+}
+
+void
+IrcTlsSuite::testSystemCaCertificatesNonEmpty()
+{
+    // The platform returns the OS trust anchors as DER blobs.  Do not assume a
+    // CI image ships a bundle: an empty store is a SKIP, not a failure.
+    const std::vector<std::vector<uint8_t>> anchors =
+        dqvn::Platform::instance().system_ca_certificates();
+    if (anchors.empty())
+        dqvn_test::skip("this platform has no readable system CA trust store");
+
+    // The blobs must be usable with libcrypto: parse each with d2i_X509() and
+    // add it to a fresh verification store, exactly as a TLS context does.
+    // Some anchors may be unparseable or duplicate entries already in the
+    // store; require that at least one parses and is added.
+    X509_STORE* store = X509_STORE_new();
+    CPPUNIT_ASSERT(store != nullptr);
+    std::size_t parsed = 0;
+    std::size_t added = 0;
+    for (const std::vector<uint8_t>& der : anchors) {
+        CPPUNIT_ASSERT(!der.empty());
+        const unsigned char* p = der.data();
+        X509* cert = d2i_X509(nullptr, &p, static_cast<long>(der.size()));
+        if (cert == nullptr) {
+            ERR_clear_error();
+            continue;
+        }
+        ++parsed;
+        if (X509_STORE_add_cert(store, cert) == 1)
+            ++added;
+        else
+            ERR_clear_error();
+        X509_free(cert);
+    }
+    X509_STORE_free(store);
+    CPPUNIT_ASSERT(parsed > 0);
+    CPPUNIT_ASSERT(added > 0);
 }

@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -6,6 +6,9 @@
 // environment and CI never do; its methods are not verified by the unit tests.
 
 #include "MacOSPlatform.h"
+
+#include <CoreFoundation/CoreFoundation.h>
+#include <Security/Security.h>
 
 #include <cstdlib>
 #include <filesystem>
@@ -16,6 +19,25 @@
 
 namespace dqvn
 {
+    namespace
+    {
+        // Releases a CoreFoundation object on every path, including an
+        // exception thrown while collecting the certificates.
+        struct CFRef
+        {
+            CFTypeRef ref;
+
+            explicit CFRef(CFTypeRef r) : ref(r) {}
+            ~CFRef()
+            {
+                if (ref != nullptr)
+                    CFRelease(ref);
+            }
+            CFRef(const CFRef&) = delete;
+            CFRef& operator=(const CFRef&) = delete;
+        };
+    }
+
     std::string
     MacOSPlatform::os_name() const
     {
@@ -77,5 +99,51 @@ namespace dqvn
             // bogus result, strptime() should have returned null
             return 0;
         }
+    }
+
+    std::vector<std::vector<uint8_t>>
+    MacOSPlatform::system_ca_certificates() const
+    {
+        // SecTrustCopyAnchorCertificates() is the documented API for the
+        // system's trust anchors (it is not marked deprecated in Apple's
+        // current documentation: https://developer.apple.com/documentation/
+        // security/sectrustcopyanchorcertificates(_:)).  The debug build uses
+        // -Werror, so if a future SDK marks it deprecated the warning has to be
+        // handled here deliberately rather than appearing as a build break.
+        CFArrayRef anchors = nullptr;
+        const OSStatus status = SecTrustCopyAnchorCertificates(&anchors);
+        const CFRef anchors_guard(anchors);
+        if (status != errSecSuccess || anchors == nullptr) {
+            throw std::runtime_error(
+                "MacOSPlatform::system_ca_certificates: "
+                "SecTrustCopyAnchorCertificates failed (OSStatus "
+                + std::to_string(status) + ")");
+        }
+
+        std::vector<std::vector<uint8_t>> result;
+        const CFIndex count = CFArrayGetCount(anchors);
+        if (count > 0)
+            result.reserve(static_cast<size_t>(count));
+        for (CFIndex i = 0; i < count; ++i) {
+            const void* element = CFArrayGetValueAtIndex(anchors, i);
+            if (element == nullptr)
+                continue;
+            SecCertificateRef cert =
+                static_cast<SecCertificateRef>(const_cast<void*>(element));
+            // SecCertificateCopyData() returns a +1 CFDataRef owning the
+            // certificate's DER encoding; NULL indicates a failure.
+            CFDataRef der = SecCertificateCopyData(cert);
+            if (der == nullptr) {
+                throw std::runtime_error(
+                    "MacOSPlatform::system_ca_certificates: "
+                    "SecCertificateCopyData returned NULL");
+            }
+            const CFRef der_guard(der);
+            const UInt8* bytes = CFDataGetBytePtr(der);
+            const CFIndex len = CFDataGetLength(der);
+            if (bytes != nullptr && len > 0)
+                result.emplace_back(bytes, bytes + len);
+        }
+        return result;
     }
 }

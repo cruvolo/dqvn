@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -27,6 +27,7 @@ namespace dqvn
         size_t strptime(const std::string& input,
                         const std::string& format,
                         struct tm& result) const override;
+        std::vector<std::vector<uint8_t>> system_ca_certificates() const override;
     };
 }
 

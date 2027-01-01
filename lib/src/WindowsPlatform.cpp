@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -41,6 +41,9 @@
 // winsock.h and conflicts on the shared type names.
 #include <winsock2.h>
 #include <windows.h>
+// ROOT certificate store enumeration (CertOpenStore,
+// CertEnumCertificatesInStore, CertCloseStore).
+#include <wincrypt.h>
 // Access-control functions (GetNamedSecurityInfo, SetNamedSecurityInfo,
 // SetEntriesInAcl) and the EXPLICIT_ACCESS structures.
 #include <aclapi.h>
@@ -2334,5 +2337,131 @@ namespace dqvn
         const std::string reply = response.substr(0, newline);
         Log::debug() << "control channel: received: " << reply;
         return reply;
+    }
+
+    namespace
+    {
+        // Closes a certificate store on every path, including an exception
+        // thrown while collecting the certificates.
+        struct CertStoreGuard
+        {
+            HCERTSTORE store;
+            DWORD location;
+
+            CertStoreGuard(HCERTSTORE s, DWORD loc) : store(s), location(loc) {}
+            ~CertStoreGuard() { close(); }
+            void close()
+            {
+                if (store == nullptr)
+                    return;
+                HCERTSTORE closing = store;
+                store = nullptr;
+                if (CertCloseStore(closing, 0) == FALSE) {
+                    const DWORD error = ::GetLastError();
+                    Log::warn() << "platform: ROOT store at location " << location
+                                << " could not be closed (" << error << ")";
+                }
+            }
+            CertStoreGuard(const CertStoreGuard&) = delete;
+            CertStoreGuard& operator=(const CertStoreGuard&) = delete;
+        };
+
+        // Frees an enumerated certificate context when the loop exits through
+        // an exception instead of a normal CertEnumCertificatesInStore() call.
+        struct CertContextGuard
+        {
+            PCCERT_CONTEXT context = nullptr;
+
+            CertContextGuard() = default;
+            ~CertContextGuard()
+            {
+                if (context == nullptr)
+                    return;
+                if (CertFreeCertificateContext(context) == FALSE) {
+                    const DWORD error = ::GetLastError();
+                    Log::warn() << "platform: certificate context could not be freed ("
+                                << error << ")";
+                }
+            }
+            CertContextGuard(const CertContextGuard&) = delete;
+            CertContextGuard& operator=(const CertContextGuard&) = delete;
+        };
+    }
+
+    std::vector<std::vector<uint8_t>>
+    WindowsPlatform::system_ca_certificates() const
+    {
+        // Machine and current-user ROOT stores, in that order.  The machine
+        // store is where Windows keeps the OS roots; the current-user store is
+        // where an operator's own CA (a corporate TLS-inspection root, or a
+        // private CA) is installed, and a browser would trust it too, so it is
+        // included.
+        const DWORD locations[] = { CERT_SYSTEM_STORE_LOCAL_MACHINE,
+                                    CERT_SYSTEM_STORE_CURRENT_USER };
+        std::vector<std::vector<uint8_t>> result;
+        // A ROOT store that cannot be opened or enumerated is logged and
+        // skipped so the other location is still tried; the first such failure
+        // is remembered so an entirely unreadable trust store can be reported
+        // to the caller (DQ2).  A store that is simply absent
+        // (CRYPT_E_NOT_FOUND) is not an error: the result may be empty.
+        DWORD first_error = ERROR_SUCCESS;
+        bool read_any = false;
+        // CRYPT_E_NOT_FOUND is an HRESULT (signed); compare it as a DWORD,
+        // the type GetLastError() returns.
+        const DWORD kNotFound = static_cast<DWORD>(CRYPT_E_NOT_FOUND);
+        for (const DWORD location : locations) {
+            HCERTSTORE raw_store = CertOpenStore(CERT_STORE_PROV_SYSTEM_W,
+                                                 0,
+                                                 0,
+                                                 location | CERT_STORE_READONLY_FLAG,
+                                                 L"ROOT");
+            if (raw_store == nullptr) {
+                const DWORD open_error = ::GetLastError();
+                Log::warn() << "platform: ROOT store at location " << location
+                            << " could not be opened (" << open_error << ")";
+                if (open_error != kNotFound && first_error == ERROR_SUCCESS)
+                    first_error = open_error;
+                continue;
+            }
+            CertStoreGuard store(raw_store, location);
+            ::SetLastError(ERROR_SUCCESS);
+            CertContextGuard current;
+            for (;;) {
+                // CertEnumCertificatesInStore() frees the context passed to
+                // it, including on the call that returns NULL.
+                PCCERT_CONTEXT next =
+                    CertEnumCertificatesInStore(store.store, current.context);
+                current.context = nullptr;
+                if (next == nullptr)
+                    break;
+                current.context = next;
+                // pbCertEncoded/pcbCertEncoded is the certificate's DER
+                // encoding.
+                if (current.context->pbCertEncoded != nullptr
+                    && current.context->cbCertEncoded > 0) {
+                    result.emplace_back(current.context->pbCertEncoded,
+                                        current.context->pbCertEncoded
+                                            + current.context->cbCertEncoded);
+                }
+            }
+            // CertEnumCertificatesInStore() returning NULL means either "end
+            // of store" or a real failure; GetLastError() distinguishes them.
+            const DWORD enum_error = ::GetLastError();
+            if (enum_error == kNotFound || enum_error == ERROR_SUCCESS) {
+                read_any = true;
+            } else {
+                Log::warn() << "platform: ROOT store enumeration at location "
+                            << location << " failed (" << enum_error << ")";
+                if (first_error == ERROR_SUCCESS)
+                    first_error = enum_error;
+            }
+            store.close();
+        }
+        if (!read_any && first_error != ERROR_SUCCESS) {
+            throw std::runtime_error(
+                "WindowsPlatform::system_ca_certificates: ROOT certificate "
+                "store could not be read (error " + std::to_string(first_error) + ")");
+        }
+        return result;
     }
 }

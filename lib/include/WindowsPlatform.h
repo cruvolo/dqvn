@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -71,6 +71,7 @@ namespace dqvn
         std::string request_control(const std::string& root,
                                     const std::string& request,
                                     int timeout_ms) const override;
+        std::vector<std::vector<uint8_t>> system_ca_certificates() const override;
 
         // The bare name (without the "Local\" namespace prefix) of the named
         // event for `trigger` in process `pid`: "dqvn-node-<trigger>-<pid>".

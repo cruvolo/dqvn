@@ -1,4 +1,4 @@
-# (c)2026 Chris Ruvolo K2CR. All rights reserved.
+# (c)2027 Chris Ruvolo K2CR. All rights reserved.
 # License: LGPLv3 only
 
 # initialization makefile
@@ -120,7 +120,13 @@ libdqvn_LIBS = $(LIB_DQVN_CONFIG) \
 # with GetAdaptersAddresses (iphlpapi) and formats addresses with inet_ntop
 # (ws2_32).  ws2_32 comes from LIB_BOOST_ASIO_windows in boost_asio.mk, which
 # this component also includes.
+# system_ca_certificates() enumerates the ROOT certificate stores with
+# CertOpenStore() and friends (crypt32).
 libdqvn_LIBS_windows += -liphlpapi
+libdqvn_LIBS_windows += -lcrypt32
+# The macOS system_ca_certificates() reads the Keychain trust anchors through
+# Security.framework, using CoreFoundation collections (CFArray/CFData).
+libdqvn_LIBS_macos += -framework Security -framework CoreFoundation
 libdqvn_LIBS += $(libdqvn_LIBS_$(OS))
 
 # include the main makefiles

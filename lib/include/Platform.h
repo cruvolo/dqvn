@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -746,6 +746,24 @@ namespace dqvn
         virtual std::string request_control(const std::string& root,
                                             const std::string& request,
                                             int timeout_ms = 30000) const = 0;
+
+        // The operating system's own trust anchors: the CA certificates the
+        // operator's platform trusts and updates, as DER-encoded X.509 blobs, in
+        // the OS's order.
+        //
+        // This exists so a TLS connection can be validated against the system
+        // store -- not a CA bundle shipped with dqvn or installed beside OpenSSL.
+        // On Linux that is the distribution's bundle (read through OpenSSL's own
+        // default paths, so SSL_CERT_FILE and SSL_CERT_DIR still apply); on macOS
+        // it is the Keychain's system anchors; on Windows it is the machine and
+        // current-user ROOT certificate stores.
+        //
+        // Returns an empty vector when the platform has no readable store (an
+        // empty trust store simply fails every verification).  Throws
+        // std::runtime_error when the store exists but cannot be read at all: the
+        // caller logs it at error level and fails the connection, which is the
+        // only mode that uses this method (DQ2).
+        virtual std::vector<std::vector<uint8_t>> system_ca_certificates() const = 0;
 
         // The platform's own pid, for use as a default argument: the context a
         // default argument is evaluated in has no object, so it cannot call the
