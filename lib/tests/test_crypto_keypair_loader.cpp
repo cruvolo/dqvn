@@ -5,11 +5,12 @@
 // Unit tests for the algorithm-agnostic PEM loaders on the KeyPair base class
 // (KeyPair::load_public_key_pem() and KeyPair::load_private_key_pem()), which
 // read a key of an unspecified make from a PEM string and dispatch it to
-// P384KeyPair or RsaKeyPair.  Ed25519 keys are no longer accepted by these
-// dispatchers; P-384 is the only identity algorithm.  Split from
-// test_dqvn_crypto.cpp to keep each test file within the 2000-line convention;
-// the suite registers through the same CPPUNIT_TEST_SUITE mechanism, which the
-// runner in test_suite_main.cpp picks up automatically.
+// P384KeyPair or RsaKeyPair.  P-384 is the only identity algorithm, and keys
+// of an algorithm the library implements no KeyPair for are refused by these
+// dispatchers.  Split from test_dqvn_crypto.cpp to keep each test file within
+// the 2000-line convention; the suite registers through the same
+// CPPUNIT_TEST_SUITE mechanism, which the runner in test_suite_main.cpp picks
+// up automatically.
 
 #include <cstdint>
 #include <memory>
@@ -65,25 +66,12 @@ x25519_pkey()
 
 // Fixtures.  These are throwaway test keys, generated once with libcrypto
 // outside this codebase and embedded so the loaders are exercised against PEM
-// they did not produce.  They belong to no network identity.  The Ed25519 PEMs
-// are now rejection fixtures, since the generic loaders dispatch only P-384
-// and RSA.  kKnownMessage is signed by the RSA private key via
+// they did not produce.  They belong to no network identity.  kKnownMessage is
+// signed by the RSA private key via
 // `openssl dgst -sha256 -sign`, the same RSASSA-PKCS1-v1_5 + SHA-256 scheme
 // RsaKeyPair::sign() uses; it is deterministic, so signing must reproduce
 // these exact bytes.
 static const char* const kKnownMessage = "DQVN known-answer test message";
-
-static const char* const kKnownEd25519PublicPem =
-    R"(-----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEAL6+/TvSu+R/BQzrJCaDI6AiszjiG+NzKc9sgah5CdgA=
------END PUBLIC KEY-----
-)";
-
-static const char* const kKnownEd25519PrivatePem =
-    R"(-----BEGIN PRIVATE KEY-----
-MC4CAQAwBQYDK2VwBCIEIFKuTF0B0SEcIzAep2nXCK4jttrWvZu4799NQZ+0v5fw
------END PRIVATE KEY-----
-)";
 
 static const char* const kKnownRsaPublicPem =
     R"(-----BEGIN PUBLIC KEY-----
@@ -151,7 +139,6 @@ class KeyPairGenericLoaderSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testLoadRsaPublicPem);
     CPPUNIT_TEST(testLoadRsaPrivatePem);
     CPPUNIT_TEST(testRoundTripPem);
-    CPPUNIT_TEST(testRejectsEd25519Pem);
     CPPUNIT_TEST(testUnsupportedAlgorithmThrows);
     CPPUNIT_TEST(testWrongPemKindThrows);
     CPPUNIT_TEST(testMalformedPemThrows);
@@ -164,7 +151,6 @@ public:
     void testLoadRsaPublicPem();
     void testLoadRsaPrivatePem();
     void testRoundTripPem();
-    void testRejectsEd25519Pem();
     void testUnsupportedAlgorithmThrows();
     void testWrongPemKindThrows();
     void testMalformedPemThrows();
@@ -295,49 +281,6 @@ KeyPairGenericLoaderSuite::testRoundTripPem()
 }
 
 void
-KeyPairGenericLoaderSuite::testRejectsEd25519Pem()
-{
-    // Ed25519 is no longer an identity algorithm and the generic loaders must
-    // refuse its PEMs by name rather than dispatch to P384KeyPair.
-    bool public_rejected = false;
-    try {
-        dqvn::crypto::KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
-    } catch (const std::invalid_argument& e) {
-        public_rejected = true;
-        const std::string what = e.what();
-        CPPUNIT_ASSERT(what.find("unsupported") != std::string::npos);
-        CPPUNIT_ASSERT(what.find("ED25519") != std::string::npos);
-        CPPUNIT_ASSERT(what.find("p384, rsa") != std::string::npos);
-    }
-    CPPUNIT_ASSERT(public_rejected);
-
-    bool private_rejected = false;
-    try {
-        dqvn::crypto::KeyPair::load_private_key_pem(kKnownEd25519PrivatePem);
-    } catch (const std::invalid_argument& e) {
-        private_rejected = true;
-        const std::string what = e.what();
-        CPPUNIT_ASSERT(what.find("unsupported") != std::string::npos);
-        CPPUNIT_ASSERT(what.find("ED25519") != std::string::npos);
-        CPPUNIT_ASSERT(what.find("p384, rsa") != std::string::npos);
-    }
-    CPPUNIT_ASSERT(private_rejected);
-
-    // The passphrase-aware generic loader rejects it the same way.
-    bool passphrase_rejected = false;
-    try {
-        dqvn::crypto::KeyPair::load_private_key_pem(kKnownEd25519PrivatePem,
-                                                     std::string("passphrase"));
-    } catch (const std::invalid_argument& e) {
-        passphrase_rejected = true;
-        const std::string what = e.what();
-        CPPUNIT_ASSERT(what.find("unsupported") != std::string::npos);
-        CPPUNIT_ASSERT(what.find("ED25519") != std::string::npos);
-    }
-    CPPUNIT_ASSERT(passphrase_rejected);
-}
-
-void
 KeyPairGenericLoaderSuite::testUnsupportedAlgorithmThrows()
 {
     // X25519 keys are structurally ordinary PEM keys, but they are neither
@@ -371,6 +314,20 @@ KeyPairGenericLoaderSuite::testUnsupportedAlgorithmThrows()
         CPPUNIT_ASSERT(what.find("p384, rsa") != std::string::npos);
     }
     CPPUNIT_ASSERT(private_rejected);
+
+    // The passphrase-aware generic loader refuses the same key by name.
+    bool passphrase_rejected = false;
+    try {
+        dqvn::crypto::KeyPair::load_private_key_pem(private_pem,
+                                                     std::string("passphrase"));
+    } catch (const std::invalid_argument& e) {
+        passphrase_rejected = true;
+        const std::string what = e.what();
+        CPPUNIT_ASSERT(what.find("unsupported") != std::string::npos);
+        CPPUNIT_ASSERT(what.find("X25519") != std::string::npos);
+        CPPUNIT_ASSERT(what.find("p384, rsa") != std::string::npos);
+    }
+    CPPUNIT_ASSERT(passphrase_rejected);
 }
 
 void
@@ -412,7 +369,8 @@ KeyPairGenericLoaderSuite::testEmptyPemThrows()
 // load, carry the key they name, and agree with the pinned signature.  The RSA
 // fixtures never call generate(), so a regression in serialization, parsing,
 // or the algorithm dispatch shows up against keys this codebase did not
-// produce.  (The Ed25519 rejection tests live in KeyPairGenericLoaderSuite.)
+// produce.  (The unsupported-algorithm rejection test lives in
+// KeyPairGenericLoaderSuite.)
 class KeyPairKnownVectorSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(KeyPairKnownVectorSuite);

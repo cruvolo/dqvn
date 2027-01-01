@@ -667,25 +667,22 @@ RsaKeyPairExtensionsSuite::testKeyPairSpkiAndCertificate()
     const std::vector<uint8_t> p384_sig = p384.sign(p384_message);
     CPPUNIT_ASSERT(from_p384_spki->verify(p384_sig, p384_message));
 
-    // A legacy Ed25519 SPKI DER is rejected as unsupported by the generic
-    // SPKI dispatch.  Its DER is SEQUENCE { AlgorithmIdentifier(id-Ed25519),
-    // BIT STRING(0 unused bits, 32-byte raw key) }; the raw key is the known
-    // old public key 2fafbf4e...1e427600.
-    std::vector<uint8_t> ed_spki =
-        dqvn::Bytes::from_hex("302a300506032b6570032100");
-    const std::vector<uint8_t> ed_public = dqvn::Bytes::from_hex(
-        "2fafbf4ef4aef91fc1433ac909a0c8e808acce3886f8dcca73db206a1e427600");
-    ed_spki.insert(ed_spki.end(), ed_public.begin(), ed_public.end());
-    bool ed_rejected = false;
+    // An X25519 SPKI DER is rejected as unsupported by the generic SPKI
+    // dispatch.  Its DER is SEQUENCE { AlgorithmIdentifier(id-X25519),
+    // BIT STRING(0 unused bits, 32-byte raw key) }.
+    const std::vector<uint8_t> x_spki = dqvn::Bytes::from_hex(
+        "302a300506032b656e032100"
+        "f993cf4585329905b37b879f42b2e9657c78bb9ebd00a2f97e7267576932d029");
+    bool x_rejected = false;
     try {
-        dqvn::crypto::KeyPair::from_public_key_spki(ed_spki);
+        dqvn::crypto::KeyPair::from_public_key_spki(x_spki);
     } catch (const std::invalid_argument& e) {
-        ed_rejected = true;
+        x_rejected = true;
         const std::string what = e.what();
-        CPPUNIT_ASSERT(what.find("ED25519") != std::string::npos);
+        CPPUNIT_ASSERT(what.find("X25519") != std::string::npos);
         CPPUNIT_ASSERT(what.find("p384, rsa") != std::string::npos);
     }
-    CPPUNIT_ASSERT(ed_rejected);
+    CPPUNIT_ASSERT(x_rejected);
 
     // Malformed SPKI input is rejected by the generic dispatcher (the
     // wrong-curve certificate case is covered by P384KeyPairCoreSuite).

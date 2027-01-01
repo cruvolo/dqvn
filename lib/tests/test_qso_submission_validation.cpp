@@ -239,7 +239,7 @@ invalid_base64_signature(dqvn::QsoSubmissionPayload& p)
 }
 
 void
-old_ed25519_length_signature(dqvn::QsoSubmissionPayload& p)
+old_64_byte_signature(dqvn::QsoSubmissionPayload& p)
 {
     p.signature = b64_bytes(64, 0x44);
 }
@@ -367,7 +367,7 @@ QsoSubmissionValidationSuite::testRejections()
         {"empty signature", empty_signature, true, "signature is empty"},
         {"signature not base64", invalid_base64_signature, true,
          "signature is not valid base64"},
-        {"signature old 64-byte length", old_ed25519_length_signature, true,
+        {"signature old 64-byte length", old_64_byte_signature, true,
          "signature must decode to 96 bytes, got 64"},
         {"signature too short", short_signature, true,
          "signature must decode to 96 bytes, got 95"},

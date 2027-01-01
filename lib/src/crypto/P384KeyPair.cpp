@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -41,8 +41,8 @@ namespace dqvn::crypto
         constexpr size_t kP384SignatureBytes = 2 * kP384CoordinateBytes;
 
         // The algorithm libcrypto reports for a parsed key, for error
-        // messages: the short name ("RSA", "ED25519") or the numeric type id
-        // when there is none.
+        // messages: the short name ("RSA", "EC") or the numeric type id when there
+        // is none.
         std::string
         key_algorithm_name(int id)
         {

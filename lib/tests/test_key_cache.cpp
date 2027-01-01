@@ -303,18 +303,18 @@ KeyCacheSuite::testP384CompressedAndLegacyKeys()
     CPPUNIT_ASSERT_EQUAL(fingerprint, second->fingerprint_wire());
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), dqvn::KeyCache::instance().size());
 
-    // A legacy Ed25519 PEM is not parsed into the cache by the best-effort
-    // path, and an explicit load refuses it.
-    const std::string legacy = dqvn_test::legacy_ed25519_public_pem();
-    dqvn::KeyCache::instance().add_if_valid("N_legacy", legacy);
-    CPPUNIT_ASSERT(dqvn::KeyCache::instance().peek("N_legacy") == nullptr);
+    // A PEM of an unsupported algorithm (X25519) is not parsed into the cache by
+    // the best-effort path, and an explicit load refuses it.
+    const std::string unsupported = dqvn_test::unsupported_x25519_public_pem();
+    dqvn::KeyCache::instance().add_if_valid("N_unsupported1", unsupported);
+    CPPUNIT_ASSERT(dqvn::KeyCache::instance().peek("N_unsupported1") == nullptr);
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), dqvn::KeyCache::instance().size());
     bool threw = false;
     try {
-        (void)dqvn::KeyCache::instance().load("N_legacy", legacy);
+        (void)dqvn::KeyCache::instance().load("N_unsupported1", unsupported);
     } catch (const std::exception&) {
         threw = true;
     }
-    CPPUNIT_ASSERT_MESSAGE("a legacy Ed25519 PEM was loaded", threw);
-    CPPUNIT_ASSERT(dqvn::KeyCache::instance().peek("N_legacy") == nullptr);
+    CPPUNIT_ASSERT_MESSAGE("an unsupported X25519 PEM was loaded", threw);
+    CPPUNIT_ASSERT(dqvn::KeyCache::instance().peek("N_unsupported1") == nullptr);
 }

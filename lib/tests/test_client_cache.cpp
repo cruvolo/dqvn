@@ -217,8 +217,8 @@ ClientCacheSuite::testSetPubkeyPinsOnlyWhenEmpty()
 }
 
 // client_by_fingerprint() computes the normalized P-384 fingerprint from
-// either PEM point encoding, and skips an old Ed25519 key whose fingerprint
-// the generic loader does not compute.
+// either PEM point encoding, and skips a key of an unsupported algorithm
+// whose fingerprint the generic loader does not compute.
 void
 ClientCacheSuite::testClientByFingerprintP384Encodings()
 {
@@ -251,12 +251,12 @@ ClientCacheSuite::testClientByFingerprintP384Encodings()
     CPPUNIT_ASSERT(found_uncompressed.has_value());
     CPPUNIT_ASSERT_EQUAL(std::string("C_uncomp1"), found_uncompressed->id);
 
-    dqvn::ClientInfo legacy_client;
-    legacy_client.id = "C_legacy1";
-    legacy_client.pubkey = dqvn_test::legacy_ed25519_public_pem();
-    CPPUNIT_ASSERT(cache.add("test", legacy_client));
+    dqvn::ClientInfo unsupported_client;
+    unsupported_client.id = "C_x255191";
+    unsupported_client.pubkey = dqvn_test::unsupported_x25519_public_pem();
+    CPPUNIT_ASSERT(cache.add("test", unsupported_client));
     CPPUNIT_ASSERT(!cache.client_by_fingerprint(
                         "test",
-                        dqvn_test::legacy_ed25519_public_fingerprint())
+                        dqvn_test::unsupported_x25519_public_fingerprint())
                         .has_value());
 }

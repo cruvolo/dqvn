@@ -79,34 +79,35 @@ p384_compressed_public_pem(const dqvn::crypto::P384KeyPair& key)
     return pem;
 }
 
-// A known old Ed25519 public key PEM (raw public key bytes
-// 2fafbf4e...1e427600).  It is no longer an identity algorithm and must be
-// refused by every identity key path; tests use it as the legacy input.
+// A well-formed X25519 public key PEM, an algorithm the library implements no
+// KeyPair for.  It is not an identity algorithm and must be refused by every
+// identity key path; tests use it as the unsupported input.
 inline const char*
-legacy_ed25519_public_pem()
+unsupported_x25519_public_pem()
 {
     return
         "-----BEGIN PUBLIC KEY-----\n"
-        "MCowBQYDK2VwAyEAL6+/TvSu+R/BQzrJCaDI6AiszjiG+NzKc9sgah5CdgA=\n"
+        "MCowBQYDK2VuAyEA+ZPPRYUymQWze4efQrLpZXx4u569AKL5fnJnV2ky0Ck=\n"
         "-----END PUBLIC KEY-----\n";
 }
 
-// The matching old Ed25519 private key PEM (PKCS#8, seed 52ae4c5d...).
+// The matching X25519 private key PEM (PKCS#8).
 inline const char*
-legacy_ed25519_private_pem()
+unsupported_x25519_private_pem()
 {
     return
         "-----BEGIN PRIVATE KEY-----\n"
-        "MC4CAQAwBQYDK2VwBCIEIFKuTF0B0SEcIzAep2nXCK4jttrWvZu4799NQZ+0v5fw\n"
+        "MC4CAQAwBQYDK2VuBCIEIEBCxi8CodjQaEZNxiKrt/tqpO42e9pspT/hOJIJ3y9C\n"
         "-----END PRIVATE KEY-----\n";
 }
 
-// The old Ed25519 wire fingerprint (SHA-256 of its raw 32-byte public key).
+// A fingerprint computed over the X25519 public key's raw 32 bytes.  The
+// generic loader refuses the key, so no KeyPair path computes this value.
 inline std::string
-legacy_ed25519_public_fingerprint()
+unsupported_x25519_public_fingerprint()
 {
     const std::vector<uint8_t> raw = dqvn::Bytes::from_hex(
-        "2fafbf4ef4aef91fc1433ac909a0c8e808acce3886f8dcca73db206a1e427600");
+        "f993cf4585329905b37b879f42b2e9657c78bb9ebd00a2f97e7267576932d029");
     return dqvn::Base64::encode_urlsafe(dqvn::crypto::Sha256::hash(raw));
 }
 

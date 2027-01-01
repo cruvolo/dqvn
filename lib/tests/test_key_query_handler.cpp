@@ -1131,8 +1131,8 @@ KeyQueryHandlerSuite::testStoreHelpersAndCallbacks()
 }
 
 // Key lookups and keyResp_v1 handling accept a P-384 key in either PEM point
-// encoding under the same normalized fingerprint, and reject a legacy Ed25519
-// or RSA key.
+// encoding under the same normalized fingerprint, and reject an unsupported
+// X25519 or RSA key.
 void
 KeyQueryHandlerSuite::testCompressedPemLookupAndLegacyRefusal()
 {
@@ -1249,24 +1249,24 @@ KeyQueryHandlerSuite::testCompressedPemLookupAndLegacyRefusal()
     CPPUNIT_ASSERT(parsed);
     CPPUNIT_ASSERT_EQUAL(fingerprint, parsed->fingerprint_wire());
 
-    // A legacy Ed25519 keyResp_v1 and an RSA keyResp_v1 are dropped.
-    const std::string legacy_fp = dqvn::Base64::encode_urlsafe(
+    // An unsupported X25519 keyResp_v1 and an RSA keyResp_v1 are dropped.
+    const std::string x25519_fp = dqvn::Base64::encode_urlsafe(
         std::vector<uint8_t>(32, 0x77));
-    const std::string req_legacy =
+    const std::string req_x25519 =
         manager.request_key(2,
                             make_key(dqvn::KeyIdentifier::Type::node,
-                                     "N_legacy1", std::string()),
+                                     "N_x255191", std::string()),
                             original);
-    const dqvn::Message legacy_resp = make_key_resp_message(
-        origin, "N_local1", req_legacy, "node", "N_legacy1", legacy_fp,
-        dqvn_test::legacy_ed25519_public_pem());
-    const dqvn::KeyQueryHandler::ResponseResult legacy_result =
-        node_handler.handle_key_response(legacy_resp, manager);
-    CPPUNIT_ASSERT(legacy_result.status
+    const dqvn::Message x25519_resp = make_key_resp_message(
+        origin, "N_local1", req_x25519, "node", "N_x255191", x25519_fp,
+        dqvn_test::unsupported_x25519_public_pem());
+    const dqvn::KeyQueryHandler::ResponseResult x25519_result =
+        node_handler.handle_key_response(x25519_resp, manager);
+    CPPUNIT_ASSERT(x25519_result.status
                    == dqvn::KeyQueryHandler::ResponseStatus::kDropped);
-    CPPUNIT_ASSERT(legacy_result.detail.find("not a valid P-384 public key PEM")
+    CPPUNIT_ASSERT(x25519_result.detail.find("not a valid P-384 public key PEM")
                    != std::string::npos);
-    CPPUNIT_ASSERT(!peer_cache.identity_info("test", "N_legacy1").has_value());
+    CPPUNIT_ASSERT(!peer_cache.identity_info("test", "N_x255191").has_value());
 
     const dqvn::crypto::RsaKeyPair rsa =
         dqvn::crypto::RsaKeyPair::generate(2048);

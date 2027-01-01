@@ -355,7 +355,7 @@ P384SignatureSuite::testRejectsMalformedAndOutOfRange()
         dqvn::Bytes::from_hex(kP384OrderHex);
     CPPUNIT_ASSERT(key.verify(valid, data));
 
-    // Wrong lengths: empty, the old 64-byte Ed25519 length, 95 and 97
+    // Wrong lengths: empty, the old 64-byte signature length, 95 and 97
     // around the fixed 96 bytes, and DER-length vectors (100-104).
     CPPUNIT_ASSERT(!key.verify(std::vector<uint8_t>(), data));
     CPPUNIT_ASSERT(!key.verify(std::vector<uint8_t>(64, 0x00), data));

@@ -429,7 +429,8 @@ CallsignKeyStoreSuite::testRsaPrivateKeyIsNotACallsignKey()
 }
 
 // find_public_pem_by_fingerprint() returns the public PEM of the matching
-// stored P-384 key, and an old Ed25519 key file is refused rather than loaded.
+// stored P-384 key, and an unsupported X25519 key file is refused rather than
+// loaded.
 void
 CallsignKeyStoreSuite::testFindPublicPemAndLegacyRefusal()
 {
@@ -450,13 +451,13 @@ CallsignKeyStoreSuite::testFindPublicPemAndLegacyRefusal()
                             std::vector<uint8_t>(32, 0x66)))
                         .has_value());
 
-    // A legacy Ed25519 private key written into the store is reported by
+    // An unsupported X25519 private key written into the store is reported by
     // find() and skipped by the fingerprint scan, never silently loaded.
     dqvn::Platform::instance().write_file_atomic(
-        store.key_path("K2LEGACY"), dqvn_test::legacy_ed25519_private_pem());
+        store.key_path("K2X25519"), dqvn_test::unsupported_x25519_private_pem());
     try {
-        (void)store.find("K2LEGACY");
-        CPPUNIT_FAIL("a legacy Ed25519 private key was accepted");
+        (void)store.find("K2X25519");
+        CPPUNIT_FAIL("an unsupported X25519 private key was accepted");
     } catch (const std::runtime_error& e) {
         CPPUNIT_ASSERT(std::string(e.what()).find("cannot load the callsign signing key")
                        != std::string::npos);

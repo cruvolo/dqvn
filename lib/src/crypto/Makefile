@@ -1,4 +1,4 @@
-# (c)2026 Chris Ruvolo K2CR. All rights reserved.
+# (c)2027 Chris Ruvolo K2CR. All rights reserved.
 # License: LGPLv3 only
 
 # dqvn::crypto -- match hashing (Argon2id on libargon2) and SHA-256/HMAC-SHA256
@@ -19,7 +19,7 @@ INCFLAGS += $(INC_CRYPTO)
 INCFLAGS += $(INC_ARGON2)
 
 libdqvn_crypto_CXXFILES = Hash.cpp Sha256.cpp AesGcm.cpp KeyPair.cpp \
-                          P384KeyPair.cpp Ed25519KeyPair.cpp RsaKeyPair.cpp \
+                          P384KeyPair.cpp RsaKeyPair.cpp \
                           X509Certificate.cpp CertificateChain.cpp
 libdqvn_crypto_OBJS = $(libdqvn_crypto_CXXFILES:.cpp=$O)
 

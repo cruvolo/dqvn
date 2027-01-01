@@ -338,7 +338,7 @@ KeyQueryMessageSuite::testKeyRespUnknownFieldRejected()
 
 // A keyResp_v1 accepts either PEM point encoding of a P-384 key when its
 // fingerprint is the normalized 49-byte compressed-point fingerprint, and
-// refuses an old Ed25519 PEM or an RSA key.
+// refuses an unsupported X25519 PEM or an RSA key.
 void
 KeyQueryMessageSuite::testKeyRespCompressedAndLegacyKeys()
 {
@@ -357,11 +357,11 @@ KeyQueryMessageSuite::testKeyRespCompressedAndLegacyKeys()
         CPPUNIT_ASSERT(p.validate().empty());
     }
 
-    dqvn::KeyRespPayload legacy = make_valid_node_resp();
-    legacy.publicKey = dqvn_test::legacy_ed25519_public_pem();
-    legacy.fingerprint = dqvn::Base64::encode_urlsafe(
+    dqvn::KeyRespPayload unsupported = make_valid_node_resp();
+    unsupported.publicKey = dqvn_test::unsupported_x25519_public_pem();
+    unsupported.fingerprint = dqvn::Base64::encode_urlsafe(
         std::vector<uint8_t>(32, 0x77));
-    CPPUNIT_ASSERT(legacy.validate().find("not a valid P-384 public key PEM")
+    CPPUNIT_ASSERT(unsupported.validate().find("not a valid P-384 public key PEM")
                    != std::string::npos);
 
     const dqvn::crypto::RsaKeyPair rsa =

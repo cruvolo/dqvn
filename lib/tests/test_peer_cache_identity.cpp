@@ -631,9 +631,9 @@ PeerCacheIdentitySuite::testRemoveIdentityClearsIndexedAddress()
 }
 
 // identity_by_fingerprint() recomputes the normalized P-384 fingerprint from
-// either PEM spelling of a key.  A legacy Ed25519 key cannot be found that way,
-// and TOFU pinning compares the PEM text exactly (a different spelling of the
-// same key is a deliberate mismatch, not a replacement).
+// either PEM spelling of a key.  A key of an unsupported algorithm cannot be
+// found that way, and TOFU pinning compares the PEM text exactly (a different
+// spelling of the same key is a deliberate mismatch, not a replacement).
 void
 PeerCacheIdentitySuite::testIdentityByFingerprintP384EncodingsAndTofuText()
 {
@@ -653,13 +653,15 @@ PeerCacheIdentitySuite::testIdentityByFingerprintP384EncodingsAndTofuText()
         CPPUNIT_ASSERT_EQUAL(std::string("N_comp1"), found->id);
         CPPUNIT_ASSERT_EQUAL(compressed, found->pubkey);
 
-        // A legacy Ed25519 PEM is stored opaquely but its old fingerprint is
-        // not computed by the generic loader, so it is never found.
-        const std::string legacy = dqvn_test::legacy_ed25519_public_pem();
-        const std::string legacy_fp =
-            dqvn_test::legacy_ed25519_public_fingerprint();
-        CPPUNIT_ASSERT(cache.add_identity("test", "N_legacy1", legacy));
-        CPPUNIT_ASSERT(!cache.identity_by_fingerprint("test", legacy_fp).has_value());
+        // An unsupported X25519 PEM is stored opaquely but the generic loader
+        // cannot compute a fingerprint for it, so it is never found.
+        const std::string unsupported =
+            dqvn_test::unsupported_x25519_public_pem();
+        const std::string unsupported_fp =
+            dqvn_test::unsupported_x25519_public_fingerprint();
+        CPPUNIT_ASSERT(cache.add_identity("test", "N_x255191", unsupported));
+        CPPUNIT_ASSERT(!cache.identity_by_fingerprint("test", unsupported_fp)
+                            .has_value());
 
         // TOFU exact-text comparison: reusing the identical PEM is a no-op,
         // while the other spelling of the same key is a conflict and never

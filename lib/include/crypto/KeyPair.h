@@ -32,10 +32,10 @@ namespace dqvn::crypto
 
     // A public/private keypair, the base of the library's signing identities.
     // The concrete subclasses are P384KeyPair (the identity algorithm,
-    // DER-encoded secp384r1 keys), RsaKeyPair (DER-encoded LoTW keys), and the
-    // legacy Ed25519KeyPair (raw 32-byte keys, pending removal).  A keypair may
-    // hold only the public key (as loaded from a public-key PEM): such an
-    // object can verify signatures but sign() throws std::runtime_error.
+    // DER-encoded secp384r1 keys) and RsaKeyPair (DER-encoded LoTW keys).  A
+    // keypair may hold only the public key (as loaded from a public-key PEM):
+    // such an object can verify signatures but sign() throws
+    // std::runtime_error.
     //
     // Subclasses provide key generation, PEM loading, and construction from
     // raw key bytes; this base supplies the shared one-shot EVP sign/verify
@@ -54,8 +54,7 @@ namespace dqvn::crypto
         KeyPair(const KeyPair&) = default;
         KeyPair& operator=(const KeyPair&) = default;
 
-        // Algorithm identifier: "p384" for the identity algorithm, "rsa" for LoTW,
-        // and "ed25519" only on the legacy Ed25519KeyPair.
+        // Algorithm identifier: "p384" for the identity algorithm, "rsa" for LoTW.
         virtual std::string algorithm() const = 0;
 
         // True if a private key is present (i.e. this object can sign).
@@ -68,9 +67,9 @@ namespace dqvn::crypto
 
         // The public key, and the private key if present.  The byte
         // representation is subclass-specific: DER for P-384 and RSA (SPKI for
-        // the public key and the subclass's private-key DER), raw 32-byte keys
-        // for the legacy Ed25519KeyPair.  private_key() throws
-        // std::runtime_error when only the public key is held.
+        // the public key and the subclass's private-key DER).
+        // private_key() throws std::runtime_error when only the public key is
+        // held.
         virtual std::vector<uint8_t> public_key() const = 0;
         virtual std::vector<uint8_t> private_key() const = 0;
 
@@ -103,10 +102,10 @@ namespace dqvn::crypto
         // --- fingerprint -----------------------------------------------------
 
         // SHA-256 of the key's raw public-key byte form: the normalized 49-byte SEC1
-        // compressed point for P-384, the raw 32-byte key for Ed25519, the raw
-        // modulus for RSA.  The byte form that is hashed differs per subclass,
-        // so the digest differs per subclass by construction, but all are taken
-        // from public key material only and none needs the private key.
+        // compressed point for P-384, the raw modulus for RSA.  The byte form
+        // that is hashed differs per subclass, so the digest differs per
+        // subclass by construction, but all are taken from public key material
+        // only and none needs the private key.
         //
         // fingerprint_bytes() is the full 256-bit digest.  fingerprint_int() is
         // its first 64 bits, and fingerprint() renders those 64 bits.  The
@@ -266,11 +265,10 @@ namespace dqvn::crypto
 
     protected:
         // One-shot EVP sign/verify, shared by the subclasses.  `md` is the
-        // digest for hashed schemes (RSA passes EVP_sha256(), P-384 passes
-        // EVP_sha384()); Ed25519 signs directly and passes nullptr, as in the
-        // POC.  Both throw std::runtime_error (with the OpenSSL error string) on
-        // any libcrypto failure; evp_verify() returns false for a non-matching
-        // signature.
+        // digest for the hashed schemes (RSA passes EVP_sha256(), P-384 passes
+        // EVP_sha384()), as in the POC.  Both throw std::runtime_error (with
+        // the OpenSSL error string) on any libcrypto failure; evp_verify()
+        // returns false for a non-matching signature.
         static std::vector<uint8_t> evp_sign(EVP_PKEY* pkey,
                                              const std::vector<uint8_t>& data,
                                              const EVP_MD* md);

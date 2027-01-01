@@ -194,9 +194,9 @@ namespace dqvn::crypto
         }
 
         // The algorithm libcrypto reports for a parsed key, for error
-        // messages: the short name ("ED25519", "RSA", "X25519"), or the
-        // numeric type id when there is none (EVP_PKEY_id() returns -1 for a
-        // type it does not know).
+        // messages: the short name ("RSA", "EC", "X25519"), or the numeric type
+        // id when there is none (EVP_PKEY_id() returns -1 for a type it does
+        // not know).
         std::string
         key_algorithm_name(int id)
         {
@@ -666,8 +666,7 @@ namespace dqvn::crypto
             throw std::runtime_error(openssl_error("crypto::KeyPair: EVP_MD_CTX_new failed"));
 
         try {
-            // A null md selects a digest-free scheme (Ed25519); RSA passes
-            // EVP_sha256() and P-384 passes EVP_sha384().
+            // RSA passes EVP_sha256() and P-384 passes EVP_sha384().
             if (EVP_DigestSignInit(ctx, nullptr, md, nullptr, pkey) <= 0)
                 throw std::runtime_error(openssl_error("crypto::KeyPair: EVP_DigestSignInit failed"));
 

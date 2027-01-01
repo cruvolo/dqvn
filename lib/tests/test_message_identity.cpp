@@ -739,8 +739,8 @@ MessageIdentitySuite::testDiscoveryRespRequiresNodeIds()
 
 // A key's compressed and uncompressed PEM spellings both pass every
 // key-plus-fingerprint validator, and both are refused when the fingerprint
-// is not the key's normalized 49-byte compressed-point fingerprint.  A legacy
-// Ed25519 PEM and an RSA PEM are refused.
+// is not the key's normalized 49-byte compressed-point fingerprint.  An
+// unsupported X25519 PEM and an RSA PEM are refused.
 void
 MessageIdentitySuite::testCompressedAndUncompressedKeyPems()
 {
@@ -762,7 +762,8 @@ MessageIdentitySuite::testCompressedAndUncompressedKeyPems()
         dqvn::crypto::RsaKeyPair::generate(2048);
     const std::string rsa_pem = rsa.public_key_pem();
     const std::string rsa_fp = rsa.fingerprint_wire();
-    const std::string legacy_pem = dqvn_test::legacy_ed25519_public_pem();
+    const std::string unsupported_pem =
+        dqvn_test::unsupported_x25519_public_pem();
     const std::string valid_fp = dqvn::Base64::encode_urlsafe(
         std::vector<uint8_t>(32, 0x77));
 
@@ -876,15 +877,16 @@ MessageIdentitySuite::testCompressedAndUncompressedKeyPems()
                        != std::string::npos);
     }
 
-    // An old Ed25519 PEM is refused by the generic loader dispatch and never
-    // reaches fingerprint comparison, in every key-plus-fingerprint payload.
+    // A PEM of an unsupported algorithm is refused by the generic loader
+    // dispatch and never reaches fingerprint comparison, in every
+    // key-plus-fingerprint payload.
     {
         dqvn::NodeHelloPayload p;
         p.id = "N_node1";
         p.userAgent = "dqvn/0.3.0";
         p.listeningOn = {"tcp://1.2.3.4:16230"};
         p.networkParams = dqvn_test::test_network_params();
-        p.publicKey = legacy_pem;
+        p.publicKey = unsupported_pem;
         p.publicKeyFingerprint = valid_fp;
         CPPUNIT_ASSERT(p.validate().find("not a valid P-384 public key PEM")
                        != std::string::npos);
@@ -893,7 +895,7 @@ MessageIdentitySuite::testCompressedAndUncompressedKeyPems()
         dqvn::ClientHelloPayload p;
         p.id = "C_client1";
         p.userAgent = "dqvn/0.3.0";
-        p.publicKey = legacy_pem;
+        p.publicKey = unsupported_pem;
         p.publicKeyFingerprint = valid_fp;
         CPPUNIT_ASSERT(p.validate().find("not a valid P-384 public key PEM")
                        != std::string::npos);
@@ -903,7 +905,7 @@ MessageIdentitySuite::testCompressedAndUncompressedKeyPems()
         dqvn::NodeInfo info;
         info.id = "N_node1";
         info.listeningOn = {"tcp://1.2.3.4:16230"};
-        info.publicKey = legacy_pem;
+        info.publicKey = unsupported_pem;
         info.publicKeyFingerprint = valid_fp;
         p.nodes.push_back(info);
         CPPUNIT_ASSERT(p.validate().find("not a valid P-384 public key PEM")
@@ -911,7 +913,7 @@ MessageIdentitySuite::testCompressedAndUncompressedKeyPems()
     }
     {
         dqvn::CallsignSigningKeyPayload p;
-        p.publicKey = legacy_pem;
+        p.publicKey = unsupported_pem;
         p.publicKeyFingerprint = valid_fp;
         CPPUNIT_ASSERT(p.validate().find("not a valid P-384 public key PEM")
                        != std::string::npos);
@@ -921,7 +923,7 @@ MessageIdentitySuite::testCompressedAndUncompressedKeyPems()
         p.inResponseTo = "req-1";
         p.type = "node";
         p.fingerprint = valid_fp;
-        p.publicKey = legacy_pem;
+        p.publicKey = unsupported_pem;
         CPPUNIT_ASSERT(p.validate().find("not a valid P-384 public key PEM")
                        != std::string::npos);
     }

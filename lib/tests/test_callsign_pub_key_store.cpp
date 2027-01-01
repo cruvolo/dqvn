@@ -667,7 +667,7 @@ CallsignPubKeyStoreSuite::testRsaKeyRejected()
 }
 
 // Both point encodings of a P-384 key normalize to the same fingerprint and
-// map to one store entry and one file.  A legacy Ed25519 PEM is refused.
+// map to one store entry and one file.  An unsupported X25519 PEM is refused.
 void
 CallsignPubKeyStoreSuite::testCompressedUncompressedAndLegacyKeys()
 {
@@ -705,20 +705,20 @@ CallsignPubKeyStoreSuite::testCompressedUncompressedAndLegacyKeys()
     CPPUNIT_ASSERT(found.has_value());
     CPPUNIT_ASSERT_EQUAL(compressed_pem, *found);
 
-    // A legacy Ed25519 public key is refused, not stored.
-    const std::string legacy_pem = dqvn_test::legacy_ed25519_public_pem();
-    const std::string legacy_fp = dqvn::Base64::encode_urlsafe(
+    // An unsupported X25519 public key is refused, not stored.
+    const std::string unsupported_pem = dqvn_test::unsupported_x25519_public_pem();
+    const std::string unsupported_fp = dqvn::Base64::encode_urlsafe(
         std::vector<uint8_t>(32, 0x77));
     try {
-        store.add(legacy_fp, legacy_pem);
-        CPPUNIT_FAIL("a legacy Ed25519 key was accepted as a callsign key");
+        store.add(unsupported_fp, unsupported_pem);
+        CPPUNIT_FAIL("an unsupported X25519 key was accepted as a callsign key");
     } catch (const dqvn::ProtocolException& e) {
         CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_PAYLOAD_INVALID),
                              e.error_num());
         CPPUNIT_ASSERT(std::string(e.what()).find("not a valid public-key PEM")
                        != std::string::npos);
     }
-    CPPUNIT_ASSERT(!store.has(legacy_fp));
+    CPPUNIT_ASSERT(!store.has(unsupported_fp));
 }
 
 // The bound keeps a peer that publishes unbounded distinct keys from growing the
