@@ -60,6 +60,7 @@ libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
 	Gzip.cpp \
 	HashProfile.cpp \
 	HashTree.cpp \
+	HttpClient.cpp \
 	Identity.cpp \
 	IrcClient.cpp \
 	JsonParse.cpp \

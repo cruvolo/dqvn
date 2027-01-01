@@ -80,6 +80,7 @@ dqvn-lib-test$E_CXXFILES = \
 	test_hash_tree_space.cpp \
 	test_hash_tree_sync.cpp \
 	test_hash_tree_verify.cpp \
+	test_http_client.cpp \
 	test_identity.cpp \
 	test_irc_client.cpp \
 	test_irc_tls.cpp \
