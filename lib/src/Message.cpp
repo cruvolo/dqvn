@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -1667,13 +1667,13 @@ validate_qso_submission_payload(const QsoSubmissionPayload& payload,
             + "\" names no callsign signing key known to this node";
     }
 
-    // signature: a callsign signature, always 64 bytes.
+    // signature: a P-384 callsign signature (P1363 r || s), always 96 bytes.
     if (payload.signature.empty())
         return prefix + "signature is empty";
     if (!decode_submission_field("signature", payload.signature, bytes, error))
         return error;
-    if (bytes.size() != 64)
-        return prefix + "signature must decode to 64 bytes, got " + std::to_string(bytes.size());
+    if (bytes.size() != 96)
+        return prefix + "signature must decode to 96 bytes, got " + std::to_string(bytes.size());
 
     // revision: the QSO submission's version number.  It starts at 0 and is
     // incremented for a resubmission with different award data; it must stay
