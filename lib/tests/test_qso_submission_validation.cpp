@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -55,7 +55,7 @@ make_valid()
     p.payload = dqvn::crypto::AesGcm::encrypt_b64(std::vector<uint8_t>(32, 0x22),
                                                   dqvn::Bytes::from_string("{}"));
     p.keypart = b64_bytes(32, 0x33);
-    p.signature = b64_bytes(64, 0x44);
+    p.signature = b64_bytes(96, 0x44);
     p.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
     return p;
 }
@@ -241,13 +241,13 @@ invalid_base64_signature(dqvn::QsoSubmissionPayload& p)
 void
 short_signature(dqvn::QsoSubmissionPayload& p)
 {
-    p.signature = b64_bytes(63, 0x44);
+    p.signature = b64_bytes(95, 0x44);
 }
 
 void
 long_signature(dqvn::QsoSubmissionPayload& p)
 {
-    p.signature = b64_bytes(65, 0x44);
+    p.signature = b64_bytes(97, 0x44);
 }
 
 void
@@ -362,9 +362,9 @@ QsoSubmissionValidationSuite::testRejections()
         {"signature not base64", invalid_base64_signature, true,
          "signature is not valid base64"},
         {"signature too short", short_signature, true,
-         "signature must decode to 64 bytes, got 63"},
+         "signature must decode to 96 bytes, got 95"},
         {"signature too long", long_signature, true,
-         "signature must decode to 64 bytes, got 65"},
+         "signature must decode to 96 bytes, got 97"},
 
         {"negative revision", revision_negative, true,
          "is not a valid submission revision"},

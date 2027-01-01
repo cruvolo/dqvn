@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -29,7 +29,7 @@
 #include "QslRecordStore.h"
 #include "test_support.h"
 
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 
 #include "qsl_fixtures.h"
 
@@ -136,6 +136,7 @@ class QslRecordStoreSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testMatchingHelper);
     CPPUNIT_TEST(testCorruptionAndPermissions);
     CPPUNIT_TEST(testSignatureAndAdvisoryMerging);
+    CPPUNIT_TEST(testSignatureDedupStableAcrossResign);
     CPPUNIT_TEST(testRevisionsAndIndex);
     CPPUNIT_TEST(testOutOfRangeRevisionsRejected);
     CPPUNIT_TEST(testMonotonicUpdatedAtClock);
@@ -152,6 +153,7 @@ public:
     void testMatchingHelper();
     void testCorruptionAndPermissions();
     void testSignatureAndAdvisoryMerging();
+    void testSignatureDedupStableAcrossResign();
     void testRevisionsAndIndex();
     void testOutOfRangeRevisionsRejected();
     void testMonotonicUpdatedAtClock();
@@ -287,8 +289,8 @@ QslRecordStoreSuite::testRawQslPreservation()
     payload.raw_qsl_json = raw;
     const std::string id = dqvn::qsl_record_id(payload.qsl).hex;
 
-    const dqvn::crypto::Ed25519KeyPair key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key =
+        dqvn::crypto::P384KeyPair::generate();
     const std::string signature_b64 = dqvn::Base64::encode_urlsafe(
         key.sign(dqvn::Bytes::from_string(raw)));
 
@@ -527,6 +529,58 @@ QslRecordStoreSuite::testSignatureAndAdvisoryMerging()
     CPPUNIT_ASSERT(loaded.has_value());
     CPPUNIT_ASSERT_EQUAL(std::size_t(2), loaded->advisories.size());
     CPPUNIT_ASSERT_EQUAL(std::size_t(2), loaded->signedBy.size());
+}
+
+// Deterministic P-384 signing makes re-signing the same QSL emit identical
+// 96-byte P1363 bytes, so the exact-signature dedup tuple is stable: adding
+// the same signer again is a duplicate and does not change the record or its
+// updatedAt.
+void
+QslRecordStoreSuite::testSignatureDedupStableAcrossResign()
+{
+    const fs::path root = scratch_dir() / "qsls";
+    dqvn::QslRecordStore store(root.string());
+    const dqvn::crypto::P384KeyPair key =
+        dqvn::crypto::P384KeyPair::generate();
+
+    dqvn::QslPayload payload = fixture_payload();
+    const std::string raw = raw_noncanonical_qsl();
+    payload.raw_qsl_json = raw;
+    const std::string id = dqvn::qsl_record_id(payload.qsl).hex;
+    payload.signedBy.clear();
+    payload.signedBy.push_back(dqvn::SignedByEntry{
+        "N_signernode1",
+        dqvn::Base64::encode_urlsafe(
+            key.sign(dqvn::Bytes::from_string(raw))),
+        key.fingerprint_wire()
+    });
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(128),
+                         payload.signedBy[0].signature.size());
+
+    const std::string first_signature = payload.signedBy[0].signature;
+    payload.signedBy[0].signature = dqvn::Base64::encode_urlsafe(
+        key.sign(dqvn::Bytes::from_string(raw)));
+    CPPUNIT_ASSERT_EQUAL(first_signature, payload.signedBy[0].signature);
+
+    dqvn::QslRecord record = store.upsert_notice(
+        payload, make_notice("M_resign1", "N_signernode1", 100, 101));
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), record.signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(int64_t(101), record.updatedAt);
+
+    dqvn::QslSignedByEntry stored;
+    stored.nodeId = payload.signedBy[0].id;
+    stored.signature = payload.signedBy[0].signature;
+    stored.nodePublicKeyFingerprint = payload.signedBy[0].publicKeyFingerprint;
+    record = store.add_signature(id, stored, 200);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), record.signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(int64_t(101), record.updatedAt);
+
+    record = store.upsert_notice(
+        payload, make_notice("M_resign2", "N_signernode1", 300, 301));
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), record.signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(first_signature, record.signedBy[0].signature);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), record.notices.size());
+    CPPUNIT_ASSERT_EQUAL(int64_t(101), record.updatedAt);
 }
 
 void

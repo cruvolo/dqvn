@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -239,9 +239,9 @@ PeerConnection::send_hello()
 {
     // Building and sending the hello can throw: the payload copies the node's
     // configuration strings and derives a public key, Message's constructor
-    // refuses to sign without a keypair and throws when the signature's random
-    // bytes cannot be drawn, and serializing it throws on a string field that
-    // is not valid UTF-8 (a comment or a network parameter the node was
+    // refuses to sign without a keypair and throws when the header nonce's
+    // random bytes cannot be drawn, and serializing it throws on a string field
+    // that is not valid UTF-8 (a comment or a network parameter the node was
     // configured with, say).  This runs in the accept handler, and an exception
     // escaping a handler unwinds the io_context and stops the daemon serving,
     // so the failure is contained here: a connection whose hello cannot be

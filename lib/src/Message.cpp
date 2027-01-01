@@ -693,9 +693,9 @@ invalid_msg_id_detail(const std::string& value)
 // the shared value that says what may be an identity key, so validation cannot
 // accept an algorithm that the signature check would later refuse (task 33).
 // The loader throws std::invalid_argument for an algorithm it does not
-// implement (including Ed25519) and std::runtime_error for a PEM libcrypto
-// cannot parse at all; a well-formed PEM of another implemented algorithm
-// (RSA) parses and is refused by the algorithm test instead.
+// implement and std::runtime_error for a PEM libcrypto cannot parse at
+// all; a well-formed PEM of another implemented algorithm (RSA) parses and is
+// refused by the algorithm test instead.
 //
 // Returns an empty string when the pair is consistent.
 std::string

@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -29,6 +29,9 @@
 #include <QslRecordStore.h>
 #include <Util.h>
 #include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
+
+#include "p384_signature_fixtures.h"
 
 #include <nlohmann/json.hpp>
 
@@ -47,6 +50,13 @@ std::shared_ptr<dqvn::crypto::KeyPair>
 generate_key()
 {
     return std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+}
+
+std::shared_ptr<dqvn::crypto::KeyPair>
+generate_p384_key()
+{
+    return std::make_shared<dqvn::crypto::P384KeyPair>(
+        dqvn::crypto::P384KeyPair::generate());
 }
 
 std::string
@@ -332,6 +342,7 @@ class QslReceiverSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testInvalidSignatureDropped);
     CPPUNIT_TEST(testIdMismatchDropped);
     CPPUNIT_TEST(testGossipTupleDedupAndNewSignatureMerge);
+    CPPUNIT_TEST(testMalleatedHighSSignatureRejected);
     CPPUNIT_TEST(testAdvisoryMergeAndUnknownReason);
     CPPUNIT_TEST(testUnknownNodeKeyQueuedPending);
     CPPUNIT_TEST(testAdvisoryUnknownKeySkippedPartialStored);
@@ -351,6 +362,7 @@ public:
     void testInvalidSignatureDropped();
     void testIdMismatchDropped();
     void testGossipTupleDedupAndNewSignatureMerge();
+    void testMalleatedHighSSignatureRejected();
     void testAdvisoryMergeAndUnknownReason();
     void testUnknownNodeKeyQueuedPending();
     void testAdvisoryUnknownKeySkippedPartialStored();
@@ -503,6 +515,105 @@ QslReceiverSuite::testGossipTupleDedupAndNewSignatureMerge()
         make_payload(body, raw, {{"N_signer2", signer2}}), sender);
     CPPUNIT_ASSERT(!qsl_receiver.on_qsl_message(second_again));
     CPPUNIT_ASSERT_EQUAL(std::size_t(2), store.load(id.hex)->signedBy.size());
+}
+
+void
+QslReceiverSuite::testMalleatedHighSSignatureRejected()
+{
+    const std::shared_ptr<const dqvn::crypto::KeyPair> signer =
+        generate_p384_key();
+    const dqvn::QslBody body = make_body();
+    const std::string raw = dqvn::canonical_qsl_bytes(body);
+    KeyTable keys;
+    keys.keys["N_signer1"] = signer;
+    dqvn::QslRecordStore store(qsls_dir().string());
+    dqvn::ComponentState receiver("N_receiver1");
+    receiver.set_keypair(generate_p384_key());
+    dqvn::QslReceiver qsl_receiver(receiver, store, std::ref(keys));
+    dqvn::ComponentState sender("N_sender1");
+    sender.set_keypair(generate_p384_key());
+    const dqvn::QslRecordId id = dqvn::qsl_record_id(body);
+
+    // Re-signing the same raw QSL with the same P-384 key produces identical
+    // 96-byte P1363 signature text, so the signer tuple is stable.
+    std::unique_ptr<dqvn::QslPayload> first_payload =
+        make_payload(body, raw, {{"N_signer1", signer}});
+    std::unique_ptr<dqvn::QslPayload> resigned_payload =
+        make_payload(body, raw, {{"N_signer1", signer}});
+    CPPUNIT_ASSERT_EQUAL(first_payload->signedBy[0].signature,
+                         resigned_payload->signedBy[0].signature);
+    const std::vector<uint8_t> first_bytes =
+        dqvn::Base64::decode(first_payload->signedBy[0].signature);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(96), first_bytes.size());
+
+    dqvn::Message first(std::move(first_payload), sender);
+    CPPUNIT_ASSERT(qsl_receiver.on_qsl_message(first));
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), store.load(id.hex)->signedBy.size());
+
+    dqvn::Message repeated(std::move(resigned_payload), sender);
+    CPPUNIT_ASSERT(!qsl_receiver.on_qsl_message(repeated));
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), store.load(id.hex)->signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(uint64_t(1), qsl_receiver.stats().duplicates);
+
+    // The malleated (r, n - s) form is high-S: it is rejected as an invalid
+    // signature and never becomes a second signer tuple or a changed record.
+    std::unique_ptr<dqvn::QslPayload> malleated_payload =
+        make_payload(body, raw, {{"N_signer1", signer}});
+    malleated_payload->signedBy[0].signature = dqvn::Base64::encode_urlsafe(
+        dqvn_test::p384_high_s_variant(first_bytes));
+    CPPUNIT_ASSERT(malleated_payload->signedBy[0].signature
+                   != dqvn::Base64::encode_urlsafe(first_bytes));
+    dqvn::Message malleated(std::move(malleated_payload), sender);
+    CPPUNIT_ASSERT(!qsl_receiver.on_qsl_message(malleated));
+    CPPUNIT_ASSERT_EQUAL(uint64_t(1), qsl_receiver.stats().invalid);
+    const dqvn::QslRecord stored = *store.load(id.hex);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(dqvn::Base64::encode_urlsafe(first_bytes),
+                         stored.signedBy[0].signature);
+
+    // A frame carrying only a high-S signature creates no record.
+    dqvn::QslRecordStore empty_store((qsls_dir() / "empty").string());
+    dqvn::QslReceiver empty_receiver(receiver, empty_store, std::ref(keys));
+    std::unique_ptr<dqvn::QslPayload> only_high_s =
+        make_payload(body, raw, {{"N_signer1", signer}});
+    only_high_s->signedBy[0].signature = dqvn::Base64::encode_urlsafe(
+        dqvn_test::p384_high_s_variant(first_bytes));
+    dqvn::Message only_high_s_msg(std::move(only_high_s), sender);
+    CPPUNIT_ASSERT(!empty_receiver.on_qsl_message(only_high_s_msg));
+    CPPUNIT_ASSERT_EQUAL(uint64_t(1), empty_receiver.stats().invalid);
+    CPPUNIT_ASSERT(!empty_store.exists(id.hex));
+
+    // The advisory signature path rejects the same malleated encoding.
+    const dqvn::QslAdvisory advisory =
+        make_advisory("revision_conflict", "K1ABC", 0);
+    std::unique_ptr<dqvn::QslPayload> with_advisory =
+        make_payload(body, raw, {{"N_signer1", signer}},
+                     {{advisory, {{"N_signer1", signer}}}});
+    const std::string advisory_sig = with_advisory->advisories[0].signedBy[0].signature;
+    const std::vector<uint8_t> advisory_bytes = dqvn::Base64::decode(advisory_sig);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(96), advisory_bytes.size());
+    dqvn::Message advisory_msg(std::move(with_advisory), sender);
+    CPPUNIT_ASSERT(qsl_receiver.on_qsl_message(advisory_msg));
+    CPPUNIT_ASSERT_EQUAL(
+        std::size_t(1),
+        store.load(id.hex)->advisories[0].signedBy.size());
+
+    std::unique_ptr<dqvn::QslPayload> malleated_advisory =
+        make_payload(body, raw, {{"N_signer1", signer}},
+                     {{advisory, {{"N_signer1", signer}}}});
+    malleated_advisory->advisories[0].signedBy[0].signature =
+        dqvn::Base64::encode_urlsafe(
+            dqvn_test::p384_high_s_variant(advisory_bytes));
+    const uint64_t invalid_before = qsl_receiver.stats().invalid;
+    dqvn::Message malleated_advisory_msg(std::move(malleated_advisory), sender);
+    CPPUNIT_ASSERT(!qsl_receiver.on_qsl_message(malleated_advisory_msg));
+    CPPUNIT_ASSERT_EQUAL(invalid_before + 1, qsl_receiver.stats().invalid);
+    CPPUNIT_ASSERT_EQUAL(
+        std::size_t(1),
+        store.load(id.hex)->advisories[0].signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(
+        advisory_sig,
+        store.load(id.hex)->advisories[0].signedBy[0].signature);
 }
 
 void

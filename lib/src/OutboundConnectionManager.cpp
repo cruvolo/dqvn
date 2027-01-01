@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -964,8 +964,8 @@ OutboundConnectionManager::send_hello()
 
     // Building the hello can throw: the payload copies the network parameters
     // and derives a public key, Message's constructor refuses to sign without a
-    // keypair and throws when the signature's random bytes cannot be drawn, and
-    // serializing it throws on a string field that is not valid UTF-8.  This
+    // keypair and throws when the header nonce's random bytes cannot be drawn,
+    // and serializing it throws on a string field that is not valid UTF-8.  This
     // runs inside the read handler, and an exception escaping a handler unwinds
     // the io_context and takes the component's event loop with it, so the
     // failure is contained here: the handshake cannot continue without our

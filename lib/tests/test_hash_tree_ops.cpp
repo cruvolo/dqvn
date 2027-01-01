@@ -288,6 +288,7 @@ class HashTreeOpsSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testFileModes);
     CPPUNIT_TEST(testSymlinkedBucketIsRefused);
     CPPUNIT_TEST(testFromSubmissionRealFrame);
+    CPPUNIT_TEST(testResignSameAwardStableEntryId);
     CPPUNIT_TEST(testStoredLinePreservesSignedPayloadBytes);
     CPPUNIT_TEST_SUITE_END();
 
@@ -322,6 +323,7 @@ public:
     void testFileModes();
     void testSymlinkedBucketIsRefused();
     void testFromSubmissionRealFrame();
+    void testResignSameAwardStableEntryId();
     void testStoredLinePreservesSignedPayloadBytes();
 
 private:
@@ -1533,6 +1535,72 @@ HashTreeOpsSuite::testFromSubmissionRealFrame()
     tree->insert_batch(entries, outcomes);
     for (const dqvn::HashTree::InsertOutcome& outcome : outcomes)
         CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kDuplicate, outcome.kind);
+}
+
+// Re-signing and re-encrypting the same award is the same entry: deterministic
+// P-384 signing yields the identical 96-byte signature in every submission,
+// and the entry id (which hashes the signature) stays identical even when the
+// ciphertext is fresh.  A changed award signs different bytes and gives a new
+// entry id.
+void
+HashTreeOpsSuite::testResignSameAwardStableEntryId()
+{
+    const dqvn::crypto::P384KeyPair signing_key =
+        dqvn::crypto::P384KeyPair::generate();
+    dqvn::ComponentState state("C_testsender");
+    state.set_keypair(std::make_shared<dqvn::crypto::P384KeyPair>(signing_key));
+
+    dqvn::Qso qso("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    qso.set_awards({{"state", "CT"}});
+    const std::vector<nlohmann::json> first_subs =
+        qso.create_submissions(signing_key, 3, 5, default_profiles());
+    const std::vector<nlohmann::json> second_subs =
+        qso.create_submissions(signing_key, 3, 5, default_profiles());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(3), first_subs.size());
+    CPPUNIT_ASSERT_EQUAL(first_subs.size(), second_subs.size());
+
+    for (std::size_t i = 0; i < first_subs.size(); ++i) {
+        dqvn::QsoSubmissionPayload first_payload;
+        first_payload.from_json(first_subs[i]);
+        dqvn::QsoSubmissionPayload second_payload;
+        second_payload.from_json(second_subs[i]);
+        CPPUNIT_ASSERT_EQUAL(first_payload.signature, second_payload.signature);
+        CPPUNIT_ASSERT_EQUAL(
+            std::size_t(96),
+            dqvn::Base64::decode(first_payload.signature).size());
+        // The AES key and IV are fresh, so the ciphertext differs, yet the
+        // signature is over the plaintext award and does not change.
+        CPPUNIT_ASSERT(first_payload.payload != second_payload.payload);
+
+        dqvn::Message first_frame(first_payload.clone(), state, "*");
+        dqvn::Message second_frame(second_payload.clone(), state, "*");
+        const dqvn::Entry first_entry =
+            dqvn::Entry::from_submission(first_frame, first_payload);
+        const dqvn::Entry second_entry =
+            dqvn::Entry::from_submission(second_frame, second_payload);
+        CPPUNIT_ASSERT(first_entry.entry_id == second_entry.entry_id);
+    }
+
+    // A changed award produces a different signature and a different entry id
+    // at the same match hash and revision.
+    dqvn::Qso changed("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    changed.set_awards({{"state", "MA"}});
+    const std::vector<nlohmann::json> changed_subs =
+        changed.create_submissions(signing_key, 3, 5, default_profiles());
+    for (std::size_t i = 0; i < first_subs.size(); ++i) {
+        dqvn::QsoSubmissionPayload first_payload;
+        first_payload.from_json(first_subs[i]);
+        dqvn::QsoSubmissionPayload changed_payload;
+        changed_payload.from_json(changed_subs[i]);
+        CPPUNIT_ASSERT(first_payload.signature != changed_payload.signature);
+        dqvn::Message first_frame(first_payload.clone(), state, "*");
+        dqvn::Message changed_frame(changed_payload.clone(), state, "*");
+        const dqvn::Entry first_entry =
+            dqvn::Entry::from_submission(first_frame, first_payload);
+        const dqvn::Entry changed_entry =
+            dqvn::Entry::from_submission(changed_frame, changed_payload);
+        CPPUNIT_ASSERT(first_entry.entry_id != changed_entry.entry_id);
+    }
 }
 
 // 7.2: payloadStr holds the exact decoded payload bytes as a JSON string, not a
