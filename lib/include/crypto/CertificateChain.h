@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -122,8 +122,8 @@ namespace dqvn::crypto
         // Key Usage extension, if present on a CA, must include keyCertSign.
         // Absent Key Usage on a CA is accepted.  Leaf Key Usage requirements
         // are left to caller/profile policy.  Only modern certificate signature
-        // algorithms are accepted (SHA-2 with RSA/ECDSA, RSA-PSS with SHA-2,
-        // Ed25519/Ed448); MD5 and SHA-1 certificate signatures are rejected
+        // algorithms are accepted (SHA-2 with RSA/ECDSA, RSA-PSS with SHA-2);
+        // MD5 and SHA-1 certificate signatures are rejected
         // with unsupported_signature_algorithm and there is no legacy opt-in.
         ChainVerifyResult verify(const X509Certificate& leaf,
                                  const std::vector<X509Certificate>& intermediates,

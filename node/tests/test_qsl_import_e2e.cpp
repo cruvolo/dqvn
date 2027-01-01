@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -19,7 +19,7 @@
 #include <QslRecordStore.h>
 #include <QsoRecordStore.h>
 #include <crypto/AesGcm.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 #include <nlohmann/json.hpp>
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -45,12 +45,12 @@ namespace
 
 namespace fs = std::filesystem;
 
-using Ed25519KeyPair = dqvn::crypto::Ed25519KeyPair;
+using P384KeyPair = dqvn::crypto::P384KeyPair;
 
-std::shared_ptr<Ed25519KeyPair>
+std::shared_ptr<P384KeyPair>
 generate_node_key()
 {
-    return std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    return std::make_shared<P384KeyPair>(P384KeyPair::generate());
 }
 
 std::string
@@ -170,7 +170,7 @@ assert_signer_set(const dqvn::QslRecord& record,
 void
 assert_signatures_verify(const dqvn::QslRecord& record,
                          const std::map<std::string,
-                                        std::shared_ptr<Ed25519KeyPair>>& keys)
+                                        std::shared_ptr<P384KeyPair>>& keys)
 {
     std::set<std::string> tuples;
     for (const dqvn::QslSignedByEntry& entry : record.signedBy) {
@@ -299,7 +299,7 @@ assert_no_qsl_broadcast(TcpClient& peer,
                         NodeProcess& proc,
                         const std::string& node_id,
                         const std::string& peer_id,
-                        const std::shared_ptr<Ed25519KeyPair>& peer_key,
+                        const std::shared_ptr<P384KeyPair>& peer_key,
                         std::size_t expected_publisher_logs)
 {
     dqvn::ComponentState state(peer_id);
@@ -508,7 +508,7 @@ QslImportEndToEndSuite::testImportNewNodeRegeneratesQsl()
                       &records_a_merged));
     const dqvn::QslRecord& rec_a_merged = single_record(records_a_merged);
     CPPUNIT_ASSERT_EQUAL(rec_a.qslRecordId, rec_a_merged.qslRecordId);
-    const std::map<std::string, std::shared_ptr<Ed25519KeyPair>> node_keys = {
+    const std::map<std::string, std::shared_ptr<P384KeyPair>> node_keys = {
         {id_a, key_a}, {id_b, key_b}};
     assert_signer_set(rec_a_merged, {id_a, id_b});
     assert_signatures_verify(rec_a_merged, node_keys);
@@ -646,8 +646,8 @@ QslImportEndToEndSuite::testImportInvalidPairProducesNoQsl()
 
     const auto client1_key = generate_node_key();
     const auto client2_key = generate_node_key();
-    const Ed25519KeyPair k1_key = Ed25519KeyPair::generate();
-    const Ed25519KeyPair w2_key = Ed25519KeyPair::generate();
+    const P384KeyPair k1_key = P384KeyPair::generate();
+    const P384KeyPair w2_key = P384KeyPair::generate();
 
     TcpClient valid_client(AF_INET, port_a);
     TcpClient tampered_client(AF_INET, port_a);

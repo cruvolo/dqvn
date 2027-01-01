@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -249,10 +249,11 @@ namespace dqvn
         uint64_t stored_issued_at = 0;
     };
 
-    // The callsign key's signature over the plaintext award payload: 64 raw
-    // bytes.  It is the fifth input of the entry id (6.1), and it is what makes
-    // the id stable across re-encryption and sensitive to a changed award.
-    using PayloadSignature = std::array<uint8_t, 64>;
+    // The callsign key's signature over the plaintext award payload: the fixed
+    // 96-byte P-384 P1363 `r||s` form.  It is the fifth input of the entry id
+    // (6.1), and it is what makes the id stable across re-encryption and
+    // sensitive to a changed award.
+    using PayloadSignature = std::array<uint8_t, 96>;
 
     // One stored entry: the line of 7.2 plus the identity fields the entry id
     // is computed over (6.1).  A caller builds one with from_submission() from

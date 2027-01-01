@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -24,7 +24,7 @@ namespace
     std::string make_relayed_qso_frame(
         const std::string& relay_id,
         const std::string& originator_id,
-        const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_kp,
+        const std::shared_ptr<dqvn::crypto::P384KeyPair>& signing_kp,
         std::string* msg_id_out = nullptr)
     {
         dqvn::ComponentState origin(originator_id);
@@ -349,7 +349,7 @@ public:
 
         // Use the shared test keypair so the TOFU check succeeds and the
         // subsequent subscribeReq_v1 message is properly signed.
-        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> shared_kp
+        ::std::shared_ptr<::dqvn::crypto::P384KeyPair> shared_kp
             = test_keypair();
 
         // Send a valid clientHello_v1 to transition to established.
@@ -595,7 +595,7 @@ public:
 
     void testSrcDestLoopbackSendsErrorV1()
     {
-        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+        ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp
             = test_keypair();
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(
@@ -655,7 +655,7 @@ public:
         // id are both refused: the subscription index is keyed by src, so
         // accepting the latter would let one peer subscribe on another's
         // behalf.
-        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp = test_keypair();
+        ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp = test_keypair();
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(
             {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
@@ -816,8 +816,8 @@ public:
         // unverified and processed -- relayed on, which the node logs.  An
         // error_v1 answer is deliberately not expected: an error is never
         // answered with an error.
-        auto originator_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
+        auto originator_kp = std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate());
         node2.send_all(make_relayed_qso_frame(
             "N_relaynode", "N_originatornodeid", originator_kp));
         CPPUNIT_ASSERT_MESSAGE(
@@ -969,8 +969,8 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(": closed", 3000));
 
         // A node-to-node connection, which relays messages to us.
-        auto relay_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
+        auto relay_kp = std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate());
         TcpClient relay(AF_INET, kTestPort);
         CPPUNIT_ASSERT(contains(relay.recv_line(), "nodeHello_v1"));
         relay.send_line(make_node_hello_as("N_relaynode", relay_kp));
@@ -983,15 +983,15 @@ public:
         // accepted one is relayed on, which the node logs.
         auto relay_qso =
             [&](const std::string& originator_id,
-                const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_kp,
+                const std::shared_ptr<dqvn::crypto::P384KeyPair>& signing_kp,
                 std::string* msg_id_out)
             {
                 relay.send_all(make_relayed_qso_frame(
                     "N_relaynode", originator_id, signing_kp, msg_id_out));
             };
 
-        auto other_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
+        auto other_kp = std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate());
 
         // Signed by the originator whose key the node learned at clientHello:
         // it verifies, and the message is processed (and so relayed on).  The
@@ -1067,8 +1067,8 @@ public:
 
         // The node already knows a peer node's key, as a discovery response
         // leaves it: an identity-only record with no address to dial.
-        auto peer_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
+        auto peer_kp = std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate());
         write_identity_peer_cache(home.path(), "N_peernodea",
                                   peer_kp->public_key_pem(), "peer node");
 
@@ -1086,8 +1086,8 @@ public:
         // id.  The close is waited for rather than assumed with a fixed delay,
         // so the relay link below does not open over a connection the node
         // still has.
-        auto attacker_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
+        auto attacker_kp = std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate());
         {
             TcpClient client(AF_INET, kTestPort);
             CPPUNIT_ASSERT(contains(client.recv_line(), "nodeHello_v1"));
@@ -1097,8 +1097,8 @@ public:
 
         // The relay hop: a node-to-node connection, which is what carries a
         // message attributed to a third-party originator.
-        auto relay_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
+        auto relay_kp = std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate());
         TcpClient relay(AF_INET, kTestPort);
         CPPUNIT_ASSERT(contains(relay.recv_line(), "nodeHello_v1"));
         relay.send_line(make_node_hello_as("N_relaynode", relay_kp));
@@ -1218,7 +1218,7 @@ public:
 
     void testTtlNonPositiveSendsErrorV1()
     {
-        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+        ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp
             = test_keypair();
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(
@@ -1267,7 +1267,7 @@ public:
 
     void testIssuedAtNonPositiveSendsErrorV1()
     {
-        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+        ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp
             = test_keypair();
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(
@@ -1316,7 +1316,7 @@ public:
 
     void testExpiresAtInvalidSendsErrorV1()
     {
-        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+        ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp
             = test_keypair();
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(
@@ -1365,7 +1365,7 @@ public:
 
     void testClockSkewExceededSendsErrorV1()
     {
-        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+        ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp
             = test_keypair();
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(
@@ -1415,7 +1415,7 @@ public:
 
     void testNonceMissingSendsErrorV1()
     {
-        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+        ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp
             = test_keypair();
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(
@@ -1468,11 +1468,11 @@ public:
         // passes) and a DIFFERENT keypair for the test message so the
         // node's validate_incoming detects a signature mismatch
         // (ERR_SIGNATURE_MISMATCH, 107).
-        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> hello_kp
+        ::std::shared_ptr<::dqvn::crypto::P384KeyPair> hello_kp
             = test_keypair();
         auto msg_kp =
-            std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-                dqvn::crypto::Ed25519KeyPair::generate());
+            std::make_shared<dqvn::crypto::P384KeyPair>(
+                dqvn::crypto::P384KeyPair::generate());
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(
             {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
@@ -1521,7 +1521,7 @@ public:
     {
         // Use a shared keypair so signature validation passes; the error
         // is triggered by a payload that fails validate().
-        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+        ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp
             = test_keypair();
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(
@@ -1575,7 +1575,7 @@ public:
     // and answered with a pong.
     void testDuplicateMessageIdSendsErrorV1()
     {
-        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+        ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp
             = test_keypair();
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(
@@ -1638,7 +1638,7 @@ public:
     // be replayed and the nonce check is what refuses it.
     void testReplayedNonceSendsErrorV1()
     {
-        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+        ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp
             = test_keypair();
         TempConfigHome home;
         const std::string config_path = home.path() + "/replay-config.jsonc";
@@ -1709,7 +1709,7 @@ public:
     // someone else by rewriting the unsigned field.
     void testSeenByMismatchSendsErrorV1()
     {
-        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+        ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp
             = test_keypair();
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(
@@ -1775,7 +1775,7 @@ public:
         // This test verifies that the node sends a valid error_v1 (and then
         // goodbye_v1) instead of crashing, that the errorMsg field decodes as
         // valid JSON, and that the framing error is reported as ERR_BAD_FRAME.
-        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+        ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp
             = test_keypair();
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(
@@ -1841,7 +1841,7 @@ public:
 
     void testFramingErrorSendsGoodbyeV1()
     {
-        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+        ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp
             = test_keypair();
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(
@@ -1899,7 +1899,7 @@ public:
 
     void testSignalShutdownSendsGoodbyeV1()
     {
-        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+        ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp
             = test_keypair();
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(
@@ -1953,7 +1953,7 @@ public:
 
     void testPingPong()
     {
-        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+        ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp
             = test_keypair();
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(

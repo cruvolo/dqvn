@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -21,7 +21,7 @@
 #include <MessageHistory.h>
 #include <ProtocolErrors.h>
 
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 
 #include "test_message_common.h"
 
@@ -56,8 +56,8 @@ namespace
     {
         dqvn::ComponentState state(id);
         state.set_keypair(
-            std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-                dqvn::crypto::Ed25519KeyPair::generate()));
+            std::make_shared<dqvn::crypto::P384KeyPair>(
+                dqvn::crypto::P384KeyPair::generate()));
         return state;
     }
 

@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -16,7 +16,7 @@
 #include <Qsl.h>
 #include <QslRecordStore.h>
 #include <QsoRecordStore.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 #include <nlohmann/json.hpp>
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -35,12 +35,12 @@ using dqvn_test::TempDir;
 namespace
 {
 
-using Ed25519KeyPair = dqvn::crypto::Ed25519KeyPair;
+using P384KeyPair = dqvn::crypto::P384KeyPair;
 
-std::shared_ptr<Ed25519KeyPair>
+std::shared_ptr<P384KeyPair>
 generate_key()
 {
-    return std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    return std::make_shared<P384KeyPair>(P384KeyPair::generate());
 }
 
 std::string
@@ -171,7 +171,7 @@ wait_for_client_buckets_synced(const std::string& client_home,
 void
 assert_qsl_and_advisory_signatures(
     const dqvn::QslRecord& record,
-    const std::map<std::string, std::shared_ptr<Ed25519KeyPair>>& keys)
+    const std::map<std::string, std::shared_ptr<P384KeyPair>>& keys)
 {
     std::set<std::string> tuples;
     for (const dqvn::QslSignedByEntry& entry : record.signedBy) {
@@ -252,7 +252,7 @@ QslConflictEndToEndSuite::testRevisionConflictAdvisoryAndSupersession()
     // Both K1ABC stations sign with the same callsign key; only their award
     // data differs, so they produce distinct entries at the same revision and
     // fingerprint.
-    const Ed25519KeyPair k1_key = Ed25519KeyPair::generate();
+    const P384KeyPair k1_key = P384KeyPair::generate();
     seed_callsign_key(path_k1a, "K1ABC", k1_key);
     seed_callsign_key(path_k1b, "K1ABC", k1_key);
 
@@ -337,7 +337,7 @@ QslConflictEndToEndSuite::testRevisionConflictAdvisoryAndSupersession()
     CPPUNIT_ASSERT((std::set<std::string>{id_a, id_b}) == (record_signer_ids(*conflict_a)));
     CPPUNIT_ASSERT((std::set<std::string>{id_a, id_b}) == (advisory_signer_ids(advisory)));
 
-    const std::map<std::string, std::shared_ptr<Ed25519KeyPair>> node_keys = {
+    const std::map<std::string, std::shared_ptr<P384KeyPair>> node_keys = {
         {id_a, node_key_a}, {id_b, node_key_b}};
     assert_qsl_and_advisory_signatures(*conflict_a, node_keys);
     assert_qsl_and_advisory_signatures(*conflict_b, node_keys);

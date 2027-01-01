@@ -1,16 +1,17 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
 // Unit tests for the dqvn::crypto module (lib/src/crypto), run via `make test`
 // (cppunit): Argon2id match hashing (crypto/Hash.h), SHA-256/HMAC-SHA256
 // (crypto/Sha256.h), AES-256-GCM (crypto/AesGcm.h), and the keypair classes
-// (crypto/KeyPair.h with the Ed25519KeyPair and RsaKeyPair subclasses).  The
-// QSO submission builder that composes these primitives is covered in
-// test_qso_submission.cpp.  Split out of test_dqvn.cpp so the driver and the
-// non-crypto suites stay small; the suites here register through the same
-// CPPUNIT_TEST_SUITE mechanism, which the runner in test_dqvn.cpp picks up
-// automatically.
+// (crypto/KeyPair.h with the RsaKeyPair subclass; the P384KeyPair suites live
+// in test_crypto_p384_keypair.cpp, test_crypto_p384_signature.cpp and
+// test_crypto_p384_fingerprint.cpp).  The QSO submission builder that composes
+// these primitives is covered in test_qso_submission.cpp.  Split out of
+// test_dqvn.cpp so the driver and the non-crypto suites stay small; the suites
+// here register through the same CPPUNIT_TEST_SUITE mechanism, which the
+// runner in test_dqvn.cpp picks up automatically.
 
 #include <algorithm>
 #include <cstdint>
@@ -34,7 +35,7 @@
 #include "Bytes.h"
 #include "HashProfile.h"
 #include "crypto/AesGcm.h"
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 #include "crypto/Hash.h"
 #include "crypto/KeyPair.h"
 #include "crypto/RsaKeyPair.h"
@@ -364,51 +365,27 @@ pem_from_pkey(EVP_PKEY* pkey, bool is_private)
     return pem;
 }
 
-// Ed25519 keys are raw 32-byte strings; build the EVP_PKEY from raw bytes.
+// DER-keyed P-384 and RSA keys are rendered to PEM through libcrypto so the
+// loaders are exercised against PEM this codebase's own writer did not make.
 static std::string
-ed25519_private_pem(const std::vector<uint8_t>& raw_private)
-{
-    EVP_PKEY* pkey = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr,
-                                                  raw_private.data(), raw_private.size());
-    if (pkey == nullptr)
-        throw std::runtime_error("test ed25519_private_pem: EVP_PKEY_new_raw_private_key failed");
-    std::string pem = pem_from_pkey(pkey, true);
-    EVP_PKEY_free(pkey);
-    return pem;
-}
-
-static std::string
-ed25519_public_pem(const std::vector<uint8_t>& raw_public)
-{
-    EVP_PKEY* pkey = EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr,
-                                                 raw_public.data(), raw_public.size());
-    if (pkey == nullptr)
-        throw std::runtime_error("test ed25519_public_pem: EVP_PKEY_new_raw_public_key failed");
-    std::string pem = pem_from_pkey(pkey, false);
-    EVP_PKEY_free(pkey);
-    return pem;
-}
-
-// RSA keys are DER; decode then write PEM.
-static std::string
-rsa_private_pem(const std::vector<uint8_t>& private_der)
+der_private_pem(const std::vector<uint8_t>& private_der)
 {
     const unsigned char* p = private_der.data();
     EVP_PKEY* pkey = d2i_AutoPrivateKey(nullptr, &p, static_cast<long>(private_der.size()));
     if (pkey == nullptr)
-        throw std::runtime_error("test rsa_private_pem: d2i_AutoPrivateKey failed");
+        throw std::runtime_error("test der_private_pem: d2i_AutoPrivateKey failed");
     std::string pem = pem_from_pkey(pkey, true);
     EVP_PKEY_free(pkey);
     return pem;
 }
 
 static std::string
-rsa_public_pem(const std::vector<uint8_t>& public_der)
+der_public_pem(const std::vector<uint8_t>& public_der)
 {
     const unsigned char* p = public_der.data();
     EVP_PKEY* pkey = d2i_PUBKEY(nullptr, &p, static_cast<long>(public_der.size()));
     if (pkey == nullptr)
-        throw std::runtime_error("test rsa_public_pem: d2i_PUBKEY failed");
+        throw std::runtime_error("test der_public_pem: d2i_PUBKEY failed");
     std::string pem = pem_from_pkey(pkey, false);
     EVP_PKEY_free(pkey);
     return pem;
@@ -467,390 +444,6 @@ write_text_file(const std::string& path, const std::string& contents)
     CPPUNIT_ASSERT(out.is_open());
     out << contents;
     CPPUNIT_ASSERT(out.good());
-}
-
-// Tests for dqvn::crypto::Ed25519KeyPair: generation, the raw-key and PEM
-// constructors/loaders, and sign/verify.  The known-answer vector is RFC 8032
-// test case 2 (Ed25519 signing is deterministic).
-class KeyPairEd25519Suite : public CppUnit::TestFixture
-{
-    CPPUNIT_TEST_SUITE(KeyPairEd25519Suite);
-    CPPUNIT_TEST(testGenerateRoundTrip);
-    CPPUNIT_TEST(testBits);
-    CPPUNIT_TEST(testRfc8032KnownVector);
-    CPPUNIT_TEST(testRawPrivateConstructorDerivesPublic);
-    CPPUNIT_TEST(testRawPrivateConstructorWrongSizeThrows);
-    CPPUNIT_TEST(testFromPublicKeyVerifyOnly);
-    CPPUNIT_TEST(testFromPublicKeyInvalidBytesVerifyFails);
-    CPPUNIT_TEST(testSignEmptyThrows);
-    CPPUNIT_TEST(testVerifyTamperedSignature);
-    CPPUNIT_TEST(testVerifyWrongKey);
-    CPPUNIT_TEST(testLoadPrivatePemString);
-    CPPUNIT_TEST(testLoadPublicPemString);
-    CPPUNIT_TEST(testLoadPrivatePemStream);
-    CPPUNIT_TEST(testLoadPrivatePemFile);
-    CPPUNIT_TEST(testLoadPublicPemFile);
-    CPPUNIT_TEST(testLoadWrongAlgorithmPemThrows);
-    CPPUNIT_TEST(testLoadBadPemThrows);
-    CPPUNIT_TEST(testLoadMissingFileThrows);
-    CPPUNIT_TEST(testPrivateKeyOnVerifyOnlyThrows);
-    CPPUNIT_TEST(testPublicKeyPem);
-    CPPUNIT_TEST(testPrivateKeyPem);
-    CPPUNIT_TEST(testPrivateKeyPemThrowsOnPublicOnly);
-    CPPUNIT_TEST_SUITE_END();
-
-public:
-    void testGenerateRoundTrip();
-    void testBits();
-    void testRfc8032KnownVector();
-    void testRawPrivateConstructorDerivesPublic();
-    void testRawPrivateConstructorWrongSizeThrows();
-    void testFromPublicKeyVerifyOnly();
-    void testFromPublicKeyInvalidBytesVerifyFails();
-    void testSignEmptyThrows();
-    void testVerifyTamperedSignature();
-    void testVerifyWrongKey();
-    void testLoadPrivatePemString();
-    void testLoadPublicPemString();
-    void testLoadPrivatePemStream();
-    void testLoadPrivatePemFile();
-    void testLoadPublicPemFile();
-    void testLoadWrongAlgorithmPemThrows();
-    void testLoadBadPemThrows();
-    void testLoadMissingFileThrows();
-    void testPrivateKeyOnVerifyOnlyThrows();
-    void testPublicKeyPem();
-    void testPrivateKeyPem();
-    void testPrivateKeyPemThrowsOnPublicOnly();
-};
-
-CPPUNIT_TEST_SUITE_REGISTRATION(KeyPairEd25519Suite);
-
-void
-KeyPairEd25519Suite::testGenerateRoundTrip()
-{
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
-    CPPUNIT_ASSERT_EQUAL(std::string("ed25519"), kp.algorithm());
-    CPPUNIT_ASSERT(kp.has_private());
-    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(32), kp.public_key().size());
-    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(32), kp.private_key().size());
-
-    const std::vector<uint8_t> msg = dqvn::Bytes::from_string("K2CR|W1AW|20M|SSB|1767225600");
-    std::vector<uint8_t> sig = kp.sign(msg);
-    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(64), sig.size());  // Ed25519 signatures are 64 bytes
-    CPPUNIT_ASSERT(kp.verify(sig, msg));
-}
-
-void
-KeyPairEd25519Suite::testBits()
-{
-    // Ed25519 keys are always 256 bits (32 bytes), matching libcrypto's
-    // EVP_PKEY_bits() for the algorithm.
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
-    CPPUNIT_ASSERT_EQUAL(256u, kp.bits());
-
-    dqvn::crypto::Ed25519KeyPair pub =
-        dqvn::crypto::Ed25519KeyPair::from_public_key(kp.public_key());
-    CPPUNIT_ASSERT_EQUAL(256u, pub.bits());
-}
-
-void
-KeyPairEd25519Suite::testRfc8032KnownVector()
-{
-    // RFC 8032 test case 2 (ED25519): a fixed secret key signs the single byte
-    // 0x72 to a fixed signature, and its public key derives to a fixed value.
-    const std::vector<uint8_t> secret = dqvn::Bytes::from_hex(
-        "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
-    const std::vector<uint8_t> expected_pub = dqvn::Bytes::from_hex(
-        "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c");
-    const std::vector<uint8_t> expected_sig = dqvn::Bytes::from_hex(
-        "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
-        "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00");
-    const std::vector<uint8_t> msg = {0x72};
-
-    dqvn::crypto::Ed25519KeyPair kp(secret);
-    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(expected_pub),
-                         dqvn::Bytes::to_hex(kp.public_key()));
-    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(expected_sig),
-                         dqvn::Bytes::to_hex(kp.sign(msg)));
-    CPPUNIT_ASSERT(kp.verify(expected_sig, msg));
-}
-
-void
-KeyPairEd25519Suite::testRawPrivateConstructorDerivesPublic()
-{
-    dqvn::crypto::Ed25519KeyPair a = dqvn::crypto::Ed25519KeyPair::generate();
-    const std::vector<uint8_t> priv = a.private_key();
-    dqvn::crypto::Ed25519KeyPair b(priv);
-    CPPUNIT_ASSERT(b.has_private());
-    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(a.public_key()),
-                         dqvn::Bytes::to_hex(b.public_key()));
-
-    const std::vector<uint8_t> msg = dqvn::Bytes::from_string("message");
-    std::vector<uint8_t> sig = b.sign(msg);
-    CPPUNIT_ASSERT(b.verify(sig, msg));
-    CPPUNIT_ASSERT(a.verify(sig, msg));
-}
-
-void
-KeyPairEd25519Suite::testRawPrivateConstructorWrongSizeThrows()
-{
-    const std::vector<uint8_t> empty;
-    const std::vector<uint8_t> too_short(31, 0x01);
-    const std::vector<uint8_t> too_long(33, 0x01);
-    CPPUNIT_ASSERT_THROW((dqvn::crypto::Ed25519KeyPair(empty)), std::invalid_argument);
-    CPPUNIT_ASSERT_THROW((dqvn::crypto::Ed25519KeyPair(too_short)), std::invalid_argument);
-    CPPUNIT_ASSERT_THROW((dqvn::crypto::Ed25519KeyPair(too_long)), std::invalid_argument);
-}
-
-void
-KeyPairEd25519Suite::testFromPublicKeyVerifyOnly()
-{
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
-    dqvn::crypto::Ed25519KeyPair pub =
-        dqvn::crypto::Ed25519KeyPair::from_public_key(kp.public_key());
-    CPPUNIT_ASSERT_EQUAL(std::string("ed25519"), pub.algorithm());
-    CPPUNIT_ASSERT(!pub.has_private());
-
-    const std::vector<uint8_t> msg = dqvn::Bytes::from_string("message");
-    std::vector<uint8_t> sig = kp.sign(msg);
-    CPPUNIT_ASSERT(pub.verify(sig, msg));
-    CPPUNIT_ASSERT_THROW(pub.sign(msg), std::runtime_error);
-    CPPUNIT_ASSERT_THROW(pub.private_key(), std::runtime_error);
-}
-
-void
-KeyPairEd25519Suite::testFromPublicKeyInvalidBytesVerifyFails()
-{
-    // 32 bytes of 0xff decode to a y-coordinate (2^255-1) beyond the curve
-    // prime, i.e. an off-curve point.  libcrypto does not validate raw Ed25519
-    // public-key points at construction (EVP_PKEY_new_raw_public_key accepts
-    // any 32 bytes), so from_public_key() accepts the bytes and the failure
-    // surfaces at verification time: verify() returns false.
-    const std::vector<uint8_t> invalid(32, 0xff);
-    dqvn::crypto::Ed25519KeyPair kp =
-        dqvn::crypto::Ed25519KeyPair::from_public_key(invalid);
-    CPPUNIT_ASSERT(!kp.has_private());
-
-    // A signature that verifies against a real key must fail against this one.
-    dqvn::crypto::Ed25519KeyPair real = dqvn::crypto::Ed25519KeyPair::generate();
-    const std::vector<uint8_t> msg = dqvn::Bytes::from_string("message");
-    std::vector<uint8_t> sig = real.sign(msg);
-    CPPUNIT_ASSERT(real.verify(sig, msg));
-    CPPUNIT_ASSERT(!kp.verify(sig, msg));
-}
-
-void
-KeyPairEd25519Suite::testSignEmptyThrows()
-{
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
-    const std::vector<uint8_t> empty;
-    CPPUNIT_ASSERT_THROW(kp.sign(empty), std::invalid_argument);
-}
-
-void
-KeyPairEd25519Suite::testVerifyTamperedSignature()
-{
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
-    const std::vector<uint8_t> msg = dqvn::Bytes::from_string("message");
-    std::vector<uint8_t> sig = kp.sign(msg);
-    sig[0] ^= 0x01;
-    CPPUNIT_ASSERT(!kp.verify(sig, msg));
-    CPPUNIT_ASSERT(!kp.verify(std::vector<uint8_t>(64, 0x00), msg));  // garbage signature
-    const std::vector<uint8_t> empty;
-    CPPUNIT_ASSERT(!kp.verify(empty, msg));  // empty signature
-}
-
-void
-KeyPairEd25519Suite::testVerifyWrongKey()
-{
-    dqvn::crypto::Ed25519KeyPair a = dqvn::crypto::Ed25519KeyPair::generate();
-    dqvn::crypto::Ed25519KeyPair b = dqvn::crypto::Ed25519KeyPair::generate();
-    const std::vector<uint8_t> msg = dqvn::Bytes::from_string("message");
-    std::vector<uint8_t> sig = a.sign(msg);
-    CPPUNIT_ASSERT(!b.verify(sig, msg));
-}
-
-void
-KeyPairEd25519Suite::testLoadPrivatePemString()
-{
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
-    const std::string pem = ed25519_private_pem(kp.private_key());
-
-    dqvn::crypto::Ed25519KeyPair loaded =
-        dqvn::crypto::Ed25519KeyPair::load_private_key_pem(pem);
-    CPPUNIT_ASSERT(loaded.has_private());
-    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(kp.private_key()),
-                         dqvn::Bytes::to_hex(loaded.private_key()));
-    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(kp.public_key()),
-                         dqvn::Bytes::to_hex(loaded.public_key()));
-
-    const std::vector<uint8_t> msg = dqvn::Bytes::from_string("message");
-    std::vector<uint8_t> sig = loaded.sign(msg);
-    CPPUNIT_ASSERT(kp.verify(sig, msg));
-}
-
-void
-KeyPairEd25519Suite::testLoadPublicPemString()
-{
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
-    const std::string pem = ed25519_public_pem(kp.public_key());
-
-    dqvn::crypto::Ed25519KeyPair loaded =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(pem);
-    CPPUNIT_ASSERT(!loaded.has_private());
-    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(kp.public_key()),
-                         dqvn::Bytes::to_hex(loaded.public_key()));
-
-    const std::vector<uint8_t> msg = dqvn::Bytes::from_string("message");
-    std::vector<uint8_t> sig = kp.sign(msg);
-    CPPUNIT_ASSERT(loaded.verify(sig, msg));
-}
-
-void
-KeyPairEd25519Suite::testLoadPrivatePemStream()
-{
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
-    const std::string pem = ed25519_private_pem(kp.private_key());
-    std::istringstream in(pem);
-
-    dqvn::crypto::Ed25519KeyPair loaded =
-        dqvn::crypto::Ed25519KeyPair::load_private_key_pem(in);
-    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(kp.private_key()),
-                         dqvn::Bytes::to_hex(loaded.private_key()));
-}
-
-void
-KeyPairEd25519Suite::testLoadPrivatePemFile()
-{
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
-    const dqvn_test::TempDir dir("dqvn-ed25519-private-");
-    const std::string path = unique_key_file(dir, "private-");
-    write_text_file(path, ed25519_private_pem(kp.private_key()));
-
-    dqvn::crypto::Ed25519KeyPair loaded =
-        dqvn::crypto::Ed25519KeyPair::load_private_key_pem_file(path);
-
-    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(kp.private_key()),
-                         dqvn::Bytes::to_hex(loaded.private_key()));
-}
-
-void
-KeyPairEd25519Suite::testLoadPublicPemFile()
-{
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
-    const dqvn_test::TempDir dir("dqvn-ed25519-public-");
-    const std::string path = unique_key_file(dir, "public-");
-    write_text_file(path, ed25519_public_pem(kp.public_key()));
-
-    dqvn::crypto::Ed25519KeyPair loaded =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem_file(path);
-
-    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(kp.public_key()),
-                         dqvn::Bytes::to_hex(loaded.public_key()));
-}
-
-void
-KeyPairEd25519Suite::testLoadWrongAlgorithmPemThrows()
-{
-    // An RSA public PEM must be rejected by the Ed25519 loader.
-    dqvn::crypto::RsaKeyPair rsa = dqvn::crypto::RsaKeyPair::generate(2048);
-    const std::string rsa_pem = rsa_public_pem(rsa.public_key());
-    CPPUNIT_ASSERT_THROW(dqvn::crypto::Ed25519KeyPair::load_public_key_pem(rsa_pem),
-                         std::invalid_argument);
-}
-
-void
-KeyPairEd25519Suite::testLoadBadPemThrows()
-{
-    CPPUNIT_ASSERT_THROW(dqvn::crypto::Ed25519KeyPair::load_private_key_pem("not a pem"),
-                         std::runtime_error);
-    CPPUNIT_ASSERT_THROW(dqvn::crypto::Ed25519KeyPair::load_public_key_pem(""),
-                         std::runtime_error);
-}
-
-void
-KeyPairEd25519Suite::testLoadMissingFileThrows()
-{
-    // A fresh directory with nothing created in it, so the path is certainly
-    // absent even if an earlier run left a same-named file in the temp root.
-    const dqvn_test::TempDir dir("dqvn-no-such-key-");
-    CPPUNIT_ASSERT_THROW(
-        dqvn::crypto::Ed25519KeyPair::load_private_key_pem_file(
-            (dir.path() / "missing.pem").string()),
-        std::runtime_error);
-}
-
-void
-KeyPairEd25519Suite::testPrivateKeyOnVerifyOnlyThrows()
-{
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
-    dqvn::crypto::Ed25519KeyPair pub =
-        dqvn::crypto::Ed25519KeyPair::from_public_key(kp.public_key());
-    CPPUNIT_ASSERT_THROW(pub.private_key(), std::runtime_error);
-}
-
-void
-KeyPairEd25519Suite::testPublicKeyPem()
-{
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
-    const std::string pem = kp.public_key_pem();
-
-    // The export must be a standard SPKI PEM public-key block, byte-identical
-    // to libcrypto's own PEM writer for the same key (which is how the POC's
-    // publicKey field is built, and what the loaders are the inverse of).
-    CPPUNIT_ASSERT_EQUAL(ed25519_public_pem(kp.public_key()), pem);
-    const std::string begin_marker = "-----BEGIN PUBLIC KEY-----";
-    CPPUNIT_ASSERT(pem.compare(0, begin_marker.size(), begin_marker) == 0);
-    CPPUNIT_ASSERT(pem.find("-----END PUBLIC KEY-----") != std::string::npos);
-
-    // It must load back into a verify-only keypair carrying the same key, and
-    // verify that keypair's signatures.
-    dqvn::crypto::Ed25519KeyPair loaded =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(pem);
-    CPPUNIT_ASSERT(!loaded.has_private());
-    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(kp.public_key()),
-                         dqvn::Bytes::to_hex(loaded.public_key()));
-
-    const std::vector<uint8_t> msg = dqvn::Bytes::from_string("message");
-    std::vector<uint8_t> sig = kp.sign(msg);
-    CPPUNIT_ASSERT(loaded.verify(sig, msg));
-}
-
-void
-KeyPairEd25519Suite::testPrivateKeyPem()
-{
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
-    const std::string pem = kp.private_key_pem();
-
-    // Must be a standard PKCS#8 PEM private-key block.
-    const std::string begin_marker = "-----BEGIN PRIVATE KEY-----";
-    CPPUNIT_ASSERT(pem.compare(0, begin_marker.size(), begin_marker) == 0);
-    CPPUNIT_ASSERT(pem.find("-----END PRIVATE KEY-----") != std::string::npos);
-
-    // It must load back into a full keypair carrying both keys, and the loaded
-    // keypair must sign and verify the same way as the original.
-    dqvn::crypto::Ed25519KeyPair loaded =
-        dqvn::crypto::Ed25519KeyPair::load_private_key_pem(pem);
-    CPPUNIT_ASSERT(loaded.has_private());
-    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(kp.public_key()),
-                         dqvn::Bytes::to_hex(loaded.public_key()));
-
-    const std::vector<uint8_t> msg = dqvn::Bytes::from_string("message");
-    const std::vector<uint8_t> sig = kp.sign(msg);
-    CPPUNIT_ASSERT(loaded.verify(sig, msg));
-    // And the loaded keypair's signature must also verify under the original.
-    const std::vector<uint8_t> loaded_sig = loaded.sign(msg);
-    CPPUNIT_ASSERT(kp.verify(loaded_sig, msg));
-}
-
-void
-KeyPairEd25519Suite::testPrivateKeyPemThrowsOnPublicOnly()
-{
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
-    dqvn::crypto::Ed25519KeyPair pub =
-        dqvn::crypto::Ed25519KeyPair::from_public_key(kp.public_key());
-    CPPUNIT_ASSERT_THROW(pub.private_key_pem(), std::runtime_error);
 }
 
 // Tests for dqvn::crypto::RsaKeyPair: generation across the supported size
@@ -988,7 +581,7 @@ void
 KeyPairRsaSuite::testLoadPrivatePemString()
 {
     dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(2048);
-    const std::string pem = rsa_private_pem(kp.private_key());
+    const std::string pem = der_private_pem(kp.private_key());
 
     dqvn::crypto::RsaKeyPair loaded = dqvn::crypto::RsaKeyPair::load_private_key_pem(pem);
     CPPUNIT_ASSERT(loaded.has_private());
@@ -1006,7 +599,7 @@ void
 KeyPairRsaSuite::testLoadPublicPemString()
 {
     dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(2048);
-    const std::string pem = rsa_public_pem(kp.public_key());
+    const std::string pem = der_public_pem(kp.public_key());
 
     dqvn::crypto::RsaKeyPair loaded = dqvn::crypto::RsaKeyPair::load_public_key_pem(pem);
     CPPUNIT_ASSERT(!loaded.has_private());
@@ -1024,7 +617,7 @@ KeyPairRsaSuite::testLoadPrivatePemFile()
     dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(2048);
     const dqvn_test::TempDir dir("dqvn-rsa-private-");
     const std::string path = unique_key_file(dir, "private-");
-    write_text_file(path, rsa_private_pem(kp.private_key()));
+    write_text_file(path, der_private_pem(kp.private_key()));
 
     dqvn::crypto::RsaKeyPair loaded =
         dqvn::crypto::RsaKeyPair::load_private_key_pem_file(path);
@@ -1037,10 +630,10 @@ KeyPairRsaSuite::testLoadPrivatePemFile()
 void
 KeyPairRsaSuite::testLoadWrongAlgorithmPemThrows()
 {
-    // An Ed25519 public PEM must be rejected by the RSA loader.
-    dqvn::crypto::Ed25519KeyPair ed = dqvn::crypto::Ed25519KeyPair::generate();
-    const std::string ed_pem = ed25519_public_pem(ed.public_key());
-    CPPUNIT_ASSERT_THROW(dqvn::crypto::RsaKeyPair::load_public_key_pem(ed_pem),
+    // A P-384 public PEM must be rejected by the RSA loader.
+    dqvn::crypto::P384KeyPair p384 = dqvn::crypto::P384KeyPair::generate();
+    const std::string p384_pem = der_public_pem(p384.public_key());
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::RsaKeyPair::load_public_key_pem(p384_pem),
                          std::invalid_argument);
 }
 
@@ -1151,9 +744,9 @@ KeyPairRsaSuite::testPublicKeyPem()
     dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(2048);
     const std::string pem = kp.public_key_pem();
 
-    // Same format guarantee as the Ed25519 export: standard SPKI PEM,
+    // Same format guarantee as the P-384 export: standard SPKI PEM,
     // byte-identical to libcrypto's own PEM writer for the same key.
-    CPPUNIT_ASSERT_EQUAL(rsa_public_pem(kp.public_key()), pem);
+    CPPUNIT_ASSERT_EQUAL(der_public_pem(kp.public_key()), pem);
     const std::string begin_marker = "-----BEGIN PUBLIC KEY-----";
     CPPUNIT_ASSERT(pem.compare(0, begin_marker.size(), begin_marker) == 0);
     CPPUNIT_ASSERT(pem.find("-----END PUBLIC KEY-----") != std::string::npos);

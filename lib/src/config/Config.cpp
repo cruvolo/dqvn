@@ -25,8 +25,8 @@
 #include "Platform.h"
 #include "Subscription.h"
 
-#include "crypto/Ed25519KeyPair.h"
 #include "crypto/KeyPair.h"
+#include "crypto/P384KeyPair.h"
 
 using dqvn::Log;
 
@@ -39,7 +39,7 @@ namespace
 // Filename of the configuration file, in the platform configuration directory.
 const char kConfigFilename[] = "config.jsonc";
 
-// A fresh signing keypair for a generated identity.  Ed25519 is the only
+// A fresh signing keypair for a generated identity.  P-384 is the only
 // identity algorithm (crypto::kIdentityAlgorithm), and it is the one the node
 // and client loaders accept inside a private-key PEM, so generating anything
 // else here would write a config the startup load refuses.  Returning the base
@@ -48,8 +48,8 @@ const char kConfigFilename[] = "config.jsonc";
 std::unique_ptr<crypto::KeyPair>
 generate_identity_keypair()
 {
-    return std::make_unique<crypto::Ed25519KeyPair>(
-        crypto::Ed25519KeyPair::generate());
+    return std::make_unique<crypto::P384KeyPair>(
+        crypto::P384KeyPair::generate());
 }
 
 // The built-in default configuration, the base64-encoded config-default.jsonc
@@ -2120,7 +2120,7 @@ void
 Config::generate_node_identity(const std::string& path)
 {
     // On first startup the node has no identity: generate a fresh node id
-    // ("N_" followed by random alphanumerics) and an Ed25519 signing keypair,
+    // ("N_" followed by random alphanumerics) and a P-384 signing keypair,
     // persist them to the config file (preserving comments via
     // save_identity()), and log what was generated.  The id is namespaced by
     // component kind so a client can never claim it (see Identity.h).  The
@@ -2159,7 +2159,7 @@ Config::save_identity(const std::string& path) const
     // from the raw text -- a hand-edited config, or a minimal one written by an
     // operator -- is inserted into its parent object instead of being dropped
     // silently.  That silent drop was bug #11's second defect: the node minted a
-    // new Ed25519 identity on every start because nothing was written and
+    // new P-384 identity on every start because nothing was written and
     // nothing was reported.
     auto safe_val = [&](const char* parent, const char* key) -> const nlohmann::json* {
         const nlohmann::json& m = document_.at(parent);

@@ -710,8 +710,9 @@ limitation for archives). Build the support code as its own static archive inste
   return immediately, or it runs on and fails on the assertion the skip was meant to avoid.
 - `test_message_shard.cpp`: `testShardMaskValidation` and `testShardValueWithinMask` skip on
   Windows. They sweep all 65536 mask values and all 65536 shard values through a node hello, whose
-  validation parses an Ed25519 public key per call; under the Windows CI's full page heap that costs
-  minutes (275 s and 514 s measured, against 5 s and 10 s on Linux). The rule is still covered on
+  validation parses a P-384 public key per call; under the Windows CI's full page heap that costs
+  minutes (275 s and 514 s measured before the P-384 migration, with Ed25519, against 5 s and 10 s
+  on Linux). The rule is still covered on
   Windows by `testInvalidShardRefusedOnTheWire`, and the sweeps run on Linux and macOS.
 
 ### `client/tests`

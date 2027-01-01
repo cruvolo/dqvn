@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -25,7 +25,7 @@
 #include <Subscription.h>
 #include <Util.h>
 #include <WriteQueue.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 
 #include <nlohmann/json.hpp>
 
@@ -41,7 +41,7 @@
 #include <string>
 #include <vector>
 
-using Ed25519KeyPair = dqvn::crypto::Ed25519KeyPair;
+using P384KeyPair = dqvn::crypto::P384KeyPair;
 using namespace dqvn_node_test;
 
 namespace
@@ -59,7 +59,7 @@ decode_payload(const std::string& frame)
 std::shared_ptr<dqvn::crypto::KeyPair>
 generate_key()
 {
-    return std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    return std::make_shared<P384KeyPair>(P384KeyPair::generate());
 }
 
 std::string
@@ -755,7 +755,7 @@ NodeQslCatchupSuite::testSubscribeReqCatchupDeliversOldRecord()
             hello_payload.at("publicKey").get<std::string>())
             .release());
 
-    const std::shared_ptr<Ed25519KeyPair> kp = test_keypair();
+    const std::shared_ptr<P384KeyPair> kp = test_keypair();
     client.send_line(make_hello_frame("clientHello_v1", kp));
     CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
 
@@ -826,7 +826,7 @@ NodeQslCatchupSuite::testLiveDeliveryFromReceivedQsl()
             client_hello_payload.at("publicKey").get<std::string>())
             .release());
 
-    const std::shared_ptr<Ed25519KeyPair> kp = test_keypair();
+    const std::shared_ptr<P384KeyPair> kp = test_keypair();
     client.send_line(make_hello_frame("clientHello_v1", kp));
     CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
 
@@ -845,8 +845,8 @@ NodeQslCatchupSuite::testLiveDeliveryFromReceivedQsl()
     // A node peer connects and broadcasts one valid qsl_v1.  The node stores
     // it and delivers the merged local-envelope frame live to the subscribed
     // client.
-    const std::shared_ptr<Ed25519KeyPair> peer_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const std::shared_ptr<P384KeyPair> peer_key =
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     TcpClient peer(AF_INET, kTestPort);
     CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
     const std::string peer_hello = peer.recv_line_raw(3000);

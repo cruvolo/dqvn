@@ -1,17 +1,18 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
 // Unit tests for the KeyPair fingerprint: KeyPair::fingerprint_bytes() (the
-// full 256-bit digest, pure virtual and overridden by Ed25519KeyPair and
+// full 256-bit digest, pure virtual and overridden by P384KeyPair and
 // RsaKeyPair), KeyPair::fingerprint_int() and fingerprint() (the first 64 bits,
 // as a uint64_t and rendered), KeyPair::fingerprint_long() (the full digest
 // rendered) and the parsers fingerprint_from_string() and
 // fingerprint_bytes_from_string().
 //
-// The fingerprint is SHA-256 of the public key's raw bytes -- the raw 32-byte
-// key for Ed25519, the raw modulus for RSA -- rendered as four-digit hex groups
-// ("1837 43ef ca8b 1497", or the full sixteen groups).  These tests pin the
+// For P-384 the fingerprint is SHA-256 of the 49-byte SEC1 compressed point
+// (0x02/0x03 || X); for RSA it is SHA-256 of the raw modulus.  Both are
+// rendered as four-digit hex groups
+// ("b7c8 c991 4215 7540", or the full sixteen groups).  These tests pin the
 // primitive against known-answer fixtures computed outside this codebase (so a
 // regression in the hashing, the byte order, or the parser fails a golden
 // assertion rather than being checked against itself), that a private- and a
@@ -19,10 +20,12 @@
 // does not depend on the private key, and that the parsers accept the rendered
 // forms and reject malformed ones.
 //
-// The fixtures are throwaway test keys, generated once with libcrypto for this
-// file only and belonging to no network identity.  The expected fingerprints
-// were computed independently with sha256sum of the key's raw bytes, which is
-// what makes them known answers rather than a snapshot of this code's output.
+// The RSA fixtures are throwaway test keys generated once with libcrypto for
+// this file only; the P-384 fixture is the published RFC 6979 Appendix A.2.6
+// key.  Neither belongs to a network identity.  The expected fingerprints were
+// computed independently with sha256sum of the hash input (the modulus for RSA,
+// the 49-byte compressed point for P-384), which is what makes them known
+// answers rather than a snapshot of this code's output.
 
 #include <algorithm>
 #include <cstddef>
@@ -36,31 +39,34 @@
 
 #include "Base64.h"
 #include "Bytes.h"
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 #include "crypto/KeyPair.h"
 #include "crypto/RsaKeyPair.h"
 #include "crypto/Sha256.h"
+#include "p384_key_fixtures.h"
 
 #include <cppunit/extensions/HelperMacros.h>
 
 namespace
 {
-    // The Ed25519 public key whose raw 32 bytes are
-    //   2fafbf4e f4aef91f c1433ac9 09a0c8e8 08acce38 86f8dcca 73db206a 1e427600
-    // (the SPKI DER in the PEM wraps exactly those bytes).  sha256sum of them
-    // begins 183743efca8b1497, so the fingerprint is "1837 43ef ca8b 1497".
-    const char* const kKnownEd25519PublicPem =
+    // RFC 6979 Appendix A.2.6 NIST P-384 public key U = xG, in compressed
+    // SEC1 point form (0x02 || Ux, since Uy ends in 0x20).  Its 49-byte
+    // compressed point hashes to
+    //   b7c8c991 42157540 85eec161 152ceba7 640bdc4a 0c69d8ae 83ea2bc6 4d426b58
+    // so the short fingerprint is "b7c8 c991 4215 7540".
+    const char* const kKnownP384PublicPem =
         R"(-----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEAL6+/TvSu+R/BQzrJCaDI6AiszjiG+NzKc9sgah5CdgA=
+MEYwEAYHKoZIzj0CAQYFK4EEACIDMgAC7DpOQVtOGaRWhhgCn0J/pdqai8SukuAu
+BqrlKGswDGTe+PDqkFWGYGSiVFFUgLwT
 -----END PUBLIC KEY-----
 )";
 
-    // The matching Ed25519 private key: the PEM body is a PKCS#8 block whose
-    // last 32 bytes are the raw seed, and the derived public half is the one
-    // above, so the private and public fixtures agree by construction.
-    const char* const kKnownEd25519PrivatePem =
+    // The matching RFC 6979 private key (PKCS#8).  It belongs to the public
+    // key above and is a public test vector, not a secret.
+    const char* const kKnownP384PrivatePem =
         R"(-----BEGIN PRIVATE KEY-----
-MC4CAQAwBQYDK2VwBCIEIFKuTF0B0SEcIzAep2nXCK4jttrWvZu4799NQZ+0v5fw
+ME4CAQAwEAYHKoZIzj0CAQYFK4EEACIENzA1AgEBBDBrnT2tLhuMHAWxmHW2ZZ9N
+4jw7Znvyl7qapHdAeHE32JbVck5McKgl+HLJ6mDS7fU=
 -----END PRIVATE KEY-----
 )";
 
@@ -114,24 +120,24 @@ TsPGo90Uuw/TaoJq16Pv4faf3qEC6fOY6xtRh4NpprraUeqOzCcEMXm+9ejrLMTw
 
     // The golden fingerprints, as fingerprint() renders them, as well as the full
     // SHA-256 digest and the way fingerprint_long() renders it.
-    const char* const kKnownEd25519Fingerprint = "1837 43ef ca8b 1497";
+    const char* const kKnownP384Fingerprint = "b7c8 c991 4215 7540";
     const char* const kKnownRsaFingerprint = "680b 7df7 298b 7c5c";
 
-    const char* const kKnownEd25519FingerprintBytesHex =
-        "183743efca8b1497535136d96fa5df92fee24ae02d6318f1f8e708bea322f844";
+    const char* const kKnownP384FingerprintBytesHex =
+        "b7c8c9914215754085eec161152ceba7640bdc4a0c69d8ae83ea2bc64d426b58";
     const char* const kKnownRsaFingerprintBytesHex =
         "680b7df7298b7c5c12b0abf8fa1ce3447c912c81d828b50e3c6dc0053c10adf4";
 
-    const char* const kKnownEd25519LongFingerprint =
-        "1837 43ef ca8b 1497 5351 36d9 6fa5 df92 fee2 4ae0 2d63 18f1 f8e7 08be a322 f844";
+    const char* const kKnownP384LongFingerprint =
+        "b7c8 c991 4215 7540 85ee c161 152c eba7 640b dc4a 0c69 d8ae 83ea 2bc6 4d42 6b58";
     const char* const kKnownRsaLongFingerprint =
         "680b 7df7 298b 7c5c 12b0 abf8 fa1c e344 7c91 2c81 d828 b50e 3c6d c005 3c10 adf4";
 
     // The same digests in the wire form (fingerprint_wire()): URL-safe base64,
     // no padding, 43 characters.  Encoded independently from the digest hex
     // above, so a regression in the wire encoding fails a known-answer check.
-    const char* const kKnownEd25519WireFingerprint =
-        "GDdD78qLFJdTUTbZb6Xfkv7iSuAtYxjx-OcIvqMi-EQ";
+    const char* const kKnownP384WireFingerprint =
+        "t8jJkUIVdUCF7sFhFSzrp2QL3EoMadiug-orxk1Ca1g";
     const char* const kKnownRsaWireFingerprint =
         "aAt99ymLfFwSsKv4-hzjRHyRLIHYKLUOPG3ABTwQrfQ";
 }
@@ -140,14 +146,11 @@ TsPGo90Uuw/TaoJq16Pv4faf3qEC6fOY6xtRh4NpprraUeqOzCcEMXm+9ejrLMTw
 class KeyPairFingerprintSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(KeyPairFingerprintSuite);
-    CPPUNIT_TEST(testKnownEd25519PublicKeyFingerprint);
-    CPPUNIT_TEST(testKnownEd25519PrivateKeyFingerprint);
     CPPUNIT_TEST(testKnownRsaPublicKeyFingerprint);
     CPPUNIT_TEST(testKnownRsaPrivateKeyFingerprint);
     CPPUNIT_TEST(testPublicOnlyMatchesPrivateFetch);
     CPPUNIT_TEST(testFingerprintIsCached);
     CPPUNIT_TEST(testFingerprintIntMatchesRendered);
-    CPPUNIT_TEST(testKnownEd25519FingerprintBytes);
     CPPUNIT_TEST(testKnownRsaFingerprintBytes);
     CPPUNIT_TEST(testFingerprintLongKnownVectors);
     CPPUNIT_TEST(testFingerprintLongGroupsFullDigest);
@@ -176,14 +179,11 @@ class KeyPairFingerprintSuite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE_END();
 
 public:
-    void testKnownEd25519PublicKeyFingerprint();
-    void testKnownEd25519PrivateKeyFingerprint();
     void testKnownRsaPublicKeyFingerprint();
     void testKnownRsaPrivateKeyFingerprint();
     void testPublicOnlyMatchesPrivateFetch();
     void testFingerprintIsCached();
     void testFingerprintIntMatchesRendered();
-    void testKnownEd25519FingerprintBytes();
     void testKnownRsaFingerprintBytes();
     void testFingerprintLongKnownVectors();
     void testFingerprintLongGroupsFullDigest();
@@ -212,35 +212,6 @@ public:
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(KeyPairFingerprintSuite);
-
-void
-KeyPairFingerprintSuite::testKnownEd25519PublicKeyFingerprint()
-{
-    // A public-key-only keypair (loaded from the SPKI PEM, no private half)
-    // must fingerprint from the raw public key it was built from.  This is the
-    // case the key cache exercises: a peer's key arrives as a PEM and only its
-    // public half is ever parsed.
-    const dqvn::crypto::Ed25519KeyPair key =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
-    CPPUNIT_ASSERT(!key.has_private());
-    CPPUNIT_ASSERT_EQUAL(std::string(kKnownEd25519Fingerprint), key.fingerprint());
-}
-
-void
-KeyPairFingerprintSuite::testKnownEd25519PrivateKeyFingerprint()
-{
-    const dqvn::crypto::Ed25519KeyPair key =
-        dqvn::crypto::Ed25519KeyPair::load_private_key_pem(kKnownEd25519PrivatePem);
-    CPPUNIT_ASSERT(key.has_private());
-    CPPUNIT_ASSERT_EQUAL(std::string(kKnownEd25519Fingerprint), key.fingerprint());
-
-    // The same answer through the algorithm-agnostic loader, as the cache
-    // would see it.
-    const std::unique_ptr<dqvn::crypto::KeyPair> generic =
-        dqvn::crypto::KeyPair::load_private_key_pem(kKnownEd25519PrivatePem);
-    CPPUNIT_ASSERT_EQUAL(std::string(kKnownEd25519Fingerprint),
-                         generic->fingerprint());
-}
 
 void
 KeyPairFingerprintSuite::testKnownRsaPublicKeyFingerprint()
@@ -273,15 +244,15 @@ KeyPairFingerprintSuite::testPublicOnlyMatchesPrivateFetch()
     // algorithms.  The RSA path is the one that matters most, because its
     // fingerprint is the raw modulus and only the public DER is present in a
     // verify-only object.
-    const dqvn::crypto::Ed25519KeyPair ed_full =
-        dqvn::crypto::Ed25519KeyPair::load_private_key_pem(kKnownEd25519PrivatePem);
-    const dqvn::crypto::Ed25519KeyPair ed_public =
-        dqvn::crypto::Ed25519KeyPair::from_public_key(ed_full.public_key());
-    CPPUNIT_ASSERT(!ed_public.has_private());
-    CPPUNIT_ASSERT_EQUAL(ed_full.fingerprint(), ed_public.fingerprint());
-    CPPUNIT_ASSERT_EQUAL(ed_full.fingerprint_long(), ed_public.fingerprint_long());
-    CPPUNIT_ASSERT_EQUAL(ed_full.fingerprint_int(), ed_public.fingerprint_int());
-    CPPUNIT_ASSERT(ed_full.fingerprint_bytes() == ed_public.fingerprint_bytes());
+    const dqvn::crypto::P384KeyPair p384_full =
+        dqvn::crypto::P384KeyPair::load_private_key_pem(kKnownP384PrivatePem);
+    const dqvn::crypto::P384KeyPair p384_public =
+        dqvn::crypto::P384KeyPair::from_public_key(p384_full.public_key());
+    CPPUNIT_ASSERT(!p384_public.has_private());
+    CPPUNIT_ASSERT_EQUAL(p384_full.fingerprint(), p384_public.fingerprint());
+    CPPUNIT_ASSERT_EQUAL(p384_full.fingerprint_long(), p384_public.fingerprint_long());
+    CPPUNIT_ASSERT_EQUAL(p384_full.fingerprint_int(), p384_public.fingerprint_int());
+    CPPUNIT_ASSERT(p384_full.fingerprint_bytes() == p384_public.fingerprint_bytes());
 
     const dqvn::crypto::RsaKeyPair rsa_full =
         dqvn::crypto::RsaKeyPair::load_private_key_pem(kKnownRsaPrivatePem);
@@ -300,32 +271,18 @@ KeyPairFingerprintSuite::testFingerprintIsCached()
     // The fingerprint is a pure function of the public key, so computing it
     // twice must return the same value (the cache is internal; this also pins
     // that a const method may populate it).  A copy carries the value.
-    const dqvn::crypto::Ed25519KeyPair key =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
+    const dqvn::crypto::P384KeyPair key =
+        dqvn::crypto::P384KeyPair::load_public_key_pem(kKnownP384PublicPem);
     const std::string first = key.fingerprint();
     const std::string second = key.fingerprint();
     CPPUNIT_ASSERT_EQUAL(first, second);
 
-    dqvn::crypto::Ed25519KeyPair copy = key;
+    dqvn::crypto::P384KeyPair copy = key;
     CPPUNIT_ASSERT_EQUAL(first, copy.fingerprint());
 
     const dqvn::crypto::RsaKeyPair rsa =
         dqvn::crypto::RsaKeyPair::load_public_key_pem(kKnownRsaPublicPem);
     CPPUNIT_ASSERT_EQUAL(rsa.fingerprint(), rsa.fingerprint());
-}
-
-void
-KeyPairFingerprintSuite::testKnownEd25519FingerprintBytes()
-{
-    // The full digest is SHA-256 of the raw 32-byte public key, a 32-byte value
-    // whose bytes are pinned here independently of the code.
-    const dqvn::crypto::Ed25519KeyPair key =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
-    const std::vector<uint8_t> expected =
-        dqvn::Bytes::from_hex(kKnownEd25519FingerprintBytesHex);
-    CPPUNIT_ASSERT_EQUAL(std::size_t(32), expected.size());
-    CPPUNIT_ASSERT_EQUAL(std::size_t(32), key.fingerprint_bytes().size());
-    CPPUNIT_ASSERT(key.fingerprint_bytes() == expected);
 }
 
 void
@@ -351,21 +308,22 @@ KeyPairFingerprintSuite::testFingerprintLongKnownVectors()
 {
     // fingerprint_long() renders all 256 bits in the fingerprint() style:
     // sixteen groups of four lowercase hex digits.
-    const dqvn::crypto::Ed25519KeyPair ed =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
-    CPPUNIT_ASSERT_EQUAL(std::string(kKnownEd25519LongFingerprint),
-                         ed.fingerprint_long());
+    const dqvn::crypto::P384KeyPair p384 =
+        dqvn::crypto::P384KeyPair::load_public_key_pem(kKnownP384PublicPem);
+    CPPUNIT_ASSERT_EQUAL(std::string(kKnownP384LongFingerprint),
+                         p384.fingerprint_long());
 
     const dqvn::crypto::RsaKeyPair rsa =
         dqvn::crypto::RsaKeyPair::load_public_key_pem(kKnownRsaPublicPem);
     CPPUNIT_ASSERT_EQUAL(std::string(kKnownRsaLongFingerprint),
                          rsa.fingerprint_long());
 
-    // The generic base renders the same string through the virtual.
-    const std::unique_ptr<dqvn::crypto::KeyPair> ed_base =
-        dqvn::crypto::KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
-    CPPUNIT_ASSERT_EQUAL(std::string(kKnownEd25519LongFingerprint),
-                         ed_base->fingerprint_long());
+    // The generic base renders the same string through the virtual for RSA
+    // and P-384.
+    const std::unique_ptr<dqvn::crypto::KeyPair> rsa_base =
+        dqvn::crypto::KeyPair::load_public_key_pem(kKnownRsaPublicPem);
+    CPPUNIT_ASSERT_EQUAL(std::string(kKnownRsaLongFingerprint),
+                         rsa_base->fingerprint_long());
 }
 
 void
@@ -403,13 +361,13 @@ KeyPairFingerprintSuite::testFingerprintIntIsFirstDigestBytes()
     // fingerprint_int() is the big-endian first 64 bits of fingerprint_bytes(),
     // for both algorithms: the integer is a view of the digest, not a separate
     // computation.
-    const dqvn::crypto::Ed25519KeyPair ed =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
-    const std::vector<uint8_t> ed_bytes = ed.fingerprint_bytes();
+    const dqvn::crypto::P384KeyPair p384 =
+        dqvn::crypto::P384KeyPair::load_public_key_pem(kKnownP384PublicPem);
+    const std::vector<uint8_t> p384_bytes = p384.fingerprint_bytes();
     uint64_t expected = 0;
     for (std::size_t i = 0; i < 8; ++i)
-        expected = (expected << 8) | ed_bytes[i];
-    CPPUNIT_ASSERT_EQUAL(expected, ed.fingerprint_int());
+        expected = (expected << 8) | p384_bytes[i];
+    CPPUNIT_ASSERT_EQUAL(expected, p384.fingerprint_int());
 
     const dqvn::crypto::RsaKeyPair rsa =
         dqvn::crypto::RsaKeyPair::load_public_key_pem(kKnownRsaPublicPem);
@@ -427,19 +385,19 @@ KeyPairFingerprintSuite::testFingerprintBytesCachedAndCopied()
     // and a copy carries the cache.  The cached value must equal the value the
     // same object computes from scratch: a fresh keypair from the same PEM is
     // compared against the one whose fingerprint was already taken.
-    const dqvn::crypto::Ed25519KeyPair key =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
+    const dqvn::crypto::P384KeyPair key =
+        dqvn::crypto::P384KeyPair::load_public_key_pem(kKnownP384PublicPem);
     const std::vector<uint8_t> first = key.fingerprint_bytes();
     const uint64_t first_int = key.fingerprint_int();
     CPPUNIT_ASSERT(key.fingerprint_bytes() == first);
     CPPUNIT_ASSERT_EQUAL(first_int, key.fingerprint_int());
 
-    const dqvn::crypto::Ed25519KeyPair copy = key;
+    const dqvn::crypto::P384KeyPair copy = key;
     CPPUNIT_ASSERT(copy.fingerprint_bytes() == first);
     CPPUNIT_ASSERT_EQUAL(first_int, copy.fingerprint_int());
 
-    const dqvn::crypto::Ed25519KeyPair fresh =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
+    const dqvn::crypto::P384KeyPair fresh =
+        dqvn::crypto::P384KeyPair::load_public_key_pem(kKnownP384PublicPem);
     CPPUNIT_ASSERT(fresh.fingerprint_bytes() == first);
     CPPUNIT_ASSERT_EQUAL(first_int, fresh.fingerprint_int());
 }
@@ -449,13 +407,13 @@ KeyPairFingerprintSuite::testFingerprintBytesFromStringRoundTrip()
 {
     // Parsing the long rendering gives the full digest back, for both fixtures
     // and for both keypairs.
-    const dqvn::crypto::Ed25519KeyPair ed =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
+    const dqvn::crypto::P384KeyPair p384 =
+        dqvn::crypto::P384KeyPair::load_public_key_pem(kKnownP384PublicPem);
     CPPUNIT_ASSERT(dqvn::crypto::KeyPair::fingerprint_bytes_from_string(
-                       ed.fingerprint_long()) == ed.fingerprint_bytes());
+                       p384.fingerprint_long()) == p384.fingerprint_bytes());
     CPPUNIT_ASSERT(dqvn::crypto::KeyPair::fingerprint_bytes_from_string(
-                       kKnownEd25519FingerprintBytesHex)
-                   == dqvn::Bytes::from_hex(kKnownEd25519FingerprintBytesHex));
+                       kKnownP384FingerprintBytesHex)
+                   == dqvn::Bytes::from_hex(kKnownP384FingerprintBytesHex));
 
     const dqvn::crypto::RsaKeyPair rsa =
         dqvn::crypto::RsaKeyPair::load_public_key_pem(kKnownRsaPublicPem);
@@ -472,13 +430,13 @@ KeyPairFingerprintSuite::testFingerprintBytesFromStringCaseAndWhitespace()
     // The parser is case-insensitive and whitespace anywhere is optional, so
     // every spelling of the same digest parses equal.
     const std::vector<uint8_t> expected =
-        dqvn::Bytes::from_hex(kKnownEd25519FingerprintBytesHex);
+        dqvn::Bytes::from_hex(kKnownP384FingerprintBytesHex);
     const std::vector<std::string> spellings = {
-        kKnownEd25519FingerprintBytesHex,
-        "183743EFCA8B1497535136D96FA5DF92FEE24AE02D6318F1F8E708BEA322F844",
-        kKnownEd25519LongFingerprint,
-        " 183743ef ca8b1497 535136d9 6fa5df92 fee24ae0 2d6318f1 f8e708be a322f844 ",
-        "\t183743efca8b1497\n535136d96fa5df92\rfee24ae02d6318f1f8e708bea322f844",
+        kKnownP384FingerprintBytesHex,
+        "B7C8C9914215754085EEC161152CEBA7640BDC4A0C69D8AE83EA2BC64D426B58",
+        kKnownP384LongFingerprint,
+        " b7c8c991 42157540 85eec161 152ceba7 640bdc4a 0c69d8ae 83ea2bc6 4d426b58 ",
+        "\tb7c8c99142157540\n85eec161152ceba7\r640bdc4a0c69d8ae83ea2bc64d426b58",
     };
     for (const std::string& s : spellings) {
         CPPUNIT_ASSERT(dqvn::crypto::KeyPair::fingerprint_bytes_from_string(s)
@@ -493,9 +451,9 @@ KeyPairFingerprintSuite::testFingerprintBytesFromStringTooShortThrows()
     // than zero-padded, including the 16-digit short form: a caller holding the
     // short fingerprint must use fingerprint_from_string() instead.
     const std::vector<std::string> too_short = {
-        "183743efca8b1497535136d96fa5df92fee24ae02d6318f1f8e708bea322f84",
-        kKnownEd25519Fingerprint,
-        "183743ef",
+        "b7c8c9914215754085eec161152ceba7640bdc4a0c69d8ae83ea2bc64d426b5",
+        kKnownP384Fingerprint,
+        "b7c8c991",
     };
     for (const std::string& s : too_short) {
         bool threw = false;
@@ -515,9 +473,9 @@ KeyPairFingerprintSuite::testFingerprintBytesFromStringTooLongThrows()
     // digits appended: a parser that only checked the prefix would accept it
     // and silently return the wrong digest.
     const std::vector<std::string> too_long = {
-        "183743efca8b1497535136d96fa5df92fee24ae02d6318f1f8e708bea322f8440",
-        std::string(kKnownEd25519FingerprintBytesHex) + "deadbeef",
-        std::string(kKnownEd25519LongFingerprint) + " 0",
+        "b7c8c9914215754085eec161152ceba7640bdc4a0c69d8ae83ea2bc64d426b580",
+        std::string(kKnownP384FingerprintBytesHex) + "deadbeef",
+        std::string(kKnownP384LongFingerprint) + " 0",
     };
     for (const std::string& s : too_long) {
         bool threw = false;
@@ -536,8 +494,8 @@ KeyPairFingerprintSuite::testFingerprintBytesFromStringNotHexThrows()
     // Every non-hex character is refused, not dropped: dropping would turn a
     // 64-digit string with a stray character into a 63-digit one and a
     // different digest.
-    const std::string base = kKnownEd25519FingerprintBytesHex;
-    const std::string long_base = kKnownEd25519LongFingerprint;
+    const std::string base = kKnownP384FingerprintBytesHex;
+    const std::string long_base = kKnownP384LongFingerprint;
     const std::vector<std::string> not_hex = {
         base.substr(0, 63) + "g",
         base.substr(0, 62) + "-" + base.substr(63),
@@ -579,21 +537,25 @@ KeyPairFingerprintSuite::testFingerprintBytesFromStringEmptyThrows()
 void
 KeyPairFingerprintSuite::testFingerprintIntMatchesRendered()
 {
-    // fingerprint() and fingerprint_int() are two views of one value, and both
-    // subclasses and the generic base agree on each.
-    const dqvn::crypto::Ed25519KeyPair ed =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
-    const std::unique_ptr<dqvn::crypto::KeyPair> ed_base =
-        dqvn::crypto::KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
-    CPPUNIT_ASSERT_EQUAL(ed.fingerprint_int(), ed_base->fingerprint_int());
-    CPPUNIT_ASSERT_EQUAL(ed.fingerprint(), ed_base->fingerprint());
+    // fingerprint() and fingerprint_int() are two views of one value, and the
+    // RSA key agrees through both the concrete class and the generic base.
+    const dqvn::crypto::P384KeyPair p384 =
+        dqvn::crypto::P384KeyPair::load_public_key_pem(kKnownP384PublicPem);
+    CPPUNIT_ASSERT_EQUAL(std::string(kKnownP384Fingerprint),
+                         p384.fingerprint());
 
-    // "1837 43ef ca8b 1497" is 0x183743efca8b1497.
-    CPPUNIT_ASSERT_EQUAL(UINT64_C(0x183743efca8b1497), ed.fingerprint_int());
+    // "b7c8 c991 4215 7540" is 0xb7c8c99142157540.
+    CPPUNIT_ASSERT_EQUAL(UINT64_C(0xb7c8c99142157540), p384.fingerprint_int());
 
     const dqvn::crypto::RsaKeyPair rsa =
         dqvn::crypto::RsaKeyPair::load_public_key_pem(kKnownRsaPublicPem);
     CPPUNIT_ASSERT_EQUAL(UINT64_C(0x680b7df7298b7c5c), rsa.fingerprint_int());
+
+    // The generic base agrees on the RSA key through the virtual.
+    const std::unique_ptr<dqvn::crypto::KeyPair> rsa_base =
+        dqvn::crypto::KeyPair::load_public_key_pem(kKnownRsaPublicPem);
+    CPPUNIT_ASSERT_EQUAL(rsa.fingerprint_int(), rsa_base->fingerprint_int());
+    CPPUNIT_ASSERT_EQUAL(rsa.fingerprint(), rsa_base->fingerprint());
 }
 
 void
@@ -602,18 +564,18 @@ KeyPairFingerprintSuite::testFingerprintFromStringRoundTrip()
     // Parsing what fingerprint() renders gives the integer fingerprint_int()
     // returns; this is the round-trip a caller does when it has a fingerprint
     // string in hand and wants a cache key.
-    const dqvn::crypto::Ed25519KeyPair ed =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
-    CPPUNIT_ASSERT_EQUAL(ed.fingerprint_int(),
-        dqvn::crypto::KeyPair::fingerprint_from_string(ed.fingerprint()));
+    const dqvn::crypto::P384KeyPair p384 =
+        dqvn::crypto::P384KeyPair::load_public_key_pem(kKnownP384PublicPem);
+    CPPUNIT_ASSERT_EQUAL(p384.fingerprint_int(),
+        dqvn::crypto::KeyPair::fingerprint_from_string(p384.fingerprint()));
 
     const dqvn::crypto::RsaKeyPair rsa =
         dqvn::crypto::RsaKeyPair::load_public_key_pem(kKnownRsaPublicPem);
     CPPUNIT_ASSERT_EQUAL(rsa.fingerprint_int(),
         dqvn::crypto::KeyPair::fingerprint_from_string(rsa.fingerprint()));
 
-    CPPUNIT_ASSERT_EQUAL(UINT64_C(0x183743efca8b1497),
-        dqvn::crypto::KeyPair::fingerprint_from_string(kKnownEd25519Fingerprint));
+    CPPUNIT_ASSERT_EQUAL(UINT64_C(0xb7c8c99142157540),
+        dqvn::crypto::KeyPair::fingerprint_from_string(kKnownP384Fingerprint));
     CPPUNIT_ASSERT_EQUAL(UINT64_C(0x680b7df7298b7c5c),
         dqvn::crypto::KeyPair::fingerprint_from_string(kKnownRsaFingerprint));
 }
@@ -623,15 +585,15 @@ KeyPairFingerprintSuite::testFingerprintFromStringCaseAndWhitespace()
 {
     // The parser is case-insensitive and whitespace anywhere is optional, so
     // every spelling of the same value parses equal.
-    const uint64_t expected = UINT64_C(0x183743efca8b1497);
+    const uint64_t expected = UINT64_C(0xb7c8c99142157540);
     const std::vector<std::string> spellings = {
-        "1837 43ef ca8b 1497",
-        "183743EF CA8B1497",
-        "183743efca8b1497",
-        "183743EFCA8B1497",
-        "18374 3efca 8b1497",
-        " 183743ef ca8b1497 ",
-        "\t183743ef\nca8b1497\r",
+        "b7c8 c991 4215 7540",
+        "B7C8C991 42157540",
+        "b7c8c99142157540",
+        "B7C8C99142157540",
+        "b7c8c 99142 157540",
+        " b7c8c991 42157540 ",
+        "\tb7c8c991\n42157540\r",
     };
     for (const std::string& s : spellings) {
         CPPUNIT_ASSERT_EQUAL(expected,
@@ -645,9 +607,9 @@ KeyPairFingerprintSuite::testFingerprintFromStringTooShortThrows()
     // The fingerprint is 64 bits: 16 hex digits.  Anything shorter is refused
     // outright rather than zero-padded, so a truncated key id fails loudly.
     const std::vector<std::string> too_short = {
-        "183743efca8b149",
-        "183743ef",
-        "1837 43ef ca8b 149",
+        "b7c8c9914215754",
+        "b7c8c991",
+        "b7c8 c991 4215 754",
     };
     for (const std::string& s : too_short) {
         bool threw = false;
@@ -667,9 +629,9 @@ KeyPairFingerprintSuite::testFingerprintFromStringTooLongThrows()
     // fingerprint with extra digits appended: a parser that only checked the
     // prefix would accept it and silently key on the wrong value.
     const std::vector<std::string> too_long = {
-        "183743efca8b14970",
-        "183743ef ca8b1497 0",
-        "183743efca8b1497deadbeef",
+        "b7c8c991421575400",
+        "b7c8c991 42157540 0",
+        "b7c8c99142157540deadbeef",
     };
     for (const std::string& s : too_long) {
         bool threw = false;
@@ -686,15 +648,15 @@ void
 KeyPairFingerprintSuite::testFingerprintFromStringNotHexThrows()
 {
     // Every non-hex character is refused, not interpreted loosely.  If it were
-    // dropped, "183743efca8b149g" would parse as the 15-digit "183743efca8b149"
+    // dropped, "b7c8c9914215754g" would parse as the 15-digit "b7c8c9914215754"
     // -- a different key's prefix.
     const std::vector<std::string> not_hex = {
-        "183743efca8b149g",
-        "183743efca8b149 ",
-        "183743ef-ca8b1497",
-        "183743ef:ca8b1497",
-        "183743efca8b1497z",
-        "1837-43efca8b1497",
+        "b7c8c9914215754g",
+        "b7c8c9914215754 ",
+        "b7c8c991-42157540",
+        "b7c8c991:42157540",
+        "b7c8c99142157540z",
+        "b7c8-c99142157540",
     };
     for (const std::string& s : not_hex) {
         bool threw = false;
@@ -748,10 +710,10 @@ KeyPairFingerprintSuite::testFingerprintFromStringValueMatchesKey()
     // The parser is the inverse of fingerprint(): for a key whose private half
     // is at hand as well as one that is public-only, the parsed value equals
     // the key's own fingerprint_int().
-    const dqvn::crypto::Ed25519KeyPair ed =
-        dqvn::crypto::Ed25519KeyPair::load_private_key_pem(kKnownEd25519PrivatePem);
-    CPPUNIT_ASSERT_EQUAL(ed.fingerprint_int(),
-        dqvn::crypto::KeyPair::fingerprint_from_string(ed.fingerprint()));
+    const dqvn::crypto::P384KeyPair p384 =
+        dqvn::crypto::P384KeyPair::load_private_key_pem(kKnownP384PrivatePem);
+    CPPUNIT_ASSERT_EQUAL(p384.fingerprint_int(),
+        dqvn::crypto::KeyPair::fingerprint_from_string(p384.fingerprint()));
 
     const dqvn::crypto::RsaKeyPair rsa =
         dqvn::crypto::RsaKeyPair::load_private_key_pem(kKnownRsaPrivatePem);
@@ -765,11 +727,11 @@ KeyPairFingerprintSuite::testFingerprintDiffersByAlgorithm()
     // The two fixtures are different keys of different algorithms, so their
     // fingerprints differ; this also pins that the value is not a truncated raw
     // key (which would make an RSA fingerprint the first eight modulus bytes).
-    const dqvn::crypto::Ed25519KeyPair ed =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
+    const dqvn::crypto::P384KeyPair p384 =
+        dqvn::crypto::P384KeyPair::load_public_key_pem(kKnownP384PublicPem);
     const dqvn::crypto::RsaKeyPair rsa =
         dqvn::crypto::RsaKeyPair::load_public_key_pem(kKnownRsaPublicPem);
-    CPPUNIT_ASSERT(ed.fingerprint_int() != rsa.fingerprint_int());
+    CPPUNIT_ASSERT(p384.fingerprint_int() != rsa.fingerprint_int());
 
     // The RSA fingerprint is not the first eight bytes of the modulus
     // (B121F398 33B931F7), which a raw truncation would return.
@@ -781,8 +743,8 @@ void
 KeyPairFingerprintSuite::testFingerprintDiffersByKey()
 {
     // Two fresh keys of the same algorithm fingerprint differently.
-    const dqvn::crypto::Ed25519KeyPair first = dqvn::crypto::Ed25519KeyPair::generate();
-    const dqvn::crypto::Ed25519KeyPair second = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair first = dqvn::crypto::P384KeyPair::generate();
+    const dqvn::crypto::P384KeyPair second = dqvn::crypto::P384KeyPair::generate();
     CPPUNIT_ASSERT(first.public_key() != second.public_key());
     CPPUNIT_ASSERT(first.fingerprint_int() != second.fingerprint_int());
     CPPUNIT_ASSERT(first.fingerprint() != second.fingerprint());
@@ -794,16 +756,16 @@ KeyPairFingerprintSuite::testGeneratedKeysFingerprintConsistently()
     // A generated keypair, its public half reloaded from the PEM, and its
     // public half rebuilt from raw bytes all agree, for both algorithms.  This
     // drives the real construction paths rather than the fixtures.
-    const dqvn::crypto::Ed25519KeyPair ed = dqvn::crypto::Ed25519KeyPair::generate();
-    const dqvn::crypto::Ed25519KeyPair ed_reloaded =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(ed.public_key_pem());
-    CPPUNIT_ASSERT_EQUAL(ed.fingerprint(), ed_reloaded.fingerprint());
-    CPPUNIT_ASSERT_EQUAL(ed.fingerprint_long(), ed_reloaded.fingerprint_long());
-    CPPUNIT_ASSERT_EQUAL(ed.fingerprint_int(), ed_reloaded.fingerprint_int());
-    CPPUNIT_ASSERT(ed.fingerprint_bytes() == ed_reloaded.fingerprint_bytes());
-    CPPUNIT_ASSERT_EQUAL(std::size_t(32), ed.fingerprint_bytes().size());
+    const dqvn::crypto::P384KeyPair p384 = dqvn::crypto::P384KeyPair::generate();
+    const dqvn::crypto::P384KeyPair p384_reloaded =
+        dqvn::crypto::P384KeyPair::load_public_key_pem(p384.public_key_pem());
+    CPPUNIT_ASSERT_EQUAL(p384.fingerprint(), p384_reloaded.fingerprint());
+    CPPUNIT_ASSERT_EQUAL(p384.fingerprint_long(), p384_reloaded.fingerprint_long());
+    CPPUNIT_ASSERT_EQUAL(p384.fingerprint_int(), p384_reloaded.fingerprint_int());
+    CPPUNIT_ASSERT(p384.fingerprint_bytes() == p384_reloaded.fingerprint_bytes());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(32), p384.fingerprint_bytes().size());
     CPPUNIT_ASSERT(dqvn::crypto::KeyPair::fingerprint_bytes_from_string(
-                       ed.fingerprint_long()) == ed.fingerprint_bytes());
+                       p384.fingerprint_long()) == p384.fingerprint_bytes());
 
     const dqvn::crypto::RsaKeyPair rsa = dqvn::crypto::RsaKeyPair::generate(2048);
     const dqvn::crypto::RsaKeyPair rsa_reloaded =
@@ -817,8 +779,8 @@ KeyPairFingerprintSuite::testGeneratedKeysFingerprintConsistently()
                        rsa.fingerprint_long()) == rsa.fingerprint_bytes());
 
     // A generated key and the fixture key must not share a digest.
-    CPPUNIT_ASSERT(ed.fingerprint_bytes()
-                   != dqvn::Bytes::from_hex(kKnownEd25519FingerprintBytesHex));
+    CPPUNIT_ASSERT(p384.fingerprint_bytes()
+                   != dqvn::Bytes::from_hex(kKnownP384FingerprintBytesHex));
 }
 void
 KeyPairFingerprintSuite::testFingerprintWireKnownVectors()
@@ -827,12 +789,12 @@ KeyPairFingerprintSuite::testFingerprintWireKnownVectors()
     // 32-byte digest fingerprint_bytes() returns: 43 characters, the form the
     // protocol's publicKeyFingerprint fields carry.  These are the known
     // fixtures' digests, encoded independently with a base64url encoder.
-    const dqvn::crypto::Ed25519KeyPair ed =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
-    CPPUNIT_ASSERT_EQUAL(std::string(kKnownEd25519WireFingerprint),
-                         ed.fingerprint_wire());
-    CPPUNIT_ASSERT_EQUAL(std::size_t(43), ed.fingerprint_wire().size());
-    CPPUNIT_ASSERT(dqvn::Base64::decode(ed.fingerprint_wire()) == ed.fingerprint_bytes());
+    const dqvn::crypto::P384KeyPair p384 =
+        dqvn::crypto::P384KeyPair::load_public_key_pem(kKnownP384PublicPem);
+    CPPUNIT_ASSERT_EQUAL(std::string(kKnownP384WireFingerprint),
+                         p384.fingerprint_wire());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(43), p384.fingerprint_wire().size());
+    CPPUNIT_ASSERT(dqvn::Base64::decode(p384.fingerprint_wire()) == p384.fingerprint_bytes());
 
     const dqvn::crypto::RsaKeyPair rsa =
         dqvn::crypto::RsaKeyPair::load_public_key_pem(kKnownRsaPublicPem);
@@ -847,17 +809,17 @@ KeyPairFingerprintSuite::testFingerprintWireRoundTrip()
 {
     // fingerprint_bytes_from_wire() is the inverse of fingerprint_wire(), for
     // both algorithms and for a freshly generated key.
-    const dqvn::crypto::Ed25519KeyPair ed =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
+    const dqvn::crypto::P384KeyPair p384 =
+        dqvn::crypto::P384KeyPair::load_public_key_pem(kKnownP384PublicPem);
     CPPUNIT_ASSERT(dqvn::crypto::KeyPair::fingerprint_bytes_from_wire(
-                       ed.fingerprint_wire()) == ed.fingerprint_bytes());
+                       p384.fingerprint_wire()) == p384.fingerprint_bytes());
 
     const dqvn::crypto::RsaKeyPair rsa = dqvn::crypto::RsaKeyPair::generate(2048);
     CPPUNIT_ASSERT(dqvn::crypto::KeyPair::fingerprint_bytes_from_wire(
                        rsa.fingerprint_wire()) == rsa.fingerprint_bytes());
 
-    const dqvn::crypto::Ed25519KeyPair fresh =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair fresh =
+        dqvn::crypto::P384KeyPair::generate();
     CPPUNIT_ASSERT(dqvn::crypto::KeyPair::fingerprint_bytes_from_wire(
                        fresh.fingerprint_wire()) == fresh.fingerprint_bytes());
 }

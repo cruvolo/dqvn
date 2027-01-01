@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -283,8 +283,8 @@ public:
         // The second client uses its own throwaway key, so the two established
         // connections are distinct in identity as well as in id.
         const auto second_key =
-            std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-                dqvn::crypto::Ed25519KeyPair::generate());
+            std::make_shared<dqvn::crypto::P384KeyPair>(
+                dqvn::crypto::P384KeyPair::generate());
 
         TcpClient first(AF_INET, kTestPort);
         CPPUNIT_ASSERT_MESSAGE("the node's hello did not arrive",

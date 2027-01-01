@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -289,7 +289,7 @@ OutboundHandshakeSuite::testPubkeyMismatchSendsErrorV1()
     // Generate two keypairs:
     //   key A -- the server uses this to sign and publish the hello
     //   key B -- stored in the PeerCache as the previously-seen key (TOFU)
-    auto wrong_kp = crypto::Ed25519KeyPair::generate();    // key B
+    auto wrong_kp = crypto::P384KeyPair::generate();    // key B
 
     ComponentState server_state = make_state("N_testpeer1");   // key A
 
@@ -872,7 +872,7 @@ OutboundHandshakeSuite::testKnownIdWithDifferentKeyRefused()
     // peer cannot be that node wherever it answers from: the hello is refused
     // with ERR_NODE_AUTH_FAIL and nothing from it is recorded for the address.
     LoopbackListener listener;
-    const auto other_kp = crypto::Ed25519KeyPair::generate();
+    const auto other_kp = crypto::P384KeyPair::generate();
     ComponentState server_state = make_state("N_peerknownal1");
 
     std::atomic<bool> error_ok(false);
@@ -1473,7 +1473,7 @@ OutboundHandshakeSuite::testHelloSignatureMismatchSendsErrorV1()
     // answers with error_v1 carrying ERR_SIGNATURE_MISMATCH before closing,
     // and the error names the hello it refuses.
     LoopbackListener listener;
-    const auto other_kp = crypto::Ed25519KeyPair::generate();
+    const auto other_kp = crypto::P384KeyPair::generate();
     ComponentState server_state = make_state("N_peersigbad1");
     std::string hello_msg_id;
     HelloReply reply;
@@ -1574,10 +1574,10 @@ OutboundHandshakeSuite::testHelloMalformedPublicKeySendsErrorV1()
 {
     using namespace dqvn;
 
-    // A publicKey that is present but is not a parseable Ed25519 PEM is the
+    // A publicKey that is present but is not a parseable P-384 PEM is the
     // same refusal as an empty one: the payload, not the protocol, is at
     // fault, and the loader's std::runtime_error must not escape the read
-    // handler.  Ed25519 is the only identity algorithm, so a truncated or
+    // handler.  P-384 is the only identity algorithm, so a truncated or
     // corrupted PEM is refused rather than tried as another key type.
     LoopbackListener listener;
     ComponentState server_state = make_state("N_peergarbagekey1");
@@ -1613,7 +1613,7 @@ OutboundHandshakeSuite::testHelloMalformedPublicKeySendsErrorV1()
         log.find("[108]") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal names the unparseable publicKey: " + log,
-        log.find("not a valid Ed25519 public key PEM") != std::string::npos);
+        log.find("not a valid P-384 public key PEM") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE("the manager answered the refused hello",
                            reply.received);
     CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.msg_type);
@@ -1631,10 +1631,10 @@ OutboundHandshakeSuite::testHelloRsaPublicKeySendsErrorV1()
 {
     using namespace dqvn;
 
-    // A well-formed RSA SubjectPublicKeyInfo PEM is not an Ed25519 PEM, and RSA
+    // A well-formed RSA SubjectPublicKeyInfo PEM is not a P-384 PEM, and RSA
     // is for LoTW certificates only, never an identity key.  The dialer's
     // algorithm-agnostic loader can read it (task 33 moved the hello load off
-    // the Ed25519-only loader), so the refusal must come from the shared
+    // the identity-only loader), so the refusal must come from the shared
     // identity-algorithm rule the payload validator also applies, not from the
     // loader failing to parse the body.  The report is still 108 and the detail
     // still names the rule, exactly as before the refactor.

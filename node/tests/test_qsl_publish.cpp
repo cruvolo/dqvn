@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -29,7 +29,7 @@
 #include <QslRecordStore.h>
 #include <Qso.h>
 #include <Util.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 
 #include <nlohmann/json.hpp>
 
@@ -42,7 +42,7 @@ using namespace dqvn_node_test;
 namespace
 {
 
-using Ed25519KeyPair = dqvn::crypto::Ed25519KeyPair;
+using P384KeyPair = dqvn::crypto::P384KeyPair;
 
 std::string
 sign_text(const dqvn::crypto::KeyPair& key, const std::string& text)
@@ -117,7 +117,7 @@ make_record(const dqvn::crypto::KeyPair& node_key,
                                           true,
                                           qsl_signature_published));
     if (with_peer_signature) {
-        const Ed25519KeyPair peer_key = Ed25519KeyPair::generate();
+        const P384KeyPair peer_key = P384KeyPair::generate();
         record.signedBy.push_back(make_signer(peer_key,
                                               "N_peernode1",
                                               record.rawQsl,
@@ -135,7 +135,7 @@ make_record(const dqvn::crypto::KeyPair& node_key,
                                                        true,
                                                        advisory_signature_published));
         if (with_peer_signature) {
-            const Ed25519KeyPair peer_key = Ed25519KeyPair::generate();
+            const P384KeyPair peer_key = P384KeyPair::generate();
             advisory_record.signedBy.push_back(make_signer(peer_key,
                                                            "N_peernode1",
                                                            text,
@@ -147,10 +147,10 @@ make_record(const dqvn::crypto::KeyPair& node_key,
     return record;
 }
 
-std::shared_ptr<Ed25519KeyPair>
+std::shared_ptr<P384KeyPair>
 make_shared_key()
 {
-    return std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    return std::make_shared<P384KeyPair>(P384KeyPair::generate());
 }
 
 struct RecordingSender
@@ -176,7 +176,7 @@ decode_payload(const std::string& frame)
 }
 
 std::string
-make_callsign_key_frame(const Ed25519KeyPair& signing_key)
+make_callsign_key_frame(const P384KeyPair& signing_key)
 {
     dqvn::ComponentState client(kTestClientId);
     client.set_keypair(test_keypair());
@@ -243,7 +243,7 @@ PeerJoinResult
 join_node_peer(TcpClient& peer,
                NodeProcess& proc,
                const std::string& peer_id,
-               const std::shared_ptr<Ed25519KeyPair>& peer_key,
+               const std::shared_ptr<P384KeyPair>& peer_key,
                std::size_t established_before)
 {
     const std::string hello = peer.recv_line_raw(3000);
@@ -335,7 +335,7 @@ QslPublisherSuite::tearDown()
 void
 QslPublisherSuite::testBuildPayloadOnlyLocalAttestations()
 {
-    const std::shared_ptr<Ed25519KeyPair> node_key = make_shared_key();
+    const std::shared_ptr<P384KeyPair> node_key = make_shared_key();
     const dqvn::QslRecord record =
         make_record(*node_key, "N_pubnode1", true, true, false, false);
     std::string error;
@@ -373,7 +373,7 @@ QslPublisherSuite::testBuildPayloadOnlyLocalAttestations()
 void
 QslPublisherSuite::testPublishMarksPublishedAndSuppressesDuplicate()
 {
-    const std::shared_ptr<Ed25519KeyPair> node_key = make_shared_key();
+    const std::shared_ptr<P384KeyPair> node_key = make_shared_key();
     dqvn::ComponentState node("N_pubnode1");
     node.set_keypair(node_key);
     dqvn::QslRecordStore qsls(qsls_dir().string());
@@ -428,7 +428,7 @@ QslPublisherSuite::testPublishMarksPublishedAndSuppressesDuplicate()
 void
 QslPublisherSuite::testNoPeersAndFailureRetry()
 {
-    const std::shared_ptr<Ed25519KeyPair> node_key = make_shared_key();
+    const std::shared_ptr<P384KeyPair> node_key = make_shared_key();
     dqvn::ComponentState node("N_pubnode1");
     node.set_keypair(node_key);
     dqvn::QslRecordStore qsls(qsls_dir().string());
@@ -478,7 +478,7 @@ QslPublisherSuite::testNoPeersAndFailureRetry()
 void
 QslPublisherSuite::testStartupQueueUnpublishedAndAdvisoryOnly()
 {
-    const std::shared_ptr<Ed25519KeyPair> node_key = make_shared_key();
+    const std::shared_ptr<P384KeyPair> node_key = make_shared_key();
     dqvn::ComponentState node("N_pubnode1");
     node.set_keypair(node_key);
     dqvn::QslRecordStore qsls(qsls_dir().string());
@@ -505,7 +505,7 @@ QslPublisherSuite::testStartupQueueUnpublishedAndAdvisoryOnly()
 void
 QslPublisherSuite::testBuildRejectsRecordWithoutVerifiedLocalSignature()
 {
-    const std::shared_ptr<Ed25519KeyPair> node_key = make_shared_key();
+    const std::shared_ptr<P384KeyPair> node_key = make_shared_key();
     dqvn::QslRecord record =
         make_record(*node_key, "N_pubnode1", false, false, false, false);
     record.signedBy[0].local = false;
@@ -548,7 +548,7 @@ NodeQslPublishSuite::testSubmissionsPublishOneQslBroadcast()
     CPPUNIT_ASSERT(proc.wait_for_output(
         " port " + std::to_string(kTestPort), 3000));
 
-    const std::shared_ptr<Ed25519KeyPair> peer_key = make_shared_key();
+    const std::shared_ptr<P384KeyPair> peer_key = make_shared_key();
     TcpClient peer(AF_INET, kTestPort);
     const PeerJoinResult joined =
         join_node_peer(peer, proc, "N_peer1", peer_key, 0);
@@ -559,9 +559,9 @@ NodeQslPublishSuite::testSubmissionsPublishOneQslBroadcast()
     CPPUNIT_ASSERT(wait_for_output_count(
         proc, "hello_wait -> established", 2, 3000));
 
-    const Ed25519KeyPair key1 = Ed25519KeyPair::generate();
-    const Ed25519KeyPair key2 = Ed25519KeyPair::generate();
-    for (const Ed25519KeyPair* key : {&key1, &key2}) {
+    const P384KeyPair key1 = P384KeyPair::generate();
+    const P384KeyPair key2 = P384KeyPair::generate();
+    for (const P384KeyPair* key : {&key1, &key2}) {
         client.send_all(make_callsign_key_frame(*key));
         CPPUNIT_ASSERT(proc.wait_for_output(
             "callsign signing key " + key->fingerprint_wire() + " from "
@@ -639,7 +639,7 @@ NodeQslPublishSuite::testUnpublishedRecordPublishedAfterRestart()
 {
     TempConfigHome home;
     const std::string config_path = write_qsl_config(home);
-    const std::shared_ptr<Ed25519KeyPair> node_key = make_shared_key();
+    const std::shared_ptr<P384KeyPair> node_key = make_shared_key();
     const std::string node_id = "N_pubnode1";
 
     nlohmann::json config = nlohmann::json::parse(read_file(config_path));
@@ -660,7 +660,7 @@ NodeQslPublishSuite::testUnpublishedRecordPublishedAfterRestart()
     CPPUNIT_ASSERT(proc.wait_for_output(
         " port " + std::to_string(kTestPort), 3000));
 
-    const std::shared_ptr<Ed25519KeyPair> peer_key = make_shared_key();
+    const std::shared_ptr<P384KeyPair> peer_key = make_shared_key();
     TcpClient peer(AF_INET, kTestPort);
     const PeerJoinResult joined =
         join_node_peer(peer, proc, "N_peer1", peer_key, 0);
@@ -678,7 +678,7 @@ NodeQslPublishSuite::testUnpublishedRecordPublishedAfterRestart()
 void
 QslPublisherSuite::testBuildEnforcesMaxSignatures()
 {
-    const std::shared_ptr<Ed25519KeyPair> node_key = make_shared_key();
+    const std::shared_ptr<P384KeyPair> node_key = make_shared_key();
     const dqvn::QslRecord record =
         make_record(*node_key, "N_pubnode1", false, true, false, false);
     std::string error;

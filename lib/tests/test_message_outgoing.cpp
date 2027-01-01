@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -25,7 +25,7 @@
 #include "Message.h"
 #include "ProtocolErrors.h"
 
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 #include "crypto/Sha256.h"
 
 #include <nlohmann/json.hpp>
@@ -466,8 +466,8 @@ MessageOutgoingSuite::testSignatureRules()
         // A well-formed signature over the same bytes, but made with a key
         // that is not this component's, must be refused.
         dqvn::Message msg = make_ping_message(state);
-        const dqvn::crypto::Ed25519KeyPair other =
-            dqvn::crypto::Ed25519KeyPair::generate();
+        const dqvn::crypto::P384KeyPair other =
+            dqvn::crypto::P384KeyPair::generate();
         resign_with(msg, other);
         expect_outgoing_error(dqvn::ERR_SIGNATURE_MISMATCH, msg, state.id(),
                               state.keypair().get(), "signature from another key");
@@ -596,7 +596,7 @@ MessageOutgoingSuite::testRelayedSignaturePresenceAndVerification()
 
     // A non-empty but wrong signature fails when the key is known...
     relayed.header_mutable().signature = dqvn::Base64::encode_urlsafe(
-        std::vector<uint8_t>(64, 0x00));
+        std::vector<uint8_t>(96, 0x00));
     expect_outgoing_error(dqvn::ERR_SIGNATURE_MISMATCH, relayed, "N_local",
                           origin.keypair().get(), "relayed bad signature");
 

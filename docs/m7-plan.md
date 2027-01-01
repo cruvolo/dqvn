@@ -200,7 +200,7 @@ Two rules shape the plan:
   client catch-up.  `protocol.md` defines `callsignSigningKey_v1`, `qsoSubmission_v1`
   and `qsl_v1`; the QSL advisory mechanism already signs canonical advisory objects over
   `wire qsl id + "|" + canonical advisory`, which the `trust_report` advisory can use.
-- Client keys: `CallsignKeyStore` stores one Ed25519 callsign signing key per callsign,
+- Client keys: `CallsignKeyStore` stores one P-384 callsign signing key per callsign,
   owner-only, refusing non-identity algorithms.  There is no separate LoTW keystore yet.
 - QSO input: `Qso` normalizes callsigns, bands, modes and satellite names, carries
   `their_band`/`their_mode`/`sat`, and builds the eight-field match string.  M5 DQ14
@@ -261,7 +261,7 @@ the encrypted `qsoSubmission_v1` plaintext as `attestation` plus `attestationSig
 encrypted payload's callsign signature covers it and its leaf `AROcallsign` binds to
 `my_call`.  It is decrypted and used only to validate a match and construct/label a QSL.
 It is not a QSO signature and does not make the RSA key a DQVN identity or callsign
-signing key.  The callsign signing key remains Ed25519.
+signing key.  The callsign signing key remains P-384.
 
 A **trust report advisory** is a M6-style advisory with `"reason": "trust_report"`,
 `sides` matching `qsl.call1`/`call2`, and a parallel `trust` array whose per-side values
@@ -284,7 +284,7 @@ indexed by serial with no age-out; `Unknown` results are not cached.
 strips whitespace and uppercases; portable suffixes remain part of the comparison.  A
 QSO date is used only against the LoTW QSO window, never as an X.509 validation time.
 
-A **callsign signing key** is the Ed25519 key in `CallsignKeyStore` used to sign
+A **callsign signing key** is the P-384 key in `CallsignKeyStore` used to sign
 `qsoSubmission_v1` payloads.  A **LoTW key** is the RSA private key imported from tqsl
 material and used only to sign DQVN attestations.  The client LoTW keystore stores the
 decrypted RSA key, leaf certificate and CA certificate as separate PEM files per DQ35;
@@ -319,7 +319,7 @@ Invariants:
 - Leaf `AROcallsign` must match the QSO `my_call` after stripping whitespace and
   uppercasing, with no added or removed portable prefix/suffix.  QSO `utc_date` must lie
   in the leaf's inclusive QSO window; `dxccEntity` matches when present.
-- A LoTW RSA key never replaces the Ed25519 callsign signing key, never signs a
+- A LoTW RSA key never replaces the P-384 callsign signing key, never signs a
   `qsoSubmission_v1`, and never uses SHA-1 for a DQVN attestation.
 - Private keys and passphrases are never logged, printed, echoed, copied into test
   fixtures, or written with permissive permissions.  The client LoTW keystore keeps the
@@ -1027,7 +1027,7 @@ M7; existing issues and newly filed issue numbers are shown in the task heading.
   duplicate/orphan/pending/deleted reporting, no secret output; tests.
 - **T79 (#143, DQ29, DQ34, DQ35, T75, T76, T78, M):** Client attestation creation and
   automatic attachment to QSO submissions whenever a valid LoTW key exists for the
-  current Ed25519 callsign signing key (one valid key at a time), new revision on
+  current P-384 callsign signing key (one valid key at a time), new revision on
   attestation/superseding key change, key distribution ordering; tests.
 - **T80 (#144, DQ33, DQ34, DQ36, T76, T77, S):** Protocol/config/docs updates:
   `protocol.md` QSO payload attestation fields (no fingerprint, canonicalization,

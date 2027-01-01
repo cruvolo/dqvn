@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -7,7 +7,7 @@
 #include "Base64.h"
 #include "Bytes.h"
 #include "Util.h"
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 #include "crypto/RsaKeyPair.h"
 #include "crypto/Sha256.h"
 #include "crypto/X509Certificate.h"
@@ -137,7 +137,11 @@ namespace dqvn::crypto
                 try {
                     source->value = (*source->callback)();
                 } catch (...) {
+                    // Record the exception and mark the source resolved so a
+                    // retry by libcrypto does not invoke the callback again:
+                    // the documented contract is at most one call per load.
                     source->callback_exception = std::current_exception();
+                    source->resolved = true;
                     return -1;
                 }
                 source->resolved = true;
@@ -190,9 +194,9 @@ namespace dqvn::crypto
         }
 
         // The algorithm libcrypto reports for a parsed key, for error
-        // messages: the short name ("ED25519", "RSA", "X25519"), or the
-        // numeric type id when there is none (EVP_PKEY_id() returns -1 for a
-        // type it does not know).
+        // messages: the short name ("RSA", "EC", "X25519"), or the numeric type
+        // id when there is none (EVP_PKEY_id() returns -1 for a type it does
+        // not know).
         std::string
         key_algorithm_name(int id)
         {
@@ -233,34 +237,40 @@ namespace dqvn::crypto
 
         // Convert a parsed private EVP_PKEY into the matching KeyPair
         // subclass.  RSA keys go through RsaKeyPair's DER constructor, which
-        // enforces the 1024..4096-bit ingest range; Ed25519 keys are passed to
-        // the raw-key constructor, which validates the 32-byte length.
+        // enforces the 1024..4096-bit ingest range; EC keys go through
+        // P384KeyPair's DER constructor, which pins the curve to secp384r1
+        // and rejects every other curve.  Other algorithms are unsupported.
         std::unique_ptr<KeyPair>
         key_pair_from_private_pkey(EVP_PKEY* pkey)
         {
             const int id = EVP_PKEY_id(pkey);
-            if (id == EVP_PKEY_ED25519) {
-                std::size_t len = 0;
-                if (EVP_PKEY_get_raw_private_key(pkey, nullptr, &len) <= 0) {
+            if (id == EVP_PKEY_EC) {
+                unsigned char* der = nullptr;
+                const int len = i2d_PrivateKey(pkey, &der);
+                if (len <= 0 || der == nullptr) {
+                    if (der != nullptr)
+                        OPENSSL_free(der);
                     EVP_PKEY_free(pkey);
                     throw std::runtime_error(KeyPair::openssl_error(
-                        "crypto::KeyPair: query raw private key length failed"));
+                        "crypto::KeyPair: i2d_PrivateKey failed"));
                 }
-                std::vector<uint8_t> raw(len);
-                if (EVP_PKEY_get_raw_private_key(pkey, raw.data(), &len) <= 0) {
+                std::vector<uint8_t> priv;
+                try {
+                    priv.assign(der, der + len);
+                } catch (...) {
+                    OPENSSL_free(der);
                     EVP_PKEY_free(pkey);
-                    throw std::runtime_error(KeyPair::openssl_error(
-                        "crypto::KeyPair: extract raw private key failed"));
+                    throw;
                 }
-                raw.resize(len);
+                OPENSSL_free(der);
                 EVP_PKEY_free(pkey);
                 try {
                     std::unique_ptr<KeyPair> key =
-                        std::make_unique<Ed25519KeyPair>(raw);
-                    cleanse_bytes(raw);
+                        std::make_unique<P384KeyPair>(priv);
+                    cleanse_bytes(priv);
                     return key;
                 } catch (...) {
-                    cleanse_bytes(raw);
+                    cleanse_bytes(priv);
                     throw;
                 }
             }
@@ -290,26 +300,7 @@ namespace dqvn::crypto
             EVP_PKEY_free(pkey);
             throw std::invalid_argument(
                 "crypto::KeyPair::load_private_key_pem: unsupported key algorithm "
-                + key_algorithm_name(id) + " (supported: ed25519, rsa)");
-        }
-
-        // Extract a raw Ed25519 public key from a parsed EVP_PKEY for generic
-        // SPKI dispatch.
-        std::vector<uint8_t>
-        raw_ed25519_public_key(EVP_PKEY* pkey)
-        {
-            std::size_t len = 0;
-            if (EVP_PKEY_get_raw_public_key(pkey, nullptr, &len) <= 0) {
-                throw std::runtime_error(KeyPair::openssl_error(
-                    "crypto::KeyPair: query raw public key length failed"));
-            }
-            std::vector<uint8_t> raw(len);
-            if (EVP_PKEY_get_raw_public_key(pkey, raw.data(), &len) <= 0) {
-                throw std::runtime_error(KeyPair::openssl_error(
-                    "crypto::KeyPair: extract raw public key failed"));
-            }
-            raw.resize(len);
-            return raw;
+                + key_algorithm_name(id) + " (supported: p384, rsa)");
         }
 
         // The SHA-256 digest size in bytes (the full fingerprint), and the number of
@@ -528,16 +519,16 @@ namespace dqvn::crypto
         EVP_PKEY_free(pkey);
 
         switch (id) {
-        case EVP_PKEY_ED25519:
-            return std::make_unique<Ed25519KeyPair>(
-                Ed25519KeyPair::load_public_key_pem(pem));
+        case EVP_PKEY_EC:
+            return std::make_unique<P384KeyPair>(
+                P384KeyPair::load_public_key_pem(pem));
         case EVP_PKEY_RSA:
             return std::make_unique<RsaKeyPair>(
                 RsaKeyPair::load_public_key_pem(pem));
         default:
             throw std::invalid_argument(
                 "crypto::KeyPair::load_public_key_pem: unsupported key algorithm "
-                + key_algorithm_name(id) + " (supported: ed25519, rsa)");
+                + key_algorithm_name(id) + " (supported: p384, rsa)");
         }
     }
 
@@ -549,16 +540,16 @@ namespace dqvn::crypto
         EVP_PKEY_free(pkey);
 
         switch (id) {
-        case EVP_PKEY_ED25519:
-            return std::make_unique<Ed25519KeyPair>(
-                Ed25519KeyPair::load_private_key_pem(pem));
+        case EVP_PKEY_EC:
+            return std::make_unique<P384KeyPair>(
+                P384KeyPair::load_private_key_pem(pem));
         case EVP_PKEY_RSA:
             return std::make_unique<RsaKeyPair>(
                 RsaKeyPair::load_private_key_pem(pem));
         default:
             throw std::invalid_argument(
                 "crypto::KeyPair::load_private_key_pem: unsupported key algorithm "
-                + key_algorithm_name(id) + " (supported: ed25519, rsa)");
+                + key_algorithm_name(id) + " (supported: p384, rsa)");
         }
     }
 
@@ -635,19 +626,6 @@ namespace dqvn::crypto
         }
         const bool trailing = (p != spki_der.data() + spki_der.size());
         const int id = EVP_PKEY_id(pkey);
-        if (!trailing && id == EVP_PKEY_ED25519) {
-            try {
-                std::vector<uint8_t> raw = raw_ed25519_public_key(pkey);
-                EVP_PKEY_free(pkey);
-                pkey = nullptr;
-                return std::make_unique<Ed25519KeyPair>(
-                    Ed25519KeyPair::from_public_key(raw));
-            } catch (...) {
-                if (pkey != nullptr)
-                    EVP_PKEY_free(pkey);
-                throw;
-            }
-        }
         EVP_PKEY_free(pkey);
         pkey = nullptr;
         if (trailing) {
@@ -656,13 +634,16 @@ namespace dqvn::crypto
                 "SPKI DER");
         }
         switch (id) {
+        case EVP_PKEY_EC:
+            return std::make_unique<P384KeyPair>(
+                P384KeyPair::from_public_key(spki_der));
         case EVP_PKEY_RSA:
             return std::make_unique<RsaKeyPair>(
                 RsaKeyPair::from_public_key(spki_der));
         default:
             throw std::invalid_argument(
                 "crypto::KeyPair::from_public_key_spki: unsupported key algorithm "
-                + key_algorithm_name(id) + " (supported: ed25519, rsa)");
+                + key_algorithm_name(id) + " (supported: p384, rsa)");
         }
     }
 
@@ -685,8 +666,7 @@ namespace dqvn::crypto
             throw std::runtime_error(openssl_error("crypto::KeyPair: EVP_MD_CTX_new failed"));
 
         try {
-            // A null md selects a digest-free scheme (Ed25519); RSA passes
-            // EVP_sha256().
+            // RSA passes EVP_sha256() and P-384 passes EVP_sha384().
             if (EVP_DigestSignInit(ctx, nullptr, md, nullptr, pkey) <= 0)
                 throw std::runtime_error(openssl_error("crypto::KeyPair: EVP_DigestSignInit failed"));
 

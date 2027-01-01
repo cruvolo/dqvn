@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -685,17 +685,17 @@ invalid_msg_id_detail(const std::string& value)
 // and a peer that later presents the real key for that fingerprint would be
 // rejected, or worse, a forged fingerprint would shadow a real key.
 //
-// Ed25519 is the only identity algorithm: node keys, client keys, and callsign
-// keys are all Ed25519 SPKI PEMs.  RSA keys exist for LoTW certificates only
+// P-384 is the only identity algorithm: node keys, client keys, and callsign
+// keys are all P-384 SPKI PEMs.  RSA keys exist for LoTW certificates only
 // and are never an identity key, so an RSA PEM here is as invalid as an empty
 // one.  The check parses with the algorithm-agnostic loader the handshake uses
 // and tests the parsed key's algorithm() against crypto::kIdentityAlgorithm,
 // the shared value that says what may be an identity key, so validation cannot
 // accept an algorithm that the signature check would later refuse (task 33).
 // The loader throws std::invalid_argument for an algorithm it does not
-// implement and std::runtime_error for a PEM libcrypto cannot parse at all; a
-// well-formed PEM of another implemented algorithm (RSA) parses and is refused
-// by the algorithm test instead.
+// implement and std::runtime_error for a PEM libcrypto cannot parse at
+// all; a well-formed PEM of another implemented algorithm (RSA) parses and is
+// refused by the algorithm test instead.
 //
 // Returns an empty string when the pair is consistent.
 std::string
@@ -708,16 +708,16 @@ invalid_public_key_fingerprint_detail(const char* msg_type,
     const std::string field = std::string(msg_type) + ": " + key_field;
     if (pem.empty())
         return field + " is empty";
-    const std::string rule = " (Ed25519 is the only identity algorithm; RSA is "
+    const std::string rule = " (P-384 is the only identity algorithm; RSA is "
                              "for LoTW certificates only): ";
     std::unique_ptr<crypto::KeyPair> key;
     try {
         key = crypto::KeyPair::load_public_key_pem(pem);
     } catch (const std::exception& e) {
-        return field + " is not a valid Ed25519 public key PEM" + rule + e.what();
+        return field + " is not a valid P-384 public key PEM" + rule + e.what();
     }
     if (key->algorithm() != crypto::kIdentityAlgorithm)
-        return field + " is not a valid Ed25519 public key PEM" + rule
+        return field + " is not a valid P-384 public key PEM" + rule
                + "the key is a " + key->algorithm() + " key";
 
     const std::string fp_field =
@@ -1667,13 +1667,13 @@ validate_qso_submission_payload(const QsoSubmissionPayload& payload,
             + "\" names no callsign signing key known to this node";
     }
 
-    // signature: an Ed25519 callsign signature, always 64 bytes.
+    // signature: a P-384 callsign signature (P1363 r || s), always 96 bytes.
     if (payload.signature.empty())
         return prefix + "signature is empty";
     if (!decode_submission_field("signature", payload.signature, bytes, error))
         return error;
-    if (bytes.size() != 64)
-        return prefix + "signature must decode to 64 bytes, got " + std::to_string(bytes.size());
+    if (bytes.size() != 96)
+        return prefix + "signature must decode to 96 bytes, got " + std::to_string(bytes.size());
 
     // revision: the QSO submission's version number.  It starts at 0 and is
     // incremented for a resubmission with different award data; it must stay

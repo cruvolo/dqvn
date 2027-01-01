@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -35,7 +35,7 @@
 #include <Message.h>
 #include <ProtocolErrors.h>
 #include <Util.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 
 #include <nlohmann/json.hpp>
 
@@ -45,7 +45,7 @@ using namespace dqvn_node_test;
 
 namespace
 {
-    using KeyPair = dqvn::crypto::Ed25519KeyPair;
+    using KeyPair = dqvn::crypto::P384KeyPair;
 
     // Connect `peer` to the node under test, drain the node's greeting and
     // answer it with a nodeHello_v1 presenting `id` and `kp`.  Returns the node
@@ -225,7 +225,7 @@ namespace
     make_callsign_key_broadcast_frame(
         const std::string& client_id,
         const std::shared_ptr<KeyPair>& kp,
-        const dqvn::crypto::Ed25519KeyPair& signing_key)
+        const dqvn::crypto::P384KeyPair& signing_key)
     {
         dqvn::ComponentState client(client_id);
         client.set_keypair(kp);
@@ -259,7 +259,7 @@ namespace
         qso->keypart =
             dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(32, 0x04));
         qso->signature =
-            dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(64, 0x05));
+            dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(96, 0x05));
         qso->publicKeyFingerprint = fingerprint;
 
         dqvn::Message msg(std::move(qso), client);
@@ -1551,8 +1551,8 @@ MultiNodeSourceRouteSuite::testBroadcastFloodAcrossThreeNodeChain()
         "connection lookup: indexed N_tapnode3", 3000));
 
     const std::string origin_id = "C_publisherclient1";
-    const dqvn::crypto::Ed25519KeyPair signing_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair signing_key =
+        dqvn::crypto::P384KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
 
     // --- callsignSigningKey_v1 ---

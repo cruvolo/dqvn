@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -217,7 +217,7 @@ OutboundDiscoverySuite::testDiscoveryRespMergedIntoCache()
                 n1.userAgent = "peer-one-agent";
                 n1.comment = "peer one comment";
                 n1.publicKey =
-                    crypto::Ed25519KeyPair::generate().public_key_pem();
+                    crypto::P384KeyPair::generate().public_key_pem();
                 n1.publicKeyFingerprint = fingerprint_of(n1.publicKey);
                 n1.listeningOn.push_back("127.0.0.1:9999");
 
@@ -227,7 +227,7 @@ OutboundDiscoverySuite::testDiscoveryRespMergedIntoCache()
                 n2.userAgent = "peer-two-agent";
                 n2.comment = "peer two comment";
                 n2.publicKey =
-                    crypto::Ed25519KeyPair::generate().public_key_pem();
+                    crypto::P384KeyPair::generate().public_key_pem();
                 n2.publicKeyFingerprint = fingerprint_of(n2.publicKey);
                 n2.listeningOn.push_back("127.0.0.1:9998");
 
@@ -238,7 +238,7 @@ OutboundDiscoverySuite::testDiscoveryRespMergedIntoCache()
                 n3.userAgent = "peer-one-agent-v2";
                 n3.comment = "peer one updated";
                 n3.publicKey =
-                    crypto::Ed25519KeyPair::generate().public_key_pem();
+                    crypto::P384KeyPair::generate().public_key_pem();
                 n3.publicKeyFingerprint = fingerprint_of(n3.publicKey);
                 n3.listeningOn.push_back("127.0.0.1:9999");
 
@@ -344,7 +344,7 @@ OutboundDiscoverySuite::testDiscoveryRespIdentifiesBareAddress()
     ComponentState server_state = make_state("N_peernode1");
 
     const Peer bare_peer{boost::asio::ip::make_address("127.0.0.1"), 9997};
-    const auto bare_key = crypto::Ed25519KeyPair::generate();
+    const auto bare_key = crypto::P384KeyPair::generate();
 
     JoiningThread server_thread(
         [&listener, &server_state, &bare_key]() {
@@ -467,10 +467,10 @@ OutboundDiscoverySuite::testDiscoveryRespConflictingClaimNotApplied()
                                   9996};
     const Peer claimed_other_peer{boost::asio::ip::make_address("127.0.0.1"),
                                   9995};
-    const auto pinned_key = crypto::Ed25519KeyPair::generate();
-    const auto claim_key = crypto::Ed25519KeyPair::generate();
-    const auto first_key = crypto::Ed25519KeyPair::generate();
-    const auto second_key = crypto::Ed25519KeyPair::generate();
+    const auto pinned_key = crypto::P384KeyPair::generate();
+    const auto claim_key = crypto::P384KeyPair::generate();
+    const auto first_key = crypto::P384KeyPair::generate();
+    const auto second_key = crypto::P384KeyPair::generate();
 
     JoiningThread server_thread(
         [&listener, &server_state, &claim_key, &second_key]() {
@@ -618,7 +618,7 @@ OutboundDiscoverySuite::testDiscoveryRespHandlerCalledAfterMerge()
 
     ComponentState server_state = make_state("N_peernode1");
 
-    const auto peer_key = crypto::Ed25519KeyPair::generate();
+    const auto peer_key = crypto::P384KeyPair::generate();
 
     JoiningThread server_thread(
         [&listener, &server_state, &peer_key]() {
@@ -828,8 +828,8 @@ OutboundDiscoverySuite::testDiscoveryRespHandlerThrowContained()
 
     ComponentState server_state = make_state("N_peernode1");
 
-    const auto first_key = crypto::Ed25519KeyPair::generate();
-    const auto second_key = crypto::Ed25519KeyPair::generate();
+    const auto first_key = crypto::P384KeyPair::generate();
+    const auto second_key = crypto::P384KeyPair::generate();
 
     JoiningThread server_thread(
         [&listener, &server_state, &first_key, &second_key]() {

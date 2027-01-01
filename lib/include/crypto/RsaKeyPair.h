@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -31,8 +31,7 @@ namespace dqvn::crypto
     // and PEM loaders accept 1024..4096, because third-party 1024-bit keys exist
     // and must remain importable -- 1024 bits is below current guidance, so the
     // lower ingest floor is a deliberate interop concession, not an oversight.
-    // Neither path accepts a 512-bit or an oversized key.  Unlike the Ed25519
-    // keys (which the POC carries as raw 32-byte strings), an RSA key has no
+    // Neither path accepts a 512-bit or an oversized key.  An RSA key has no
     // single raw form, so the byte representation here is DER: the public key is
     // a SubjectPublicKeyInfo and the private key a traditional (PKCS#1)
     // RSAPrivateKey, as i2d_PrivateKey() emits.  The single-argument constructor
@@ -41,8 +40,8 @@ namespace dqvn::crypto
     //
     // Signatures are RSASSA-PKCS1-v1_5.  The KeyPair sign()/verify() overrides
     // use SHA-256 (OpenSSL's EVP default for RSA), via the same EVP one-shot
-    // plumbing the POC uses for Ed25519; the explicit-digest overloads accept
-    // SHA-256 or SHA-1 (SHA-1 only for LoTW-format signatures).
+    // plumbing the POC uses; the explicit-digest overloads accept SHA-256 or
+    // SHA-1 (SHA-1 only for LoTW-format signatures).
     class RsaKeyPair : public KeyPair
     {
     public:

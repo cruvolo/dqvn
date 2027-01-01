@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -30,7 +30,7 @@
 #include "ComponentState.h"
 #include "Util.h"
 
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 #include "crypto/Sha256.h"
 
 #include <nlohmann/json.hpp>
@@ -38,13 +38,13 @@
 namespace dqvn_test
 {
 
-// Build a ComponentState with a fresh Ed25519 keypair for signing tests.
+// Build a ComponentState with a fresh P-384 keypair for signing tests.
 inline dqvn::ComponentState
 make_test_state(const std::string& id)
 {
     dqvn::ComponentState cs(id);
-    auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-        dqvn::crypto::Ed25519KeyPair::generate());
+    auto kp = std::make_shared<dqvn::crypto::P384KeyPair>(
+        dqvn::crypto::P384KeyPair::generate());
     cs.set_keypair(kp);
     return cs;
 }
@@ -56,15 +56,15 @@ make_test_state(const std::string& id)
 // the PEM and the fingerprint from separate keys would make every such payload
 // invalid.  Generated once per test process; the key is never used to sign
 // anything here.
-inline const dqvn::crypto::Ed25519KeyPair&
+inline const dqvn::crypto::P384KeyPair&
 test_identity_key()
 {
-    static const dqvn::crypto::Ed25519KeyPair key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    static const dqvn::crypto::P384KeyPair key =
+        dqvn::crypto::P384KeyPair::generate();
     return key;
 }
 
-// A valid Ed25519 public-key PEM, for the payload fields that must carry one
+// A valid P-384 public-key PEM, for the payload fields that must carry one
 // (a hello's publicKey).  The hello payload validators parse the field with the
 // same loader the handshake uses, so a placeholder string such as "key" is
 // refused.

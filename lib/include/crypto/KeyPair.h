@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -22,19 +22,20 @@ namespace dqvn::crypto
     class X509Certificate;
 
     // The algorithm() string of the only identity algorithm.  Node keys,
-    // client keys, and callsign keys are all Ed25519; RSA is for LoTW
+    // client keys, and callsign keys are all P-384; RSA is for LoTW
     // certificates only and is never an identity key.  A caller that holds a
     // key of an unspecified make (the hello validator, the handshake loaders)
     // tests KeyPair::algorithm() against this value, so every check agrees on
     // what may be an identity key.  A separate decision would widen the rule;
     // until then there is one algorithm and one value.
-    constexpr const char* kIdentityAlgorithm = "ed25519";
+    constexpr const char* kIdentityAlgorithm = "p384";
 
     // A public/private keypair, the base of the library's signing identities.
-    // The concrete subclasses are Ed25519KeyPair (raw 32-byte keys, as used
-    // throughout the POC) and RsaKeyPair (DER-encoded keys).  A keypair may
-    // hold only the public key (as loaded from a public-key PEM): such an
-    // object can verify signatures but sign() throws std::runtime_error.
+    // The concrete subclasses are P384KeyPair (the identity algorithm,
+    // DER-encoded secp384r1 keys) and RsaKeyPair (DER-encoded LoTW keys).  A
+    // keypair may hold only the public key (as loaded from a public-key PEM):
+    // such an object can verify signatures but sign() throws
+    // std::runtime_error.
     //
     // Subclasses provide key generation, PEM loading, and construction from
     // raw key bytes; this base supplies the shared one-shot EVP sign/verify
@@ -43,7 +44,7 @@ namespace dqvn::crypto
     // supplies algorithm-agnostic PEM loaders (including passphrase-aware
     // private-key loading) and generic SPKI/certificate public-key loading,
     // for a caller that holds a key of an unspecified make (a peer or
-    // trust-store key, say) and cannot know whether it is Ed25519 or RSA
+    // trust-store key, say) and cannot know whether it is P-384 or RSA
     // beforehand.
     class KeyPair
     {
@@ -53,20 +54,20 @@ namespace dqvn::crypto
         KeyPair(const KeyPair&) = default;
         KeyPair& operator=(const KeyPair&) = default;
 
-        // Algorithm identifier: "ed25519" or "rsa".
+        // Algorithm identifier: "p384" for the identity algorithm, "rsa" for LoTW.
         virtual std::string algorithm() const = 0;
 
         // True if a private key is present (i.e. this object can sign).
         virtual bool has_private() const = 0;
 
         // The size of the key in bits, matching libcrypto's EVP_PKEY_bits():
-        // 256 for Ed25519, the RSA modulus size (2048..4096 as generated,
+        // 384 for P-384, the RSA modulus size (2048..4096 as generated,
         // 1024..4096 when loaded) for RSA.
         virtual unsigned int bits() const = 0;
 
         // The public key, and the private key if present.  The byte
-        // representation is subclass-specific: raw 32-byte keys for Ed25519,
-        // DER (SPKI for the public, PKCS#8 for the private) for RSA.
+        // representation is subclass-specific: DER for P-384 and RSA (SPKI for
+        // the public key and the subclass's private-key DER).
         // private_key() throws std::runtime_error when only the public key is
         // held.
         virtual std::vector<uint8_t> public_key() const = 0;
@@ -100,11 +101,11 @@ namespace dqvn::crypto
 
         // --- fingerprint -----------------------------------------------------
 
-        // SHA-256 of the key's raw public-key byte form: the raw 32-byte key for
-        // Ed25519, the raw modulus for RSA.  The byte form that is hashed differs
-        // per subclass, so the digest differs per subclass by construction, but
-        // both are taken from public key material only and neither needs the
-        // private key.
+        // SHA-256 of the key's raw public-key byte form: the normalized 49-byte SEC1
+        // compressed point for P-384, the raw modulus for RSA.  The byte form
+        // that is hashed differs per subclass, so the digest differs per
+        // subclass by construction, but all are taken from public key material
+        // only and none needs the private key.
         //
         // fingerprint_bytes() is the full 256-bit digest.  fingerprint_int() is
         // its first 64 bits, and fingerprint() renders those 64 bits.  The
@@ -179,15 +180,16 @@ namespace dqvn::crypto
 
         // Load a key from a PEM string without knowing its algorithm: the
         // type is read from the PEM and dispatched to the matching subclass,
-        // so the result is an Ed25519KeyPair or an RsaKeyPair (returned as the
+        // so the result is a P384KeyPair or an RsaKeyPair (returned as the
         // abstract base).  The public-key loader produces a verify-only
         // keypair, the private-key loader one that can sign.  These are the
         // subclass loaders' counterparts for a caller that does not already
-        // know what it holds; an algorithm these classes do not implement
-        // throws std::invalid_argument.  A malformed PEM or an encrypted
-        // private key throws std::runtime_error (the private-key loader never
-        // prompts on stdin); an RSA key whose modulus is outside the loader
-        // policy throws std::invalid_argument, as RsaKeyPair's own loaders do.
+        // know what it holds; an EC key on any curve other than secp384r1 and
+        // every other unsupported algorithm throws std::invalid_argument.  A
+        // malformed PEM or an encrypted private key throws std::runtime_error
+        // (the private-key loader never prompts on stdin); an RSA key whose
+        // modulus is outside the loader policy throws std::invalid_argument, as
+        // RsaKeyPair's own loaders do.
         static std::unique_ptr<KeyPair> load_public_key_pem(const std::string& pem);
         static std::unique_ptr<KeyPair> load_private_key_pem(const std::string& pem);
 
@@ -195,8 +197,9 @@ namespace dqvn::crypto
         // unencrypted PKCS#8 or PKCS#1 PEM, encrypted PKCS#8 (PBES2/PBKDF2),
         // and legacy DEK-Info private-key PEM (including 3DES, loading OpenSSL
         // 3's legacy provider when available).  They never prompt on stdin and
-        // dispatch the decrypted key to Ed25519KeyPair or RsaKeyPair by its
-        // algorithm; unsupported algorithms throw std::invalid_argument, and
+        // dispatch the decrypted key to P384KeyPair or RsaKeyPair by its
+        // algorithm; EC keys on any curve other than secp384r1 and every other
+        // unsupported algorithm throw std::invalid_argument, and
         // malformed/missing input throws std::runtime_error.
         //
         // The string overload copies the passphrase into an internal buffer
@@ -228,9 +231,10 @@ namespace dqvn::crypto
 
         // Construct a verify-only keypair from a DER SubjectPublicKeyInfo,
         // dispatching on its algorithm: RSA becomes an RsaKeyPair (preserving
-        // the 1024..4096-bit ingest range), Ed25519 becomes an
-        // Ed25519KeyPair.  Other algorithms are unsupported and throw
-        // std::invalid_argument; malformed DER throws std::runtime_error.
+        // the 1024..4096-bit ingest range), secp384r1 EC becomes a
+        // P384KeyPair, and any other EC curve or algorithm is unsupported and
+        // throws std::invalid_argument; malformed DER throws
+        // std::runtime_error.
         static std::unique_ptr<KeyPair> from_public_key_spki(
             const std::vector<uint8_t>& spki_der);
 
@@ -261,10 +265,10 @@ namespace dqvn::crypto
 
     protected:
         // One-shot EVP sign/verify, shared by the subclasses.  `md` is the
-        // digest for hashed schemes (RSA passes EVP_sha256()); Ed25519 signs
-        // directly and passes nullptr, as in the POC.  Both throw
-        // std::runtime_error (with the OpenSSL error string) on any libcrypto
-        // failure; evp_verify() returns false for a non-matching signature.
+        // digest for the hashed schemes (RSA passes EVP_sha256(), P-384 passes
+        // EVP_sha384()), as in the POC.  Both throw std::runtime_error (with
+        // the OpenSSL error string) on any libcrypto failure; evp_verify()
+        // returns false for a non-matching signature.
         static std::vector<uint8_t> evp_sign(EVP_PKEY* pkey,
                                              const std::vector<uint8_t>& data,
                                              const EVP_MD* md);

@@ -498,18 +498,19 @@ matching_key = keypartA XOR keypartB
 
 ### Final construction
 
-The submitted QSO records should also include the public key, and the signature
-of the QSO record.  There will be one record for each timestamp bucket.
-Shortened examples follow.  Note that the `signature` and `publicKey` fields
-are identical for each.
+The submitted QSO records should also include the callsign signing key's fingerprint, and the signature of the
+QSO record.  The key itself is published in a separate message (see `protocol.md`).  There will be one record
+for each timestamp bucket.  Shortened examples follow.  Note that the `signature` and `publicKeyFingerprint`
+fields are identical for each.  Signatures are P-384 (secp384r1) deterministic ECDSA in fixed 96-byte IEEE
+P1363 form.
 
 ```json
 {
   "matchHash": "q9zCHTV9HegMCTI98NkjzJIpG3KQtSA5eq1x8PdrEkQ",
   "payload": "fk7EE-IMIZCij0mEm_-t8A:m2oNs01....hx3IASBCAo:DJDPQqUndudZ4tvB1M37Bg",
   "keypart": "dn--DOZ55eIj1W7U-NnSi0nBYJZahoaYctDQJwVYzPs",
-  "signature": "9TAJ4IoXiQtSO8FOuaXO0b9d8OrleAL0Ay7cCXGUVOKAomvzMcCBVsyhw1TW-XEPBmlPnZsUqIShlAzWQnkSCg",
-  "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAPsXiVKmWtX/ovCIwymtFoEtzuDthWKq+CknOawA7wSI=\n-----END PUBLIC KEY-----\n"
+  "signature": "Dn5WD5Hp4axU1WbQf2gn3RNkuis1wU7z30p7JdpSW9G8F5Ge7_UuqvBViWik-MXcQBJpzSGnmz_XP24ImAriKGsc7IRMChaagbm5UP68QkDA0ouDnSIz5E7Av7_0YVEt",
+  "publicKeyFingerprint": "F0naEy4EyIpqzAThTozb5Gptc24eCJPqpYREMvqj1rs"
 }
 ```
 
@@ -518,8 +519,8 @@ are identical for each.
   "matchHash": "-Onp_sNhQHOTTNfziWvhi1lpe7BWKqdFP_Ii9ztNPTc",
   "payload": "T3CZEczUhbO8MtqwSWVTfw:nk7UVcCY...y_m5n7eI:A6vnZxql4g5EiOTjlJr0yA",
   "keypart": "xZ1lvlI6h9vyDhSxm6GaylTyoxXAJUl9Ouywu03y5AE",
-  "signature": "9TAJ4IoXiQtSO8FOuaXO0b9d8OrleAL0Ay7cCXGUVOKAomvzMcCBVsyhw1TW-XEPBmlPnZsUqIShlAzWQnkSCg",
-  "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAPsXiVKmWtX/ovCIwymtFoEtzuDthWKq+CknOawA7wSI=\n-----END PUBLIC KEY-----\n"
+  "signature": "Dn5WD5Hp4axU1WbQf2gn3RNkuis1wU7z30p7JdpSW9G8F5Ge7_UuqvBViWik-MXcQBJpzSGnmz_XP24ImAriKGsc7IRMChaagbm5UP68QkDA0ouDnSIz5E7Av7_0YVEt",
+  "publicKeyFingerprint": "F0naEy4EyIpqzAThTozb5Gptc24eCJPqpYREMvqj1rs"
 }
 ```
 
@@ -528,8 +529,8 @@ are identical for each.
   "matchHash": "qdXA35CZY1BsP-dZrH322FooURO8yut3I1_FlU4gmmY",
   "payload": "g8wW1jMoHsmj_J1E8ajlKA:x3qCOGfv...t4uG7yqu:KRPWaVWTsgbGjzfbYFIyzQ",
   "keypart": "HrgMjoCUIHn89FU-jjOnhZjfFHE8BpBl4z-FIFewDi8",
-  "signature": "9TAJ4IoXiQtSO8FOuaXO0b9d8OrleAL0Ay7cCXGUVOKAomvzMcCBVsyhw1TW-XEPBmlPnZsUqIShlAzWQnkSCg",
-  "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAPsXiVKmWtX/ovCIwymtFoEtzuDthWKq+CknOawA7wSI=\n-----END PUBLIC KEY-----\n"
+  "signature": "Dn5WD5Hp4axU1WbQf2gn3RNkuis1wU7z30p7JdpSW9G8F5Ge7_UuqvBViWik-MXcQBJpzSGnmz_XP24ImAriKGsc7IRMChaagbm5UP68QkDA0ouDnSIz5E7Av7_0YVEt",
+  "publicKeyFingerprint": "F0naEy4EyIpqzAThTozb5Gptc24eCJPqpYREMvqj1rs"
 }
 ```
 

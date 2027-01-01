@@ -547,11 +547,11 @@ EstablishedMessageHandler::handle_frame(const std::string& frame)
             // the caller, so it must be an identity algorithm.  The loader that
             // produced it accepts RSA for LoTW certificates, which is never an
             // identity key; refusing it here keeps the same behavior the
-            // Ed25519-only loader had (tasks 33, 34).
+            // identity-only loader had (tasks 33, 34).
             if (peer_key_->algorithm() != crypto::kIdentityAlgorithm)
                 throw std::invalid_argument(
                     "peer public key is a " + peer_key_->algorithm()
-                    + " key; Ed25519 is the only identity algorithm");
+                    + " key; P-384 is the only identity algorithm");
             msg->validate_incoming(*peer_key_, state_.id(), max_clock_skew_, peer_id_);
         } else {
             // Relayed by a node peer: the signature is the originator's, so
@@ -567,7 +567,7 @@ EstablishedMessageHandler::handle_frame(const std::string& frame)
                 if (originator_key->algorithm() != crypto::kIdentityAlgorithm)
                     throw std::invalid_argument(
                         "originator public key is a " + originator_key->algorithm()
-                        + " key; Ed25519 is the only identity algorithm");
+                        + " key; P-384 is the only identity algorithm");
                 msg->validate_incoming(*originator_key, state_.id(), max_clock_skew_, peer_id_);
             } else {
                 // No key for this originator, so the signature cannot be

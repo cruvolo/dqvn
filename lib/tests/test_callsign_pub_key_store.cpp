@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -32,8 +32,9 @@
 #include "Config.h"
 #include "Platform.h"
 #include "ProtocolErrors.h"
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 #include "crypto/RsaKeyPair.h"
+#include "p384_key_fixtures.h"
 #include "test_support.h"
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -86,7 +87,7 @@ namespace
     GeneratedKey
     generated_key()
     {
-        const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+        const dqvn::crypto::P384KeyPair key = dqvn::crypto::P384KeyPair::generate();
         return GeneratedKey{key.public_key_pem(), key.fingerprint_wire()};
     }
 
@@ -193,6 +194,7 @@ class CallsignPubKeyStoreSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testUnparseableKeyRejected);
     CPPUNIT_TEST(testPrivateKeyPemRejected);
     CPPUNIT_TEST(testRsaKeyRejected);
+    CPPUNIT_TEST(testCompressedUncompressedAndLegacyKeys);
     CPPUNIT_TEST(testCapEvictsTheLeastRecentlyUsed);
     CPPUNIT_TEST(testLoweredCapacityEvictsAtOnce);
     CPPUNIT_TEST(testRepeatedKeyIsNotANewArrival);
@@ -223,6 +225,7 @@ public:
     void testUnparseableKeyRejected();
     void testPrivateKeyPemRejected();
     void testRsaKeyRejected();
+    void testCompressedUncompressedAndLegacyKeys();
     void testCapEvictsTheLeastRecentlyUsed();
     void testLoweredCapacityEvictsAtOnce();
     void testRepeatedKeyIsNotANewArrival();
@@ -632,7 +635,7 @@ CallsignPubKeyStoreSuite::testPrivateKeyPemRejected()
     const fs::path dir = scratch.path() / "keys";
     dqvn::CallsignPubKeyStore store(dir.string());
 
-    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key = dqvn::crypto::P384KeyPair::generate();
     CPPUNIT_ASSERT_THROW(store.add(key.fingerprint_wire(), key.private_key_pem()),
                          dqvn::ProtocolException);
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), store.size());
@@ -661,6 +664,61 @@ CallsignPubKeyStoreSuite::testRsaKeyRejected()
         CPPUNIT_ASSERT(what.find(dqvn::crypto::kIdentityAlgorithm) != std::string::npos);
     }
     CPPUNIT_ASSERT(!store.has(rsa.fingerprint_wire()));
+}
+
+// Both point encodings of a P-384 key normalize to the same fingerprint and
+// map to one store entry and one file.  An unsupported X25519 PEM is refused.
+void
+CallsignPubKeyStoreSuite::testCompressedUncompressedAndLegacyKeys()
+{
+    dqvn_test::TempDir scratch("dqvn-pubkeys-");
+    const fs::path dir = scratch.path() / "keys";
+    dqvn::CallsignPubKeyStore store(dir.string());
+
+    const dqvn::crypto::P384KeyPair key =
+        dqvn::crypto::P384KeyPair::generate();
+    const std::string uncompressed_pem = key.public_key_pem();
+    const std::string compressed_pem =
+        dqvn_test::p384_compressed_public_pem(key);
+    const std::string fingerprint = key.fingerprint_wire();
+    CPPUNIT_ASSERT(uncompressed_pem != compressed_pem);
+    CPPUNIT_ASSERT_EQUAL(
+        fingerprint,
+        dqvn::crypto::P384KeyPair::load_public_key_pem(compressed_pem)
+            .fingerprint_wire());
+
+    CPPUNIT_ASSERT(store.add(fingerprint, compressed_pem));
+    const std::optional<std::string> stored = store.find(fingerprint);
+    CPPUNIT_ASSERT(stored.has_value());
+    CPPUNIT_ASSERT_EQUAL(
+        fingerprint,
+        dqvn::crypto::KeyPair::load_public_key_pem(*stored)->fingerprint_wire());
+
+    // The uncompressed spelling of the same key is the same entry, not a
+    // second file or a second arrival.
+    CPPUNIT_ASSERT(!store.add(fingerprint, uncompressed_pem));
+    CPPUNIT_ASSERT_EQUAL(compressed_pem, *store.find(fingerprint));
+
+    // A fresh store reads the same file back by the normalized fingerprint.
+    dqvn::CallsignPubKeyStore reopened(dir.string());
+    const std::optional<std::string> found = reopened.find(fingerprint);
+    CPPUNIT_ASSERT(found.has_value());
+    CPPUNIT_ASSERT_EQUAL(compressed_pem, *found);
+
+    // An unsupported X25519 public key is refused, not stored.
+    const std::string unsupported_pem = dqvn_test::unsupported_x25519_public_pem();
+    const std::string unsupported_fp = dqvn::Base64::encode_urlsafe(
+        std::vector<uint8_t>(32, 0x77));
+    try {
+        store.add(unsupported_fp, unsupported_pem);
+        CPPUNIT_FAIL("an unsupported X25519 key was accepted as a callsign key");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_PAYLOAD_INVALID),
+                             e.error_num());
+        CPPUNIT_ASSERT(std::string(e.what()).find("not a valid public-key PEM")
+                       != std::string::npos);
+    }
+    CPPUNIT_ASSERT(!store.has(unsupported_fp));
 }
 
 // The bound keeps a peer that publishes unbounded distinct keys from growing the

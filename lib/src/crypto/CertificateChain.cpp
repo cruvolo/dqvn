@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -386,8 +386,6 @@ namespace dqvn::crypto
             case NID_ecdsa_with_SHA256:
             case NID_ecdsa_with_SHA384:
             case NID_ecdsa_with_SHA512:
-            case NID_ED25519:
-            case NID_ED448:
                 return true;
             case NID_rsassaPss: {
                 int md_nid = NID_undef;

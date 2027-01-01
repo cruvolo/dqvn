@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -15,8 +15,9 @@
 
 #include "Message.h"
 #include "ProtocolErrors.h"
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 #include "crypto/RsaKeyPair.h"
+#include "p384_key_fixtures.h"
 #include "test_message_common.h"
 
 using dqvn_test::make_signed_frame;
@@ -59,6 +60,7 @@ class KeyQueryMessageSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testKeyRespValidAndRoundTrip);
     CPPUNIT_TEST(testKeyRespValidationRejects);
     CPPUNIT_TEST(testKeyRespUnknownFieldRejected);
+    CPPUNIT_TEST(testKeyRespCompressedAndLegacyKeys);
     CPPUNIT_TEST(testReplyMessageTypes);
     CPPUNIT_TEST(testKeyQueryRequiresNonEmptySourceRoute);
     CPPUNIT_TEST_SUITE_END();
@@ -70,6 +72,7 @@ public:
     void testKeyRespValidAndRoundTrip();
     void testKeyRespValidationRejects();
     void testKeyRespUnknownFieldRejected();
+    void testKeyRespCompressedAndLegacyKeys();
     void testReplyMessageTypes();
     void testKeyQueryRequiresNonEmptySourceRoute();
 };
@@ -274,7 +277,7 @@ KeyQueryMessageSuite::testKeyRespValidationRejects()
     }
     {
         dqvn::KeyRespPayload p = make_valid_node_resp();
-        p.fingerprint = dqvn::crypto::Ed25519KeyPair::generate().fingerprint_wire();
+        p.fingerprint = dqvn::crypto::P384KeyPair::generate().fingerprint_wire();
         CPPUNIT_ASSERT(!p.validate().empty());
     }
     {
@@ -330,6 +333,52 @@ KeyQueryMessageSuite::testKeyRespUnknownFieldRejected()
         CPPUNIT_FAIL("keyResp_v1 frame missing publicKey was accepted");
     } catch (const dqvn::ProtocolException& e) {
         CPPUNIT_ASSERT_EQUAL(dqvn::ERR_BAD_PAYLOAD_JSON, e.error());
+    }
+}
+
+// A keyResp_v1 accepts either PEM point encoding of a P-384 key when its
+// fingerprint is the normalized 49-byte compressed-point fingerprint, and
+// refuses an unsupported X25519 PEM or an RSA key.
+void
+KeyQueryMessageSuite::testKeyRespCompressedAndLegacyKeys()
+{
+    const dqvn::crypto::P384KeyPair key =
+        dqvn::crypto::P384KeyPair::generate();
+    const std::string uncompressed_pem = key.public_key_pem();
+    const std::string compressed_pem =
+        dqvn_test::p384_compressed_public_pem(key);
+    const std::string fingerprint = key.fingerprint_wire();
+    CPPUNIT_ASSERT(uncompressed_pem != compressed_pem);
+
+    for (const std::string& pem : {uncompressed_pem, compressed_pem}) {
+        dqvn::KeyRespPayload p = make_valid_node_resp();
+        p.publicKey = pem;
+        p.fingerprint = fingerprint;
+        CPPUNIT_ASSERT(p.validate().empty());
+    }
+
+    dqvn::KeyRespPayload unsupported = make_valid_node_resp();
+    unsupported.publicKey = dqvn_test::unsupported_x25519_public_pem();
+    unsupported.fingerprint = dqvn::Base64::encode_urlsafe(
+        std::vector<uint8_t>(32, 0x77));
+    CPPUNIT_ASSERT(unsupported.validate().find("not a valid P-384 public key PEM")
+                   != std::string::npos);
+
+    const dqvn::crypto::RsaKeyPair rsa =
+        dqvn::crypto::RsaKeyPair::generate(2048);
+    dqvn::KeyRespPayload rsa_resp = make_valid_node_resp();
+    rsa_resp.publicKey = rsa.public_key_pem();
+    rsa_resp.fingerprint = rsa.fingerprint_wire();
+    CPPUNIT_ASSERT(rsa_resp.validate().find("RSA is for LoTW certificates only")
+                   != std::string::npos);
+
+    // keyReq_v1 carries only a fingerprint; it validates the P-384 normalized
+    // fingerprint shape for every key type.
+    for (const char* type : {"node", "client", "callsign"}) {
+        dqvn::KeyReqPayload req;
+        req.type = type;
+        req.reqFingerprint = fingerprint;
+        CPPUNIT_ASSERT(req.validate().empty());
     }
 }
 

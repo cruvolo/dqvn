@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -27,7 +27,8 @@
 #include "Qso.h"
 #include "Util.h"
 
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
+#include "crypto/P384KeyPair.h"
 #include "crypto/Sha256.h"
 
 #include <nlohmann/json.hpp>
@@ -48,7 +49,7 @@ using dqvn_test::make_test_state;
 // within the width limit.
 static const std::string& kRecv = dqvn_test::test_receiver_id();
 
-// A valid Ed25519 public-key PEM rendered as a JSON string literal, quotes
+// A valid P-384 public-key PEM rendered as a JSON string literal, quotes
 // included.  The frames below are built as literal JSON so their key order and
 // field set are under the test's control; a hello that is validated must now
 // carry a real identity key, since the payload validator parses it.
@@ -119,16 +120,16 @@ ComponentStateSuite::testKeypair()
     dqvn::ComponentState cs;
     CPPUNIT_ASSERT(!cs.keypair());  // null by default
 
-    auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-        dqvn::crypto::Ed25519KeyPair::generate());
+    auto kp = std::make_shared<dqvn::crypto::P384KeyPair>(
+        dqvn::crypto::P384KeyPair::generate());
     cs.set_keypair(kp);
     CPPUNIT_ASSERT(!!cs.keypair());
     CPPUNIT_ASSERT(cs.keypair()->has_private());
 
     // Round-trip PEM
     const std::string pem = cs.keypair()->private_key_pem();
-    auto loaded = dqvn::crypto::Ed25519KeyPair::load_private_key_pem(pem);
-    cs.set_keypair(std::make_shared<dqvn::crypto::Ed25519KeyPair>(std::move(loaded)));
+    auto loaded = dqvn::crypto::P384KeyPair::load_private_key_pem(pem);
+    cs.set_keypair(std::make_shared<dqvn::crypto::P384KeyPair>(std::move(loaded)));
     CPPUNIT_ASSERT_EQUAL(pem, cs.keypair()->private_key_pem());
 }
 
@@ -699,7 +700,7 @@ MessageSuite::testSignAndVerify()
     CPPUNIT_ASSERT(msg.verify(*state.keypair()));
 
     // A different key must fail verification rather than throw.
-    const auto wrong_key = dqvn::crypto::Ed25519KeyPair::generate();
+    const auto wrong_key = dqvn::crypto::P384KeyPair::generate();
     CPPUNIT_ASSERT(!msg.verify(wrong_key));
 }
 
@@ -1338,7 +1339,7 @@ MessageSuite::testValidateIncomingBadSignature()
     // Tamper the signature field: flip a byte in the base64 so the decoded
     // signature is different but still valid base64 (no decode error).
     nlohmann::json tampered = nlohmann::json::parse(wire);
-    tampered["signature"] = dqvn::Base64::encode_urlsafe({0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+    tampered["signature"] = dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(96, 0x00));
     const Message parsed = Message::deserialize(tampered.dump());
     CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), kRecv, 3600), std::invalid_argument);
 }
@@ -1863,8 +1864,8 @@ MessageSuite::testCallsignSigningKeyPayload()
     CPPUNIT_ASSERT_EQUAL(p.publicKeyFingerprint, kp.publicKeyFingerprint);
     CPPUNIT_ASSERT(kp.validate().empty());
 
-    // validate() refuses an empty or malformed field: the key must parse as an
-    // Ed25519 PEM, and the fingerprint must be the base64 of a 32-byte digest.
+    // validate() refuses an empty or malformed field: the key must parse as a
+    // P-384 PEM, and the fingerprint must be the base64 of a 32-byte digest.
     CallsignSigningKeyPayload bad = p;
     bad.publicKey.clear();
     CPPUNIT_ASSERT(!bad.validate().empty());
@@ -1883,13 +1884,13 @@ MessageSuite::testCallsignSigningKeyPayload()
     // A well-formed fingerprint of a different key: the validator recomputes
     // the fingerprint from the key and requires the two to agree.
     bad = p;
-    bad.publicKeyFingerprint = crypto::Ed25519KeyPair::generate().fingerprint_wire();
+    bad.publicKeyFingerprint = crypto::P384KeyPair::generate().fingerprint_wire();
     const std::string mismatch = bad.validate();
     CPPUNIT_ASSERT(!mismatch.empty());
     CPPUNIT_ASSERT(mismatch.find("does not match the publicKey") != std::string::npos);
 
     // from_keypair() fills both fields from the keypair itself.
-    const crypto::Ed25519KeyPair key = crypto::Ed25519KeyPair::generate();
+    const crypto::P384KeyPair key = crypto::P384KeyPair::generate();
     const CallsignSigningKeyPayload built = CallsignSigningKeyPayload::from_keypair(key);
     CPPUNIT_ASSERT_EQUAL(key.public_key_pem(), built.publicKey);
     CPPUNIT_ASSERT_EQUAL(key.fingerprint_wire(), built.publicKeyFingerprint);

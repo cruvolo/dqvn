@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -18,8 +18,9 @@
 #include "Message.h"
 #include "Qsl.h"
 
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 
+#include "p384_signature_fixtures.h"
 #include "qsl_fixtures.h"
 #include "test_message_common.h"
 
@@ -235,13 +236,14 @@ QslIdentitySuite::testAdvisoryCanonicalIdentity()
 void
 QslIdentitySuite::testVerifyQslSignature()
 {
-    const dqvn::crypto::Ed25519KeyPair key =
-        dqvn::crypto::Ed25519KeyPair::generate();
-    const dqvn::crypto::Ed25519KeyPair other =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key =
+        dqvn::crypto::P384KeyPair::generate();
+    const dqvn::crypto::P384KeyPair other =
+        dqvn::crypto::P384KeyPair::generate();
     const std::string raw = noncanonical_raw_qsl();
     const std::vector<uint8_t> signature =
         key.sign(dqvn::Bytes::from_string(raw));
+    CPPUNIT_ASSERT_EQUAL(std::size_t(96), signature.size());
     const std::string signature_b64 = dqvn::Base64::encode_urlsafe(signature);
 
     CPPUNIT_ASSERT(dqvn::verify_qsl_signature(raw, key, signature));
@@ -251,6 +253,15 @@ QslIdentitySuite::testVerifyQslSignature()
     CPPUNIT_ASSERT(!dqvn::verify_qsl_signature(raw, key, "!!!!"));
     CPPUNIT_ASSERT(!dqvn::verify_qsl_signature(
         raw, key, dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(10, 0x11))));
+    // Only the fixed 96-byte P-384 P1363 length is accepted: the old 64-byte
+    // length and off-by-one lengths fail through both overloads.
+    for (const std::size_t length : {std::size_t(64), std::size_t(95),
+                                     std::size_t(97)}) {
+        const std::vector<uint8_t> wrong_length(length, 0x11);
+        CPPUNIT_ASSERT(!dqvn::verify_qsl_signature(raw, key, wrong_length));
+        CPPUNIT_ASSERT(!dqvn::verify_qsl_signature(
+            raw, key, dqvn::Base64::encode_urlsafe(wrong_length)));
+    }
 
     // Verification is over the exact received bytes, not a canonical
     // re-serialization.
@@ -269,21 +280,32 @@ QslIdentitySuite::testVerifyQslSignature()
     CPPUNIT_ASSERT(!dqvn::verify_qsl_signature(
         raw, key, dqvn::Base64::encode_urlsafe(canonical_sig)));
 
-    // Ed25519 is deterministic.
-    CPPUNIT_ASSERT(key.sign(dqvn::Bytes::from_string(raw)) == signature);
+    // P-384 signing is deterministic: the same input yields the same 96-byte
+    // P1363 signature.
+    CPPUNIT_ASSERT(signature == key.sign(dqvn::Bytes::from_string(raw)));
+
+    // The malleated (r, n - s) encoding is high-S and must be rejected by
+    // both overloads rather than verifying as a second valid signature.
+    const std::vector<uint8_t> high_s =
+        dqvn_test::p384_high_s_variant(signature);
+    CPPUNIT_ASSERT(high_s != signature);
+    CPPUNIT_ASSERT(!dqvn::verify_qsl_signature(raw, key, high_s));
+    CPPUNIT_ASSERT(!dqvn::verify_qsl_signature(
+        raw, key, dqvn::Base64::encode_urlsafe(high_s)));
 }
 
 void
 QslIdentitySuite::testVerifyAdvisorySignature()
 {
-    const dqvn::crypto::Ed25519KeyPair key =
-        dqvn::crypto::Ed25519KeyPair::generate();
-    const dqvn::crypto::Ed25519KeyPair other =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key =
+        dqvn::crypto::P384KeyPair::generate();
+    const dqvn::crypto::P384KeyPair other =
+        dqvn::crypto::P384KeyPair::generate();
     const std::string wire_id = dqvn_test::qsl_fixture_same_band_id();
     const dqvn::QslAdvisory advisory = fixture_advisory();
     const std::string input = wire_id + "|" + dqvn::canonical_advisory_bytes(advisory);
     const std::vector<uint8_t> signature = key.sign(dqvn::Bytes::from_string(input));
+    CPPUNIT_ASSERT_EQUAL(std::size_t(96), signature.size());
     const std::string signature_b64 = dqvn::Base64::encode_urlsafe(signature);
 
     CPPUNIT_ASSERT(dqvn::verify_advisory_signature(wire_id, advisory, key, signature));
@@ -320,13 +342,33 @@ QslIdentitySuite::testVerifyAdvisorySignature()
     CPPUNIT_ASSERT(dqvn::verify_advisory_signature(
         wire_id, entry.advisory, key, signature_b64));
     CPPUNIT_ASSERT(!dqvn::verify_advisory_signature(wire_id, advisory, key, "!!!!"));
+    for (const std::size_t length : {std::size_t(64), std::size_t(95),
+                                     std::size_t(97)}) {
+        const std::vector<uint8_t> wrong_length(length, 0x11);
+        CPPUNIT_ASSERT(!dqvn::verify_advisory_signature(
+            wire_id, advisory, key, wrong_length));
+        CPPUNIT_ASSERT(!dqvn::verify_advisory_signature(
+            wire_id, advisory, key, dqvn::Base64::encode_urlsafe(wrong_length)));
+    }
+
+    // Deterministic re-signing yields the same signature, and the malleated
+    // high-S form is rejected.
+    CPPUNIT_ASSERT(
+        signature == key.sign(dqvn::Bytes::from_string(input)));
+    const std::vector<uint8_t> high_s =
+        dqvn_test::p384_high_s_variant(signature);
+    CPPUNIT_ASSERT(high_s != signature);
+    CPPUNIT_ASSERT(!dqvn::verify_advisory_signature(
+        wire_id, advisory, key, high_s));
+    CPPUNIT_ASSERT(!dqvn::verify_advisory_signature(
+        wire_id, advisory, key, dqvn::Base64::encode_urlsafe(high_s)));
 }
 
 void
 QslIdentitySuite::testRawQslSpanRetainedAndReemitted()
 {
-    const dqvn::crypto::Ed25519KeyPair key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key =
+        dqvn::crypto::P384KeyPair::generate();
     const std::string raw_qsl = noncanonical_raw_qsl();
     const std::string raw_sig_b64 = dqvn::Base64::encode_urlsafe(
         key.sign(dqvn::Bytes::from_string(raw_qsl)));

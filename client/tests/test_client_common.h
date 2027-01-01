@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -35,7 +35,7 @@
 #include <Message.h>
 #include <Platform.h>
 #include <Util.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 #include <nlohmann/json.hpp>
 
 namespace dqvn_client_test
@@ -93,7 +93,7 @@ namespace dqvn_client_test
     // match, two runs compared with each other -- seeds the key this way.
     inline void
     seed_callsign_key(const std::string& home, const std::string& callsign,
-                      const dqvn::crypto::Ed25519KeyPair& keypair)
+                      const dqvn::crypto::P384KeyPair& keypair)
     {
         const std::string name = dqvn::CallsignKeyStore::key_file_name(callsign);
         dqvn::Platform::instance().write_file_atomic(
@@ -107,7 +107,7 @@ namespace dqvn_client_test
     {
     public:
         TempKeyHome(const std::string& callsign,
-                    const dqvn::crypto::Ed25519KeyPair& keypair)
+                    const dqvn::crypto::P384KeyPair& keypair)
             : dir_("dqvn-client-test-home-")
         {
             seed_callsign_key(path(), callsign, keypair);
@@ -340,7 +340,7 @@ namespace dqvn_client_test
     greet_client(dqvn_test::TcpListener& listener,
                  dqvn::ComponentState& state,
                  uint16_t node_port,
-                 const dqvn::crypto::Ed25519KeyPair& node_key,
+                 const dqvn::crypto::P384KeyPair& node_key,
                  const std::string& network_name = "test",
                  const std::string& user_agent = "fake-node",
                  const std::string& comment = "")
@@ -350,7 +350,7 @@ namespace dqvn_client_test
         if (!listener.accept_one(10000))
             return "";
 
-        state.set_keypair(std::make_shared<crypto::Ed25519KeyPair>(node_key));
+        state.set_keypair(std::make_shared<crypto::P384KeyPair>(node_key));
         auto nh = std::make_unique<NodeHelloPayload>();
         nh->id = state.id();
         nh->userAgent = user_agent;

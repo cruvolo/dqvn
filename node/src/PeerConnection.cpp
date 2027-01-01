@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -60,7 +60,7 @@ namespace
     // Refuse a hello key that is not an identity algorithm.  The
     // algorithm-agnostic loader accepts RSA, which is for LoTW certificates and
     // is never an identity key, so a hello presenting one is refused as an
-    // invalid hello -- the behavior the Ed25519-only loader gave it before
+    // invalid hello -- the behavior the identity-only loader gave it before
     // algorithm agility (task 33).  Throwing std::invalid_argument lands in the
     // hello branch's non-ProtocolException catch, which closes the connection
     // without a response and logs the reason.
@@ -70,7 +70,7 @@ namespace
         if (key.algorithm() != dqvn::crypto::kIdentityAlgorithm)
             throw std::invalid_argument(
                 "hello public key is a " + key.algorithm()
-                + " key; Ed25519 is the only identity algorithm");
+                + " key; P-384 is the only identity algorithm");
     }
 
     // Fill a discovery entry's key and its fingerprint from a cached public-key
@@ -239,9 +239,9 @@ PeerConnection::send_hello()
 {
     // Building and sending the hello can throw: the payload copies the node's
     // configuration strings and derives a public key, Message's constructor
-    // refuses to sign without a keypair and throws when the signature's random
-    // bytes cannot be drawn, and serializing it throws on a string field that
-    // is not valid UTF-8 (a comment or a network parameter the node was
+    // refuses to sign without a keypair and throws when the header nonce's
+    // random bytes cannot be drawn, and serializing it throws on a string field
+    // that is not valid UTF-8 (a comment or a network parameter the node was
     // configured with, say).  This runs in the accept handler, and an exception
     // escaping a handler unwinds the io_context and stops the daemon serving,
     // so the failure is contained here: a connection whose hello cannot be
@@ -703,7 +703,7 @@ PeerConnection::handle_frame(const std::string& line)
                 // bearing part: it must run before the PEM is parsed in the
                 // signature step below, because a malformed PEM makes the
                 // loader throw std::runtime_error, which is not a
-                // ProtocolException.  An empty, malformed, or non-Ed25519
+                // ProtocolException.  An empty, malformed, or non-P-384
                 // publicKey is a refused hello, not an internal error: the
                 // connection is closed without an error_v1 or goodbye_v1, so a
                 // hostile peer cannot make this node allocate a response, and
@@ -781,7 +781,7 @@ PeerConnection::handle_frame(const std::string& line)
                     // An identity key, so it must be an identity algorithm.
                     // The loader accepts RSA (for LoTW certificates), which is
                     // never an identity key; refuse it as an invalid hello, the
-                    // same disposition the Ed25519-only loader gave it (task 33).
+                    // same disposition the identity-only loader gave it (task 33).
                     require_identity_algorithm(*hello_key);
                     parsed->validate_incoming(*hello_key, node_.id(), max_clock_skew_);
                 } catch (const ProtocolException& e) {
@@ -793,7 +793,7 @@ PeerConnection::handle_frame(const std::string& line)
                     return;
                 } catch (const std::exception& e) {
                     // Defense in depth: payload validation above has already
-                    // refused an empty, malformed, or non-Ed25519 presented
+                    // refused an empty, malformed, or non-P-384 presented
                     // key, so the only way to reach this is a key that cannot
                     // be loaded for one of those reasons on the cached copy --
                     // a corrupted cache entry, say.  That is still a refused
@@ -886,7 +886,7 @@ PeerConnection::handle_frame(const std::string& line)
 
                 // A client hello is held to exactly the validation a node
                 // hello gets: the payload must be well formed (including a
-                // publicKey that parses as an Ed25519 PEM), and the frame's
+                // publicKey that parses as a P-384 PEM), and the frame's
                 // signature must verify against the key the client is pinned
                 // to.  Without this, any peer could claim an unused client id
                 // without proving that it holds the key, and an empty or
@@ -962,7 +962,7 @@ PeerConnection::handle_frame(const std::string& line)
                     return;
                 } catch (const std::exception& e) {
                     // Defense in depth: payload validation above has already
-                    // refused an empty, malformed, or non-Ed25519 presented
+                    // refused an empty, malformed, or non-P-384 presented
                     // key, so the only way to reach this is a cached key that
                     // cannot be loaded (a corrupted cache entry, say).  That
                     // is still a refused hello, not an internal fault worth a
@@ -1875,13 +1875,13 @@ PeerConnection::send_message(const Message& msg,
                 // A relay is signed by its originator's identity key, so the
                 // cached key must be an identity algorithm.  RSA is for LoTW
                 // certificates and is never one; refuse it exactly as the
-                // Ed25519-only loader did, which reaches the corrupt-state
+                // identity-only loader did, which reaches the corrupt-state
                 // handling below (task 33).
                 if (loaded_originator_key->algorithm() != crypto::kIdentityAlgorithm)
                     throw std::invalid_argument(
                         "cached public key is a "
                         + loaded_originator_key->algorithm()
-                        + " key; Ed25519 is the only identity algorithm");
+                        + " key; P-384 is the only identity algorithm");
                 signing_key = loaded_originator_key.get();
             }
         } catch (const std::exception& e) {

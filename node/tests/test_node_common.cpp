@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -600,13 +600,13 @@ ipv6_loopback_available()
 // Tests that need a distinct keypair for signing after the handshake
 // (e.g. testSignatureMismatchSendsErrorV1) can request a separate keypair
 // while still using this one for the clientHello itself.
-::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair>
+::std::shared_ptr<::dqvn::crypto::P384KeyPair>
 test_keypair()
 {
-    static ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp;
+    static ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp;
     if (!kp)
-        kp = ::std::make_shared<::dqvn::crypto::Ed25519KeyPair>(
-            ::dqvn::crypto::Ed25519KeyPair::generate());
+        kp = ::std::make_shared<::dqvn::crypto::P384KeyPair>(
+            ::dqvn::crypto::P384KeyPair::generate());
     return kp;
 }
 
@@ -662,7 +662,7 @@ test_network_params()
 // to append it.
 std::string
 make_hello_frame(const std::string& msg_type,
-                 std::shared_ptr<dqvn::crypto::Ed25519KeyPair> kp)
+                 std::shared_ptr<dqvn::crypto::P384KeyPair> kp)
 {
     if (!kp)
         kp = test_keypair();
@@ -703,7 +703,7 @@ make_hello_frame(const std::string& msg_type,
 // a trailing newline.
 std::string
 make_node_hello_with_network(const nlohmann::json& network_params,
-                             std::shared_ptr<dqvn::crypto::Ed25519KeyPair> kp)
+                             std::shared_ptr<dqvn::crypto::P384KeyPair> kp)
 {
     if (!kp)
         kp = test_keypair();
@@ -728,9 +728,9 @@ make_node_hello_with_network(const nlohmann::json& network_params,
 // other instead of counting as two separate connections.
 std::string
 make_node_hello_as(const std::string& node_id,
-                   const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp)
+                   const std::shared_ptr<dqvn::crypto::P384KeyPair>& kp)
 {
-    std::shared_ptr<dqvn::crypto::Ed25519KeyPair> key = kp;
+    std::shared_ptr<dqvn::crypto::P384KeyPair> key = kp;
     if (!key)
         key = test_keypair();
     dqvn::ComponentState state(node_id);
@@ -752,9 +752,9 @@ make_node_hello_as(const std::string& node_id,
 // id and key.
 std::string
 make_client_hello_as(const std::string& client_id,
-                     const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp)
+                     const std::shared_ptr<dqvn::crypto::P384KeyPair>& kp)
 {
-    std::shared_ptr<dqvn::crypto::Ed25519KeyPair> key = kp;
+    std::shared_ptr<dqvn::crypto::P384KeyPair> key = kp;
     if (!key)
         key = test_keypair();
     dqvn::ComponentState state(client_id);
@@ -777,7 +777,7 @@ make_client_hello_as(const std::string& client_id,
 std::string
 make_node_hello_with_public_key(
     const std::string& node_id,
-    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_key,
+    const std::shared_ptr<dqvn::crypto::P384KeyPair>& signing_key,
     const std::string& public_key)
 {
     dqvn::ComponentState state(node_id);
@@ -804,8 +804,8 @@ make_node_hello_with_public_key(
 std::string
 make_node_hello_signed_by_other(
     const std::string& node_id,
-    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& presented_key,
-    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_key)
+    const std::shared_ptr<dqvn::crypto::P384KeyPair>& presented_key,
+    const std::shared_ptr<dqvn::crypto::P384KeyPair>& signing_key)
 {
     // Sign the frame with signing_key, then replace the payload's publicKey
     // with presented_key's and keep the header (including the now-invalid
@@ -827,7 +827,7 @@ make_node_hello_signed_by_other(
 std::string
 make_client_hello_with_public_key(
     const std::string& client_id,
-    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_key,
+    const std::shared_ptr<dqvn::crypto::P384KeyPair>& signing_key,
     const std::string& public_key)
 {
     dqvn::ComponentState state(client_id);
@@ -847,8 +847,8 @@ make_client_hello_with_public_key(
 std::string
 make_client_hello_signed_by_other(
     const std::string& client_id,
-    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& presented_key,
-    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_key)
+    const std::shared_ptr<dqvn::crypto::P384KeyPair>& presented_key,
+    const std::shared_ptr<dqvn::crypto::P384KeyPair>& signing_key)
 {
     const std::string frame =
         rewrite_payload_field(make_client_hello_as(client_id, signing_key),
@@ -865,7 +865,7 @@ make_client_hello_signed_by_other(
 std::string
 make_client_hello_without_public_key(
     const std::string& client_id,
-    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp)
+    const std::shared_ptr<dqvn::crypto::P384KeyPair>& kp)
 {
     return rewrite_payload_field(make_client_hello_as(client_id, kp),
                                  "publicKey",

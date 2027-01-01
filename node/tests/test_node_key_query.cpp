@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -25,7 +25,7 @@
 #include <Qsl.h>
 #include <QslRecordStore.h>
 #include <Util.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 
 #include <nlohmann/json.hpp>
 
@@ -38,7 +38,7 @@ using namespace dqvn_node_test;
 namespace
 {
 
-using Ed25519KeyPair = dqvn::crypto::Ed25519KeyPair;
+using P384KeyPair = dqvn::crypto::P384KeyPair;
 
 std::string
 write_key_query_config(const TempConfigHome& home, int timeout_sec = 5)
@@ -85,7 +85,7 @@ std::string
 join_node_capture(TcpClient& peer,
                   NodeProcess& proc,
                   const std::string& id,
-                  const std::shared_ptr<Ed25519KeyPair>& kp,
+                  const std::shared_ptr<P384KeyPair>& kp,
                   std::size_t established_before,
                   std::string& node_id,
                   std::string& node_pubkey_fingerprint)
@@ -110,7 +110,7 @@ std::string
 join_client_as(TcpClient& client,
                NodeProcess& proc,
                const std::string& id,
-               const std::shared_ptr<Ed25519KeyPair>& kp,
+               const std::shared_ptr<P384KeyPair>& kp,
                std::size_t established_before = 0)
 {
     const std::string hello = client.recv_line(3000);
@@ -145,7 +145,7 @@ make_qsl_body()
 std::unique_ptr<dqvn::QslPayload>
 make_qsl_payload(const dqvn::QslBody& body,
                  const std::string& signer_id,
-                 const Ed25519KeyPair& signer_key)
+                 const P384KeyPair& signer_key)
 {
     const std::string raw = dqvn::canonical_qsl_bytes(body);
     auto payload = std::make_unique<dqvn::QslPayload>();
@@ -169,7 +169,7 @@ struct SubmissionFrame
 
 SubmissionFrame
 make_submission_frame(const std::string& client_id,
-                      const std::shared_ptr<Ed25519KeyPair>& client_kp,
+                      const std::shared_ptr<P384KeyPair>& client_kp,
                       const std::string& fingerprint,
                       uint8_t award_marker)
 {
@@ -189,7 +189,7 @@ make_submission_frame(const std::string& client_id,
         + dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(16, 0x04));
     qso->keypart = dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(32, 0x05));
     qso->signature =
-        dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(64, 0x06));
+        dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(96, 0x06));
     qso->publicKeyFingerprint = fingerprint;
     dqvn::Message msg(std::move(qso), client);
     SubmissionFrame frame;
@@ -265,7 +265,7 @@ NodeKeyQuerySuite::testKeyReqResponderReturnsKeyAndUnavailable()
         " port " + std::to_string(kTestPort), 3000));
 
     const auto requester_kp =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     dqvn::ComponentState requester("N_requester1");
     requester.set_keypair(requester_kp);
     TcpClient peer(AF_INET, kTestPort);
@@ -328,7 +328,7 @@ NodeKeyQuerySuite::testKeyRespUnblocksQueuedQsl()
         " port " + std::to_string(kTestPort), 3000));
 
     const auto sender_kp =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     dqvn::ComponentState sender_state("N_senderqsl1");
     sender_state.set_keypair(sender_kp);
     TcpClient sender(AF_INET, kTestPort);
@@ -338,7 +338,7 @@ NodeKeyQuerySuite::testKeyRespUnblocksQueuedQsl()
                       node_id, node_fingerprint);
 
     const auto unknown_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     dqvn::QslBody body = make_qsl_body();
     const dqvn::QslRecordId qsl_id = dqvn::qsl_record_id(body);
     std::unique_ptr<dqvn::QslPayload> payload =
@@ -390,14 +390,14 @@ NodeKeyQuerySuite::testKeyRespCallsignWakesQueuedSubmission()
         " port " + std::to_string(kTestPort), 3000));
 
     const auto client_kp =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     dqvn::ComponentState client_state("C_keyclient1");
     client_state.set_keypair(client_kp);
     TcpClient client(AF_INET, kTestPort);
     const std::string node_id =
         join_client_as(client, proc, "C_keyclient1", client_kp);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
     const SubmissionFrame frame = make_submission_frame(
         "C_keyclient1", client_kp, fingerprint, 0x21);
@@ -451,14 +451,14 @@ NodeKeyQuerySuite::testKeyReqErrorDequeuesAndFailsSubmission()
         " port " + std::to_string(kTestPort), 3000));
 
     const auto client_kp =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     dqvn::ComponentState client_state("C_errclient1");
     client_state.set_keypair(client_kp);
     TcpClient client(AF_INET, kTestPort);
     const std::string node_id =
         join_client_as(client, proc, "C_errclient1", client_kp);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     const SubmissionFrame frame = make_submission_frame(
         "C_errclient1", client_kp, signing_key.fingerprint_wire(), 0x31);
     client.send_all(frame.wire);
@@ -508,7 +508,7 @@ NodeKeyQuerySuite::testForwardedSourceRouteRequestsKeysWithoutQueueing()
         " port " + std::to_string(kTestPort), 3000));
 
     const auto sender_kp =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     dqvn::ComponentState sender_state("N_sendernode1");
     sender_state.set_keypair(sender_kp);
     TcpClient sender(AF_INET, kTestPort);
@@ -518,7 +518,7 @@ NodeKeyQuerySuite::testForwardedSourceRouteRequestsKeysWithoutQueueing()
                       node_id, node_fingerprint);
 
     const auto unknown_kp =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     dqvn::ComponentState origin_state("C_originclient1");
     origin_state.set_keypair(unknown_kp);
     auto payload = std::make_unique<dqvn::QsoSubmissionAckPayload>();

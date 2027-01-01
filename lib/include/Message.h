@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -418,7 +418,7 @@ namespace dqvn
         int revision = 0;
         std::string payload;
         std::string keypart;
-        std::string signature;            // callsign-level signature (not the message signature)
+        std::string signature;            // callsign-level P-384 P1363 signature (not the message signature)
         // The callsign signing key's wire fingerprint: the key itself travelled
         // earlier in a callsignSigningKey_v1 message, so only the fingerprint
         // is carried here.
@@ -431,8 +431,9 @@ namespace dqvn
     // list: matchHash and keypart each decode to exactly 32 bytes, `payload`
     // is the AES-256-GCM wire form "iv:ciphertext:tag" with a 12-byte IV and a
     // 16-byte tag, publicKeyFingerprint is a well-formed key fingerprint for
-    // which `key_known` returns true, `signature` decodes to exactly 64 bytes,
-    // and `revision` is in [0, kMaxRevision] (Revision.h).  `revision` is the
+    // which `key_known` returns true, `signature` decodes to exactly 96 bytes
+    // (the P-384 P1363 r || s form, big-endian and low-S), and `revision` is
+    // in [0, kMaxRevision] (Revision.h).  `revision` is the
     // QSO submission's version number -- 0 for the first submission, 1 for
     // the first resubmission with different award data, and so on; the upper
     // bound keeps revision arithmetic (highestRevision + 1) free of signed
@@ -764,7 +765,7 @@ namespace dqvn
         // Populated when known.  Required when the request was by id; absent
         // for a callsign response because callsign keys have no component id.
         std::string id;
-        // The public key as a SubjectPublicKeyInfo PEM string.  Ed25519 is
+        // The public key as a SubjectPublicKeyInfo PEM string.  P-384 is
         // the only identity algorithm; RSA is refused.
         std::string publicKey;
     };

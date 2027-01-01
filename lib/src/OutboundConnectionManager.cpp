@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -48,7 +48,7 @@ namespace {
 // Load the public key a hello presents.  A PEM that does not parse, or that
 // holds another algorithm, is the payload's fault and is reported as
 // ERR_PAYLOAD_INVALID -- the code the listening node uses for the same frame --
-// rather than escaped as the loader's unnumbered standard exception.  Ed25519
+// rather than escaped as the loader's unnumbered standard exception.  P-384
 // is the only identity algorithm (crypto::kIdentityAlgorithm); RSA is for LoTW
 // certificates only.  The load is algorithm-agnostic so a well-formed RSA PEM
 // parses far enough to be refused for its algorithm rather than for its bytes,
@@ -64,12 +64,12 @@ load_hello_public_key(const std::string& pem, const std::string& from_id)
     } catch (const std::exception& e) {
         throw ProtocolException(ERR_PAYLOAD_INVALID,
             "hello from " + from_id + " has a publicKey that is not a valid "
-            "Ed25519 public key PEM: " + e.what());
+            "P-384 public key PEM: " + e.what());
     }
     if (key->algorithm() != crypto::kIdentityAlgorithm) {
         throw ProtocolException(ERR_PAYLOAD_INVALID,
             "hello from " + from_id + " has a publicKey that is a "
-            + key->algorithm() + " key; Ed25519 is the only identity algorithm "
+            + key->algorithm() + " key; P-384 is the only identity algorithm "
             "(RSA is for LoTW certificates only)");
     }
     return key;
@@ -964,8 +964,8 @@ OutboundConnectionManager::send_hello()
 
     // Building the hello can throw: the payload copies the network parameters
     // and derives a public key, Message's constructor refuses to sign without a
-    // keypair and throws when the signature's random bytes cannot be drawn, and
-    // serializing it throws on a string field that is not valid UTF-8.  This
+    // keypair and throws when the header nonce's random bytes cannot be drawn,
+    // and serializing it throws on a string field that is not valid UTF-8.  This
     // runs inside the read handler, and an exception escaping a handler unwinds
     // the io_context and takes the component's event loop with it, so the
     // failure is contained here: the handshake cannot continue without our
@@ -1883,13 +1883,13 @@ OutboundConnectionManager::send_message(const Message& msg,
                 // A relay is signed by its originator's identity key, so the
                 // cached key must be an identity algorithm.  RSA is for LoTW
                 // certificates and is never one; refuse it exactly as the
-                // Ed25519-only loader did, which reaches the corrupt-state
+                // identity-only loader did, which reaches the corrupt-state
                 // handling below (task 33).
                 if (loaded_originator_key->algorithm() != crypto::kIdentityAlgorithm)
                     throw std::invalid_argument(
                         "cached public key is a "
                         + loaded_originator_key->algorithm()
-                        + " key; Ed25519 is the only identity algorithm");
+                        + " key; P-384 is the only identity algorithm");
                 signing_key = loaded_originator_key.get();
             }
         } catch (const std::exception& e) {
@@ -2109,7 +2109,7 @@ OutboundConnectionManager::parse_hello_response(const std::string& line,
     // Validate the message (signature, timestamps, payload semantics) before
     // any of its contents is compared against the local network parameters.
     // The presented key is loaded first and on its own, so a malformed or
-    // non-Ed25519 PEM is reported as the payload error it is (108) and does
+    // non-P-384 PEM is reported as the payload error it is (108) and does
     // not escape as an unnumbered loader exception.  Everything
     // msg.validate_incoming() throws already carries the code for the rule it
     // broke -- signature 107, payload semantics 108, timestamps and clock 102-105

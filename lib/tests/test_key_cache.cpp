@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -20,7 +20,8 @@
 #include "ClientCache.h"
 #include "KeyCache.h"
 #include "PeerCache.h"
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
+#include "p384_key_fixtures.h"
 #include "test_support.h"
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -33,8 +34,8 @@ namespace
     // caches store and the KeyCache parses.
     struct TestKey
     {
-        dqvn::crypto::Ed25519KeyPair keypair =
-            dqvn::crypto::Ed25519KeyPair::generate();
+        dqvn::crypto::P384KeyPair keypair =
+            dqvn::crypto::P384KeyPair::generate();
 
         std::string pem() const { return keypair.public_key_pem(); }
         std::string fingerprint() const { return keypair.fingerprint_wire(); }
@@ -71,6 +72,7 @@ class KeyCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testPrimeLoadsClientsFirst);
     CPPUNIT_TEST(testPrimeOrdersClientsByRecency);
     CPPUNIT_TEST(testCapacityIsConfigurable);
+    CPPUNIT_TEST(testP384CompressedAndLegacyKeys);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -96,6 +98,7 @@ public:
     void testPrimeLoadsClientsFirst();
     void testPrimeOrdersClientsByRecency();
     void testCapacityIsConfigurable();
+    void testP384CompressedAndLegacyKeys();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(KeyCacheSuite);
@@ -273,4 +276,45 @@ KeyCacheSuite::testCapacityIsConfigurable()
     CPPUNIT_ASSERT(dqvn::KeyCache::instance().get("N_c") != nullptr);
     CPPUNIT_ASSERT(dqvn::KeyCache::instance().get("N_a") == nullptr);
     CPPUNIT_ASSERT(dqvn::KeyCache::instance().get("N_b") == nullptr);
+}
+
+void
+KeyCacheSuite::testP384CompressedAndLegacyKeys()
+{
+    dqvn::KeyCache::instance().set_capacity(4);
+    const dqvn::crypto::P384KeyPair key =
+        dqvn::crypto::P384KeyPair::generate();
+    const std::string uncompressed_pem = key.public_key_pem();
+    const std::string compressed_pem =
+        dqvn_test::p384_compressed_public_pem(key);
+    const std::string fingerprint = key.fingerprint_wire();
+
+    const std::shared_ptr<const dqvn::crypto::KeyPair> first =
+        dqvn::KeyCache::instance().load("N_p384", uncompressed_pem);
+    CPPUNIT_ASSERT(first != nullptr);
+    CPPUNIT_ASSERT_EQUAL(std::string("p384"), first->algorithm());
+    CPPUNIT_ASSERT_EQUAL(fingerprint, first->fingerprint_wire());
+
+    // A different PEM spelling replaces the cached parse (load's contract)
+    // but yields the same normalized P-384 fingerprint.
+    const std::shared_ptr<const dqvn::crypto::KeyPair> second =
+        dqvn::KeyCache::instance().load("N_p384", compressed_pem);
+    CPPUNIT_ASSERT(second != first);
+    CPPUNIT_ASSERT_EQUAL(fingerprint, second->fingerprint_wire());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), dqvn::KeyCache::instance().size());
+
+    // A PEM of an unsupported algorithm (X25519) is not parsed into the cache by
+    // the best-effort path, and an explicit load refuses it.
+    const std::string unsupported = dqvn_test::unsupported_x25519_public_pem();
+    dqvn::KeyCache::instance().add_if_valid("N_unsupported1", unsupported);
+    CPPUNIT_ASSERT(dqvn::KeyCache::instance().peek("N_unsupported1") == nullptr);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), dqvn::KeyCache::instance().size());
+    bool threw = false;
+    try {
+        (void)dqvn::KeyCache::instance().load("N_unsupported1", unsupported);
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    CPPUNIT_ASSERT_MESSAGE("an unsupported X25519 PEM was loaded", threw);
+    CPPUNIT_ASSERT(dqvn::KeyCache::instance().peek("N_unsupported1") == nullptr);
 }

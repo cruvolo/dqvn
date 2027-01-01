@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -157,7 +157,7 @@ signed_core()
     msg["issuedAt"] = 1764999990;
     msg["nonce"] = dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(16, 0x11));
     msg["payload"] = dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(64, 0x22));
-    msg["signature"] = dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(64, 0x33));
+    msg["signature"] = dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(96, 0x33));
     return msg;
 }
 

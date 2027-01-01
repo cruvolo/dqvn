@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -28,7 +28,9 @@
 #include "Message.h"
 #include "PeerCache.h"
 #include "ProtocolErrors.h"
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
+#include "crypto/RsaKeyPair.h"
+#include "p384_key_fixtures.h"
 #include "test_message_common.h"
 #include "test_support.h"
 
@@ -43,11 +45,11 @@ namespace fs = std::filesystem;
 
 struct TestIdentity
 {
-    std::shared_ptr<dqvn::crypto::Ed25519KeyPair> pair;
+    std::shared_ptr<dqvn::crypto::P384KeyPair> pair;
 
     TestIdentity()
-        : pair(std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate()))
+        : pair(std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate()))
     {
     }
 
@@ -117,7 +119,9 @@ struct KeyAddedSink
 dqvn::Message
 make_original(const std::string& origin_id)
 {
-    dqvn::ComponentState origin = make_test_state(origin_id);
+    dqvn::ComponentState origin(origin_id);
+    origin.set_keypair(std::make_shared<dqvn::crypto::P384KeyPair>(
+        dqvn::crypto::P384KeyPair::generate()));
     auto payload = std::make_unique<dqvn::CallsignSigningKeyPayload>();
     payload->publicKey = test_public_key_pem();
     payload->publicKeyFingerprint = test_public_key_fingerprint();
@@ -215,6 +219,7 @@ class KeyQueryHandlerSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testTofuConflicts);
     CPPUNIT_TEST(testEvictionRemovesOnlyNewCacheState);
     CPPUNIT_TEST(testStoreHelpersAndCallbacks);
+    CPPUNIT_TEST(testCompressedPemLookupAndLegacyRefusal);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -227,6 +232,7 @@ public:
     void testTofuConflicts();
     void testEvictionRemovesOnlyNewCacheState();
     void testStoreHelpersAndCallbacks();
+    void testCompressedPemLookupAndLegacyRefusal();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(KeyQueryHandlerSuite);
@@ -1122,4 +1128,161 @@ KeyQueryHandlerSuite::testStoreHelpersAndCallbacks()
     CPPUNIT_ASSERT(!callsign_keys.find_public_pem_by_fingerprint(
                         peer_identity.fingerprint())
                         .has_value());
+}
+
+// Key lookups and keyResp_v1 handling accept a P-384 key in either PEM point
+// encoding under the same normalized fingerprint, and reject an unsupported
+// X25519 or RSA key.
+void
+KeyQueryHandlerSuite::testCompressedPemLookupAndLegacyRefusal()
+{
+    KeyCacheGuard guard;
+    dqvn_test::TempDir scratch("dqvn-keyquery-p384-");
+    dqvn::PeerCache peer_cache((scratch.path() / "peer-cache.json").string());
+    dqvn::ClientCache client_cache((scratch.path() / "client-info.json").string());
+    dqvn::CallsignPubKeyStore callsign_store(
+        (scratch.path() / "callsign-pub").string());
+    dqvn::CallsignKeyStore callsign_keys(
+        (scratch.path() / "callsign-keys").string());
+
+    const dqvn::crypto::P384KeyPair key =
+        dqvn::crypto::P384KeyPair::generate();
+    const std::string compressed_pem =
+        dqvn_test::p384_compressed_public_pem(key);
+    const std::string fingerprint = key.fingerprint_wire();
+    CPPUNIT_ASSERT(compressed_pem != key.public_key_pem());
+
+    CPPUNIT_ASSERT(peer_cache.add_identity("test", "N_peer1", compressed_pem));
+    dqvn::ClientInfo client;
+    client.id = "C_client1";
+    client.pubkey = compressed_pem;
+    CPPUNIT_ASSERT(client_cache.add("test", client));
+    CPPUNIT_ASSERT(callsign_store.add(fingerprint, compressed_pem));
+
+    const TestIdentity self_identity;
+    const dqvn::ComponentState self = state_with_key("N_self1", self_identity);
+    dqvn::KeyQueryHandler node_handler(dqvn::KeyQueryHandler::Role::node,
+                                       self,
+                                       "test",
+                                       peer_cache,
+                                       client_cache,
+                                       &callsign_store,
+                                       nullptr);
+
+    const dqvn::KeyQueryHandler::LookupResult peer_by_id =
+        node_handler.build_key_response("req-peer-id", node_req_id("N_peer1"));
+    CPPUNIT_ASSERT(peer_by_id.found);
+    CPPUNIT_ASSERT_EQUAL(fingerprint, peer_by_id.payload.fingerprint);
+    CPPUNIT_ASSERT(peer_by_id.payload.validate().empty());
+    const dqvn::KeyQueryHandler::LookupResult peer_by_fp =
+        node_handler.build_key_response("req-peer-fp", node_req_fp(fingerprint));
+    CPPUNIT_ASSERT(peer_by_fp.found);
+    CPPUNIT_ASSERT_EQUAL(fingerprint, peer_by_fp.payload.fingerprint);
+    const dqvn::KeyQueryHandler::LookupResult client_by_fp =
+        node_handler.build_key_response("req-client-fp",
+                                        client_req_fp(fingerprint));
+    CPPUNIT_ASSERT(client_by_fp.found);
+    CPPUNIT_ASSERT_EQUAL(fingerprint, client_by_fp.payload.fingerprint);
+    const dqvn::KeyQueryHandler::LookupResult callsign_by_fp =
+        node_handler.build_key_response("req-callsign-fp",
+                                        callsign_req_fp(fingerprint));
+    CPPUNIT_ASSERT(callsign_by_fp.found);
+    CPPUNIT_ASSERT_EQUAL(fingerprint, callsign_by_fp.payload.fingerprint);
+
+    // A client answers a callsign request from its CallsignKeyStore by the
+    // normalized fingerprint.
+    const TestIdentity client_self_identity;
+    const dqvn::ComponentState client_self =
+        state_with_key("C_self1", client_self_identity);
+    dqvn::KeyQueryHandler client_handler(dqvn::KeyQueryHandler::Role::client,
+                                         client_self,
+                                         "test",
+                                         peer_cache,
+                                         client_cache,
+                                         nullptr,
+                                         &callsign_keys);
+    const std::shared_ptr<const dqvn::crypto::KeyPair> client_key =
+        callsign_keys.key_for_callsign("K1ABC");
+    const dqvn::KeyQueryHandler::LookupResult client_callsign =
+        client_handler.build_key_response(
+            "req-client-callsign",
+            callsign_req_fp(client_key->fingerprint_wire()));
+    CPPUNIT_ASSERT(client_callsign.found);
+    CPPUNIT_ASSERT_EQUAL(client_key->fingerprint_wire(),
+                         client_callsign.payload.fingerprint);
+    CPPUNIT_ASSERT_EQUAL(client_key->public_key_pem(),
+                         client_callsign.payload.publicKey);
+
+    // A compressed-PEM keyResp_v1 for a new node is accepted and cached with
+    // the normalized fingerprint.
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    SendSink send;
+    dqvn::KeyQueryManager manager(
+        io,
+        self,
+        std::bind(&SendSink::send, &send, std::placeholders::_1),
+        std::chrono::seconds(60));
+    const dqvn::Message original = make_original("C_origin1");
+    const TestIdentity origin_identity;
+    const dqvn::ComponentState origin =
+        state_with_key("N_origin1", origin_identity);
+    const std::string req =
+        manager.request_key(1,
+                            make_key(dqvn::KeyIdentifier::Type::node,
+                                     "N_peer2", std::string()),
+                            original);
+    const dqvn::Message resp = make_key_resp_message(
+        origin, "N_local1", req, "node", "N_peer2", fingerprint,
+        compressed_pem);
+    const dqvn::KeyQueryHandler::ResponseResult result =
+        node_handler.handle_key_response(resp, manager);
+    CPPUNIT_ASSERT(result.status
+                   == dqvn::KeyQueryHandler::ResponseStatus::kAccepted);
+    const std::optional<dqvn::PeerInfo> cached =
+        peer_cache.identity_info("test", "N_peer2");
+    CPPUNIT_ASSERT(cached.has_value());
+    CPPUNIT_ASSERT_EQUAL(fingerprint,
+                         dqvn::crypto::KeyPair::load_public_key_pem(cached->pubkey)
+                             ->fingerprint_wire());
+    const std::shared_ptr<const dqvn::crypto::KeyPair> parsed =
+        dqvn::KeyCache::instance().peek("N_peer2");
+    CPPUNIT_ASSERT(parsed);
+    CPPUNIT_ASSERT_EQUAL(fingerprint, parsed->fingerprint_wire());
+
+    // An unsupported X25519 keyResp_v1 and an RSA keyResp_v1 are dropped.
+    const std::string x25519_fp = dqvn::Base64::encode_urlsafe(
+        std::vector<uint8_t>(32, 0x77));
+    const std::string req_x25519 =
+        manager.request_key(2,
+                            make_key(dqvn::KeyIdentifier::Type::node,
+                                     "N_x255191", std::string()),
+                            original);
+    const dqvn::Message x25519_resp = make_key_resp_message(
+        origin, "N_local1", req_x25519, "node", "N_x255191", x25519_fp,
+        dqvn_test::unsupported_x25519_public_pem());
+    const dqvn::KeyQueryHandler::ResponseResult x25519_result =
+        node_handler.handle_key_response(x25519_resp, manager);
+    CPPUNIT_ASSERT(x25519_result.status
+                   == dqvn::KeyQueryHandler::ResponseStatus::kDropped);
+    CPPUNIT_ASSERT(x25519_result.detail.find("not a valid P-384 public key PEM")
+                   != std::string::npos);
+    CPPUNIT_ASSERT(!peer_cache.identity_info("test", "N_x255191").has_value());
+
+    const dqvn::crypto::RsaKeyPair rsa =
+        dqvn::crypto::RsaKeyPair::generate(2048);
+    const std::string req_rsa =
+        manager.request_key(3,
+                            make_key(dqvn::KeyIdentifier::Type::node,
+                                     "N_rsa1", std::string()),
+                            original);
+    const dqvn::Message rsa_resp = make_key_resp_message(
+        origin, "N_local1", req_rsa, "node", "N_rsa1",
+        rsa.fingerprint_wire(), rsa.public_key_pem());
+    const dqvn::KeyQueryHandler::ResponseResult rsa_result =
+        node_handler.handle_key_response(rsa_resp, manager);
+    CPPUNIT_ASSERT(rsa_result.status
+                   == dqvn::KeyQueryHandler::ResponseStatus::kDropped);
+    CPPUNIT_ASSERT(rsa_result.detail.find("RSA is for LoTW certificates only")
+                   != std::string::npos);
+    CPPUNIT_ASSERT(!peer_cache.identity_info("test", "N_rsa1").has_value());
 }

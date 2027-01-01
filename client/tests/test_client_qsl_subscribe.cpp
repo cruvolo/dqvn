@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -23,7 +23,7 @@
 #include <QsoRecordStore.h>
 #include <Timestamp.h>
 #include <Util.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -48,7 +48,7 @@ using dqvn_client_test::kStandardSalt2026;
 using dqvn_client_test::network_config;
 using dqvn_client_test::seed_loopback_peer;
 
-using dqvn::crypto::Ed25519KeyPair;
+using dqvn::crypto::P384KeyPair;
 
 namespace
 {
@@ -151,7 +151,7 @@ make_advisory(
 
 dqvn::Message
 make_qsl_frame(const dqvn::ComponentState& node,
-               const Ed25519KeyPair& node_key,
+               const P384KeyPair& node_key,
                const QslFrameSpec& spec)
 {
     const std::string raw = dqvn::canonical_qsl_bytes(spec.body);
@@ -185,7 +185,7 @@ void
 serve_subscription(dqvn_test::TcpListener& listener,
                    std::string node_id,
                    uint16_t port,
-                   const Ed25519KeyPair& node_key,
+                   const P384KeyPair& node_key,
                    SubscribeServerSpec spec,
                    ServerCapture* capture)
 {
@@ -364,7 +364,7 @@ ClientQslSubscribeSuite::testCursorAdvanceSkewAndNoNew()
         5, 3, kStandardSalt2026,
         R"({"qslCursorSkewSec": 100, "catchupIdleTimeoutSec": 2, "catchupTimeoutSec": 5})"));
     const std::string node_id = "N_subnode1";
-    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
+    const P384KeyPair node_key = P384KeyPair::generate();
 
     // Run 1: --subscribe-strict persists the pattern; unseen node starts at
     // after=0; two QSL frames advance the cursor to the greatest updatedAt.
@@ -443,7 +443,7 @@ ClientQslSubscribeSuite::testSinceOverrideAndPerNodeCursor()
         5, 3, kStandardSalt2026,
         R"({"qslCursorSkewSec": 100, "catchupIdleTimeoutSec": 2,
             "catchupTimeoutSec": 5, "subscribe": ["K1ABC"]})"));
-    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
+    const P384KeyPair node_key = P384KeyPair::generate();
 
     // Pre-seed a saved cursor for node A.
     dqvn::QslCursorStore cursors(qsls_root(home.path()).string());
@@ -526,7 +526,7 @@ ClientQslSubscribeSuite::testMultiFrameDedupAndIdleCompletion()
         5, 3, kStandardSalt2026,
         R"({"qslCursorSkewSec": 100, "subscribe": ["K1ABC"]})"));
     const std::string node_id = "N_multinode1";
-    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
+    const P384KeyPair node_key = P384KeyPair::generate();
 
     dqvn_test::TcpListener listener(AF_INET);
     seed_loopback_peer(home.path(), listener.port());
@@ -579,7 +579,7 @@ ClientQslSubscribeSuite::testInterruptedCatchupResume()
         5, 3, kStandardSalt2026,
         R"({"qslCursorSkewSec": 100, "subscribe": ["K1ABC"]})"));
     const std::string node_id = "N_resumen1";
-    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
+    const P384KeyPair node_key = P384KeyPair::generate();
 
     // Run 1: one frame is processed, then the node disconnects mid-catch-up.
     {
@@ -644,7 +644,7 @@ ClientQslSubscribeSuite::testResubmitStateReportedAndCleared()
         5, 3, kStandardSalt2026,
         R"({"qslCursorSkewSec": 100, "subscribe": ["K1ABC"]})"));
     const std::string node_id = "N_advisnode1";
-    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
+    const P384KeyPair node_key = P384KeyPair::generate();
 
     // Run 1: rev 0 QSL with a revision_conflict advisory marks the linked QSO
     // as needing revision 1 and the command reports it.
@@ -726,7 +726,7 @@ ClientQslSubscribeSuite::testFailureReportingDistinctFromNoNew()
     const TempConfigFile cfg(network_config(
         5, 3, kStandardSalt2026,
         R"({"subscribe": ["K1ABC", "W2DEF"]})"));
-    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
+    const P384KeyPair node_key = P384KeyPair::generate();
 
     // Connection failure: no peers.
     {

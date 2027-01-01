@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -45,7 +45,7 @@ namespace
         const std::string& frame,
         const std::string& field,
         const std::string& value,
-        const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp)
+        const std::shared_ptr<dqvn::crypto::P384KeyPair>& kp)
     {
         nlohmann::json hdr = nlohmann::json::parse(frame);
         hdr[field] = value;
@@ -115,7 +115,7 @@ private:
         TcpClient& client,
         const std::string& id,
         const std::string& node_id,
-        const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp,
+        const std::shared_ptr<dqvn::crypto::P384KeyPair>& kp,
         int ping_id)
     {
         dqvn::ComponentState state(id);
@@ -151,8 +151,8 @@ HelloReplaySuite::testNodeHelloReplayRefused()
     TempConfigHome home;
     NodeProcess proc = spawn(home);
 
-    const auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-        dqvn::crypto::Ed25519KeyPair::generate());
+    const auto kp = std::make_shared<dqvn::crypto::P384KeyPair>(
+        dqvn::crypto::P384KeyPair::generate());
     const std::string hello = make_hello_frame("nodeHello_v1", kp);
 
     TcpClient genuine(AF_INET, kTestPort);
@@ -201,8 +201,8 @@ HelloReplaySuite::testClientHelloReplayRefused()
     TempConfigHome home;
     NodeProcess proc = spawn(home);
 
-    const auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-        dqvn::crypto::Ed25519KeyPair::generate());
+    const auto kp = std::make_shared<dqvn::crypto::P384KeyPair>(
+        dqvn::crypto::P384KeyPair::generate());
     const std::string hello = make_hello_frame("clientHello_v1", kp);
 
     TcpClient genuine(AF_INET, kTestPort);
@@ -241,8 +241,8 @@ HelloReplaySuite::testHelloNonceReplayRefused()
     TempConfigHome home;
     NodeProcess proc = spawn(home);
 
-    const auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-        dqvn::crypto::Ed25519KeyPair::generate());
+    const auto kp = std::make_shared<dqvn::crypto::P384KeyPair>(
+        dqvn::crypto::P384KeyPair::generate());
     const std::string hello = make_hello_frame("nodeHello_v1", kp);
     const std::string nonce_replay = resign_with_header_field(
         hello,
@@ -288,10 +288,10 @@ HelloReplaySuite::testRejectedHelloDoesNotEnterHistory()
     TempConfigHome home;
     NodeProcess proc = spawn(home);
 
-    const auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-        dqvn::crypto::Ed25519KeyPair::generate());
-    const auto other_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-        dqvn::crypto::Ed25519KeyPair::generate());
+    const auto kp = std::make_shared<dqvn::crypto::P384KeyPair>(
+        dqvn::crypto::P384KeyPair::generate());
+    const auto other_kp = std::make_shared<dqvn::crypto::P384KeyPair>(
+        dqvn::crypto::P384KeyPair::generate());
     const std::string genuine_hello = make_node_hello_as("N_nonpollute1", kp);
 
     // The presented key no longer matches the signature over the payload.  The
@@ -337,8 +337,8 @@ HelloReplaySuite::testDistinctHellosStillAccepted()
     TempConfigHome home;
     NodeProcess proc = spawn(home);
 
-    const auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-        dqvn::crypto::Ed25519KeyPair::generate());
+    const auto kp = std::make_shared<dqvn::crypto::P384KeyPair>(
+        dqvn::crypto::P384KeyPair::generate());
     const std::string first_hello = make_node_hello_as("N_distinct1", kp);
     const std::string second_hello = make_node_hello_as("N_distinct2", kp);
 
