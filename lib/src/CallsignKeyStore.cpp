@@ -8,7 +8,7 @@
 #include "Platform.h"
 #include "Qso.h"
 #include "Util.h"
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 
 #include <filesystem>
 #include <memory>
@@ -32,17 +32,17 @@ namespace dqvn
         // hosts; the M7 LoTW import reads and writes the same form.
         constexpr const char* kKeyFileExtension = ".pem";
 
-        // A fresh callsign signing key.  The store holds whatever the crypto
-        // layer calls an identity algorithm (crypto::kIdentityAlgorithm); this
-        // is the one place that names the concrete type that produces one, the
-        // way Config's generate_identity_keypair() does for a component's own
-        // identity (task 33).  It returns the abstract base, so the store and
+        // A fresh P-384 callsign signing key.  P-384 is the identity
+        // algorithm (crypto::kIdentityAlgorithm); this is the one place that
+        // names the concrete type that produces one, the way Config's
+        // generate_identity_keypair() does for a component's own identity
+        // (task 33).  It returns the abstract base, so the store and
         // everything it hands a key to name no concrete key type.
         std::shared_ptr<const crypto::KeyPair>
         generate_callsign_keypair()
         {
-            return std::make_shared<const crypto::Ed25519KeyPair>(
-                crypto::Ed25519KeyPair::generate());
+            return std::make_shared<const crypto::P384KeyPair>(
+                crypto::P384KeyPair::generate());
         }
 
         // The key file at `path`, read and parsed as a private key PEM of an

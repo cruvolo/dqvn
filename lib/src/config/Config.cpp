@@ -25,8 +25,8 @@
 #include "Platform.h"
 #include "Subscription.h"
 
-#include "crypto/Ed25519KeyPair.h"
 #include "crypto/KeyPair.h"
+#include "crypto/P384KeyPair.h"
 
 using dqvn::Log;
 
@@ -48,8 +48,8 @@ const char kConfigFilename[] = "config.jsonc";
 std::unique_ptr<crypto::KeyPair>
 generate_identity_keypair()
 {
-    return std::make_unique<crypto::Ed25519KeyPair>(
-        crypto::Ed25519KeyPair::generate());
+    return std::make_unique<crypto::P384KeyPair>(
+        crypto::P384KeyPair::generate());
 }
 
 // The built-in default configuration, the base64-encoded config-default.jsonc

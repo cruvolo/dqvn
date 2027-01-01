@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 // Unit tests for dqvn::CallsignKeyStore (lib/src/CallsignKeyStore.cpp, folded
-// into libdqvn.so), the client's per-callsign signing key store: one Ed25519
+// into libdqvn.so), the client's per-callsign signing key store: one P-384
 // private key PEM per callsign, in the directory the configuration names by
 // client.callsignKeyDir.
 //
@@ -292,7 +292,9 @@ CallsignKeyStoreSuite::testStoredKeyIsTheOneGenerated()
     const std::string path = store.key_path("K1ABC");
     const std::string text = read_text(path);
     CPPUNIT_ASSERT(text.find("-----BEGIN PRIVATE KEY-----") != std::string::npos);
-    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(32), generated->private_key().size());
+    CPPUNIT_ASSERT_EQUAL(std::string("p384"), generated->algorithm());
+    CPPUNIT_ASSERT_EQUAL(384u, generated->bits());
+    CPPUNIT_ASSERT(generated->private_key().size() > 32);
 
     const std::unique_ptr<dqvn::crypto::KeyPair> loaded =
         dqvn::crypto::KeyPair::load_private_key_pem(text);
