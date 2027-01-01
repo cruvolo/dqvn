@@ -137,7 +137,11 @@ namespace dqvn::crypto
                 try {
                     source->value = (*source->callback)();
                 } catch (...) {
+                    // Record the exception and mark the source resolved so a
+                    // retry by libcrypto does not invoke the callback again:
+                    // the documented contract is at most one call per load.
                     source->callback_exception = std::current_exception();
+                    source->resolved = true;
                     return -1;
                 }
                 source->resolved = true;
