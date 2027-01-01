@@ -24,7 +24,7 @@ the following names consistently:
 - **node ID**: the `N_...` identifier of a node, carried in message `src`/`dest`, ack and
   error headers, and QSL `signedBy[].id`. The record fields `nodeId` and `sourceNodeId` hold
   node IDs.
-- **callsign signing key**: the per-callsign Ed25519 key stored in `CallsignKeyStore`, used
+- **callsign signing key**: the per-callsign P-384 key stored in `CallsignKeyStore`, used
   to sign a QSO submission's plaintext award payload (the callsign-level `signature` field
   of `qsoSubmission_v1`). Its public half is the **callsign signing public key**, carried in
   `callsignSigningKey_v1`. The **callsign signing key fingerprint** is its wire fingerprint

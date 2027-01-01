@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -663,7 +663,7 @@ namespace dqvn::crypto
 
         try {
             // A null md selects a digest-free scheme (Ed25519); RSA passes
-            // EVP_sha256().
+            // EVP_sha256() and P-384 passes EVP_sha384().
             if (EVP_DigestSignInit(ctx, nullptr, md, nullptr, pkey) <= 0)
                 throw std::runtime_error(openssl_error("crypto::KeyPair: EVP_DigestSignInit failed"));
 

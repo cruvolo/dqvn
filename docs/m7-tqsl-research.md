@@ -693,7 +693,7 @@ Existing facilities in `lib/include/crypto/` and `lib/src/crypto/`:
   load/emit.  `sign()`/`verify()` currently hardcode `EVP_sha256()` (`RsaKeyPair.cpp:309-344`).
 - `KeyPair::load_private_key_pem()` parses unencrypted PEM only; `parse_pem_key()` calls
   `PEM_read_bio_PrivateKey(bio, NULL, NULL, NULL)` (`KeyPair.cpp:36-67`) with no passphrase API.
-- `Sha256`, `AesGcm`, `Hash`, `Ed25519KeyPair`, `Base64`, `Bytes`, `Util::read_file` already
+- `Sha256`, `AesGcm`, `Hash`, `P384KeyPair`, `Base64`, `Bytes`, `Util::read_file` already
   exist.  `lib/src/crypto` links libcrypto, so X.509 APIs are available without a new dependency.
 - `lib/tests/support/test_cert.cpp` has a self-signed EC test-certificate helper; it can be
   extended or complemented with RSA/LoTW-shaped test certs.  There is no XML parser or zlib

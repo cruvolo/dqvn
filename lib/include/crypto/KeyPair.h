@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -266,10 +266,11 @@ namespace dqvn::crypto
 
     protected:
         // One-shot EVP sign/verify, shared by the subclasses.  `md` is the
-        // digest for hashed schemes (RSA passes EVP_sha256()); Ed25519 signs
-        // directly and passes nullptr, as in the POC.  Both throw
-        // std::runtime_error (with the OpenSSL error string) on any libcrypto
-        // failure; evp_verify() returns false for a non-matching signature.
+        // digest for hashed schemes (RSA passes EVP_sha256(), P-384 passes
+        // EVP_sha384()); Ed25519 signs directly and passes nullptr, as in the
+        // POC.  Both throw std::runtime_error (with the OpenSSL error string) on
+        // any libcrypto failure; evp_verify() returns false for a non-matching
+        // signature.
         static std::vector<uint8_t> evp_sign(EVP_PKEY* pkey,
                                              const std::vector<uint8_t>& data,
                                              const EVP_MD* md);

@@ -73,8 +73,8 @@ QSL bytes are identical to the old QSL.  The id is the same.  In
 `MatchCoordinator::ensure_qsl_attestations()`:
 
 - The existing record is loaded.
-- `has_own_qsl_signature()` is true, because Ed25519 signatures are deterministic and the
-  node already signed the exact same bytes.
+- `has_own_qsl_signature()` is true, because P-384 signatures are deterministic (constant
+  `nonce-type:1` with low-S canonicalization) and the node already signed the exact same bytes.
 - No new local attestation is created.
 - A new ledger production result is appended for the input pair `(A', B)` pointing at the
   same QSL id.
