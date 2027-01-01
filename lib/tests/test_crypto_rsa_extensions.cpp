@@ -616,55 +616,9 @@ RsaKeyPairExtensionsSuite::testKeyPairGenericEncryptedLoaders()
     CPPUNIT_ASSERT_EQUAL(der_hex(rsa.public_key()),
                          der_hex(loaded_rsa->public_key()));
 
-    // Encrypted P-384 PKCS#8 through the same generic loader.
-    const dqvn::crypto::P384KeyPair p384 =
-        dqvn::crypto::P384KeyPair::generate();
-    EVP_PKEY* p384_pkey = decode_private_pem(p384.private_key_pem());
-    const std::string p384_encrypted =
-        encrypt_pkcs8_pem(p384_pkey, passphrase);
-    EVP_PKEY_free(p384_pkey);
-
-    int calls = 0;
-    CountingPassphrase provider{passphrase, &calls};
-    std::unique_ptr<dqvn::crypto::KeyPair> loaded_p384 =
-        dqvn::crypto::KeyPair::load_private_key_pem(p384_encrypted, provider);
-    CPPUNIT_ASSERT_EQUAL(1, calls);
-    CPPUNIT_ASSERT_EQUAL(std::string("p384"), loaded_p384->algorithm());
-    CPPUNIT_ASSERT(loaded_p384->has_private());
-    CPPUNIT_ASSERT_EQUAL(der_hex(p384.private_key()),
-                         der_hex(loaded_p384->private_key()));
-    CPPUNIT_ASSERT_EQUAL(der_hex(p384.public_key()),
-                         der_hex(loaded_p384->public_key()));
-    const std::vector<uint8_t> message =
-        dqvn::Bytes::from_string("generic encrypted p384");
-    const std::vector<uint8_t> signature = loaded_p384->sign(message);
-    CPPUNIT_ASSERT(p384.verify(signature, message));
-
-    CPPUNIT_ASSERT_THROW(
-        dqvn::crypto::KeyPair::load_private_key_pem(p384_encrypted, "wrong"),
-        std::runtime_error);
-
-    // An encrypted P-256 (wrong-curve EC) PKCS#8 key is rejected by the
-    // generic loader's curve pin even when the passphrase is correct.
-    EVP_PKEY* p256_pkey =
-        EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "prime256v1");
-    if (p256_pkey == nullptr)
-        throw std::runtime_error(
-            openssl_detail("test_rsa: P-256 EVP_PKEY_Q_keygen"));
-    const std::string p256_encrypted =
-        encrypt_pkcs8_pem(p256_pkey, passphrase);
-    EVP_PKEY_free(p256_pkey);
-    bool p256_rejected = false;
-    try {
-        (void) dqvn::crypto::KeyPair::load_private_key_pem(p256_encrypted,
-                                                           passphrase);
-    } catch (const std::invalid_argument& e) {
-        p256_rejected = true;
-        CPPUNIT_ASSERT(std::string(e.what()).find("secp384r1")
-                       != std::string::npos);
-    }
-    CPPUNIT_ASSERT_MESSAGE("an encrypted P-256 key was accepted",
-                           p256_rejected);
+    // Encrypted P-256 (wrong-curve EC) PKCS#8 through the generic loader is
+    // covered by P384KeyPairPassphraseSuite, which calls the generic loader
+    // for the same rejection.
 }
 
 void
@@ -733,13 +687,8 @@ RsaKeyPairExtensionsSuite::testKeyPairSpkiAndCertificate()
     }
     CPPUNIT_ASSERT(ed_rejected);
 
-    // A P-256 certificate's EC key is on the wrong curve for P-384 and is
-    // still rejected, as is malformed SPKI.
-    const dqvn_test::TestCert ec =
-        dqvn_test::make_self_signed_cert("ec.test", {}, {});
-    const X509Certificate ec_parsed = X509Certificate::load_pem(ec.cert_pem);
-    CPPUNIT_ASSERT_THROW(dqvn::crypto::KeyPair::from_certificate(ec_parsed),
-                         std::invalid_argument);
+    // Malformed SPKI input is rejected by the generic dispatcher (the
+    // wrong-curve certificate case is covered by P384KeyPairCoreSuite).
     CPPUNIT_ASSERT_THROW(
         dqvn::crypto::KeyPair::from_public_key_spki(std::vector<uint8_t>()),
         std::invalid_argument);

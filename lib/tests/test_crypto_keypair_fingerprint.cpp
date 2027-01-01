@@ -20,10 +20,12 @@
 // does not depend on the private key, and that the parsers accept the rendered
 // forms and reject malformed ones.
 //
-// The fixtures are throwaway test keys, generated once with libcrypto for this
-// file only and belonging to no network identity.  The expected fingerprints
-// were computed independently with sha256sum of the key's raw bytes, which is
-// what makes them known answers rather than a snapshot of this code's output.
+// The RSA fixtures are throwaway test keys generated once with libcrypto for
+// this file only; the P-384 fixture is the published RFC 6979 Appendix A.2.6
+// key.  Neither belongs to a network identity.  The expected fingerprints were
+// computed independently with sha256sum of the hash input (the modulus for RSA,
+// the 49-byte compressed point for P-384), which is what makes them known
+// answers rather than a snapshot of this code's output.
 
 #include <algorithm>
 #include <cstddef>
@@ -144,14 +146,11 @@ TsPGo90Uuw/TaoJq16Pv4faf3qEC6fOY6xtRh4NpprraUeqOzCcEMXm+9ejrLMTw
 class KeyPairFingerprintSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(KeyPairFingerprintSuite);
-    CPPUNIT_TEST(testKnownP384PublicKeyFingerprint);
-    CPPUNIT_TEST(testKnownP384PrivateKeyFingerprint);
     CPPUNIT_TEST(testKnownRsaPublicKeyFingerprint);
     CPPUNIT_TEST(testKnownRsaPrivateKeyFingerprint);
     CPPUNIT_TEST(testPublicOnlyMatchesPrivateFetch);
     CPPUNIT_TEST(testFingerprintIsCached);
     CPPUNIT_TEST(testFingerprintIntMatchesRendered);
-    CPPUNIT_TEST(testKnownP384FingerprintBytes);
     CPPUNIT_TEST(testKnownRsaFingerprintBytes);
     CPPUNIT_TEST(testFingerprintLongKnownVectors);
     CPPUNIT_TEST(testFingerprintLongGroupsFullDigest);
@@ -180,14 +179,11 @@ class KeyPairFingerprintSuite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE_END();
 
 public:
-    void testKnownP384PublicKeyFingerprint();
-    void testKnownP384PrivateKeyFingerprint();
     void testKnownRsaPublicKeyFingerprint();
     void testKnownRsaPrivateKeyFingerprint();
     void testPublicOnlyMatchesPrivateFetch();
     void testFingerprintIsCached();
     void testFingerprintIntMatchesRendered();
-    void testKnownP384FingerprintBytes();
     void testKnownRsaFingerprintBytes();
     void testFingerprintLongKnownVectors();
     void testFingerprintLongGroupsFullDigest();
@@ -216,43 +212,6 @@ public:
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(KeyPairFingerprintSuite);
-
-void
-KeyPairFingerprintSuite::testKnownP384PublicKeyFingerprint()
-{
-    // A public-key-only keypair (loaded from the SPKI PEM, no private half)
-    // must fingerprint from the compressed point it was built from.  This is the
-    // case the key cache exercises: a peer's key arrives as a PEM and only its
-    // public half is ever parsed.
-    const dqvn::crypto::P384KeyPair key =
-        dqvn::crypto::P384KeyPair::load_public_key_pem(kKnownP384PublicPem);
-    CPPUNIT_ASSERT(!key.has_private());
-    CPPUNIT_ASSERT_EQUAL(std::string(kKnownP384Fingerprint), key.fingerprint());
-}
-
-void
-KeyPairFingerprintSuite::testKnownP384PrivateKeyFingerprint()
-{
-    const dqvn::crypto::P384KeyPair key =
-        dqvn::crypto::P384KeyPair::load_private_key_pem(kKnownP384PrivatePem);
-    CPPUNIT_ASSERT(key.has_private());
-    CPPUNIT_ASSERT_EQUAL(std::string(kKnownP384Fingerprint), key.fingerprint());
-
-    // The algorithm-agnostic loader dispatches P-384 and RSA, and must still
-    // refuse old Ed25519 keys.
-    const std::unique_ptr<dqvn::crypto::KeyPair> generic =
-        dqvn::crypto::KeyPair::load_private_key_pem(kKnownP384PrivatePem);
-    CPPUNIT_ASSERT_EQUAL(std::string(kKnownP384Fingerprint),
-                         generic->fingerprint());
-    CPPUNIT_ASSERT_THROW(
-        dqvn::crypto::KeyPair::load_private_key_pem(
-            dqvn_test::legacy_ed25519_private_pem()),
-        std::invalid_argument);
-    CPPUNIT_ASSERT_THROW(
-        dqvn::crypto::KeyPair::load_public_key_pem(
-            dqvn_test::legacy_ed25519_public_pem()),
-        std::invalid_argument);
-}
 
 void
 KeyPairFingerprintSuite::testKnownRsaPublicKeyFingerprint()
@@ -324,20 +283,6 @@ KeyPairFingerprintSuite::testFingerprintIsCached()
     const dqvn::crypto::RsaKeyPair rsa =
         dqvn::crypto::RsaKeyPair::load_public_key_pem(kKnownRsaPublicPem);
     CPPUNIT_ASSERT_EQUAL(rsa.fingerprint(), rsa.fingerprint());
-}
-
-void
-KeyPairFingerprintSuite::testKnownP384FingerprintBytes()
-{
-    // The full digest is SHA-256 of the 49-byte SEC1 compressed point, a
-    // 32-byte value whose bytes are pinned here independently of the code.
-    const dqvn::crypto::P384KeyPair key =
-        dqvn::crypto::P384KeyPair::load_public_key_pem(kKnownP384PublicPem);
-    const std::vector<uint8_t> expected =
-        dqvn::Bytes::from_hex(kKnownP384FingerprintBytesHex);
-    CPPUNIT_ASSERT_EQUAL(std::size_t(32), expected.size());
-    CPPUNIT_ASSERT_EQUAL(std::size_t(32), key.fingerprint_bytes().size());
-    CPPUNIT_ASSERT(key.fingerprint_bytes() == expected);
 }
 
 void

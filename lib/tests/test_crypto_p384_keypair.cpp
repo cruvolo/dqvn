@@ -528,6 +528,9 @@ P384KeyPairCoreSuite::testPemStringRoundTrips()
         dqvn::Bytes::from_string("PEM round trip");
 
     const std::string public_pem = key.public_key_pem();
+    CPPUNIT_ASSERT_EQUAL(pem_from_pkey(pkey_from_der(key.public_key(), false).get(),
+                                       false),
+                         public_pem);
     CPPUNIT_ASSERT(public_pem.compare(0, 26, "-----BEGIN PUBLIC KEY-----") == 0);
     CPPUNIT_ASSERT(public_pem.find("-----END PUBLIC KEY-----")
                    != std::string::npos);
@@ -1183,6 +1186,10 @@ P384KeyPairCurvePinningSuite::testRejectsOtherCurvesEveryPath()
             dqvn::crypto::KeyPair::load_public_key_pem(public_pem), curve);
         ASSERT_INVALID_ARGUMENT(
             dqvn::crypto::KeyPair::load_private_key_pem(private_pem), curve);
+        ASSERT_INVALID_ARGUMENT(
+            dqvn::crypto::KeyPair::load_private_key_pem(private_pem,
+                                                        passphrase),
+            curve);
         ASSERT_INVALID_ARGUMENT(
             dqvn::crypto::KeyPair::load_private_key_pem(encrypted_pem,
                                                         passphrase),

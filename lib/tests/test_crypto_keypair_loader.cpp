@@ -63,19 +63,6 @@ x25519_pkey()
     return pkey;
 }
 
-// A valid EC key on the named curve, for testing that the generic loaders
-// dispatch only secp384r1 and reject every other curve.
-static EVP_PKEY*
-ec_pkey(const char* group)
-{
-    EVP_PKEY* pkey = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", group);
-    if (pkey == nullptr) {
-        throw std::runtime_error(
-            std::string("test ec_pkey: EVP_PKEY_Q_keygen failed for ") + group);
-    }
-    return pkey;
-}
-
 // Fixtures.  These are throwaway test keys, generated once with libcrypto
 // outside this codebase and embedded so the loaders are exercised against PEM
 // they did not produce.  They belong to no network identity.  The Ed25519 PEMs
@@ -165,7 +152,6 @@ class KeyPairGenericLoaderSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testLoadRsaPrivatePem);
     CPPUNIT_TEST(testRoundTripPem);
     CPPUNIT_TEST(testRejectsEd25519Pem);
-    CPPUNIT_TEST(testRejectsWrongCurveEcPem);
     CPPUNIT_TEST(testUnsupportedAlgorithmThrows);
     CPPUNIT_TEST(testWrongPemKindThrows);
     CPPUNIT_TEST(testMalformedPemThrows);
@@ -179,7 +165,6 @@ public:
     void testLoadRsaPrivatePem();
     void testRoundTripPem();
     void testRejectsEd25519Pem();
-    void testRejectsWrongCurveEcPem();
     void testUnsupportedAlgorithmThrows();
     void testWrongPemKindThrows();
     void testMalformedPemThrows();
@@ -205,6 +190,7 @@ KeyPairGenericLoaderSuite::testLoadP384PublicPem()
                          dqvn::Bytes::to_hex(loaded->public_key()));
     CPPUNIT_ASSERT(dynamic_cast<const dqvn::crypto::P384KeyPair*>(loaded.get())
                    != nullptr);
+    CPPUNIT_ASSERT_EQUAL(source.fingerprint_wire(), loaded->fingerprint_wire());
 
     const std::vector<uint8_t> msg = dqvn::Bytes::from_string("message");
     const std::vector<uint8_t> sig = source.sign(msg);
@@ -231,6 +217,7 @@ KeyPairGenericLoaderSuite::testLoadP384PrivatePem()
                          dqvn::Bytes::to_hex(loaded->public_key()));
     CPPUNIT_ASSERT(dynamic_cast<const dqvn::crypto::P384KeyPair*>(loaded.get())
                    != nullptr);
+    CPPUNIT_ASSERT_EQUAL(source.fingerprint_wire(), loaded->fingerprint_wire());
 
     const std::vector<uint8_t> msg = dqvn::Bytes::from_string("message");
     const std::vector<uint8_t> loaded_sig = loaded->sign(msg);
@@ -351,54 +338,6 @@ KeyPairGenericLoaderSuite::testRejectsEd25519Pem()
 }
 
 void
-KeyPairGenericLoaderSuite::testRejectsWrongCurveEcPem()
-{
-    // An EC key on another curve must be rejected when it reaches the P-384
-    // dispatch, never accepted just because EVP_PKEY_id() is EVP_PKEY_EC.
-    static const char* const kOtherCurves[] = {
-        "prime256v1",
-        "secp256k1",
-        "brainpoolP256r1",
-    };
-    for (const char* const group : kOtherCurves) {
-        EVP_PKEY* pkey = ec_pkey(group);
-        const std::string public_pem = pem_from_pkey(pkey, false);
-        const std::string private_pem = pem_from_pkey(pkey, true);
-        EVP_PKEY_free(pkey);
-
-        bool public_rejected = false;
-        try {
-            dqvn::crypto::KeyPair::load_public_key_pem(public_pem);
-        } catch (const std::invalid_argument& e) {
-            public_rejected = true;
-            CPPUNIT_ASSERT(std::string(e.what()).find(group) != std::string::npos);
-        }
-        CPPUNIT_ASSERT(public_rejected);
-
-        bool private_rejected = false;
-        try {
-            dqvn::crypto::KeyPair::load_private_key_pem(private_pem);
-        } catch (const std::invalid_argument& e) {
-            private_rejected = true;
-            CPPUNIT_ASSERT(std::string(e.what()).find(group) != std::string::npos);
-        }
-        CPPUNIT_ASSERT(private_rejected);
-
-        // The passphrase-aware generic loader reaches the same P-384 pin
-        // through key_pair_from_private_pkey().
-        bool passphrase_rejected = false;
-        try {
-            dqvn::crypto::KeyPair::load_private_key_pem(private_pem,
-                                                         std::string("passphrase"));
-        } catch (const std::invalid_argument& e) {
-            passphrase_rejected = true;
-            CPPUNIT_ASSERT(std::string(e.what()).find(group) != std::string::npos);
-        }
-        CPPUNIT_ASSERT(passphrase_rejected);
-    }
-}
-
-void
 KeyPairGenericLoaderSuite::testUnsupportedAlgorithmThrows()
 {
     // X25519 keys are structurally ordinary PEM keys, but they are neither
@@ -469,59 +408,24 @@ KeyPairGenericLoaderSuite::testEmptyPemThrows()
     CPPUNIT_ASSERT_THROW(dqvn::crypto::KeyPair::load_public_key_pem(""), std::runtime_error);
     CPPUNIT_ASSERT_THROW(dqvn::crypto::KeyPair::load_private_key_pem(""), std::runtime_error);
 }
-// Rejection and known-answer tests for the generic loaders: the fixed Ed25519
-// PEMs above must be refused as unsupported algorithms, while the fixed RSA
-// PEMs must load, carry the key they name, and agree with the pinned
-// signature.  The RSA fixtures never call generate(), so a regression in
-// serialization, parsing, or the algorithm dispatch shows up against keys this
-// codebase did not produce.
+// Known-answer tests for the generic loaders: the fixed RSA PEMs above must
+// load, carry the key they name, and agree with the pinned signature.  The RSA
+// fixtures never call generate(), so a regression in serialization, parsing,
+// or the algorithm dispatch shows up against keys this codebase did not
+// produce.  (The Ed25519 rejection tests live in KeyPairGenericLoaderSuite.)
 class KeyPairKnownVectorSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(KeyPairKnownVectorSuite);
-    CPPUNIT_TEST(testEd25519PublicKeyPemRejected);
-    CPPUNIT_TEST(testEd25519PrivateKeyPemRejected);
     CPPUNIT_TEST(testKnownRsaPublicKeyPem);
     CPPUNIT_TEST(testKnownRsaPrivateKeyPem);
     CPPUNIT_TEST_SUITE_END();
 
 public:
-    void testEd25519PublicKeyPemRejected();
-    void testEd25519PrivateKeyPemRejected();
     void testKnownRsaPublicKeyPem();
     void testKnownRsaPrivateKeyPem();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(KeyPairKnownVectorSuite);
-
-void
-KeyPairKnownVectorSuite::testEd25519PublicKeyPemRejected()
-{
-    bool rejected = false;
-    try {
-        dqvn::crypto::KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
-    } catch (const std::invalid_argument& e) {
-        rejected = true;
-        const std::string what = e.what();
-        CPPUNIT_ASSERT(what.find("ED25519") != std::string::npos);
-        CPPUNIT_ASSERT(what.find("p384, rsa") != std::string::npos);
-    }
-    CPPUNIT_ASSERT(rejected);
-}
-
-void
-KeyPairKnownVectorSuite::testEd25519PrivateKeyPemRejected()
-{
-    bool rejected = false;
-    try {
-        dqvn::crypto::KeyPair::load_private_key_pem(kKnownEd25519PrivatePem);
-    } catch (const std::invalid_argument& e) {
-        rejected = true;
-        const std::string what = e.what();
-        CPPUNIT_ASSERT(what.find("ED25519") != std::string::npos);
-        CPPUNIT_ASSERT(what.find("p384, rsa") != std::string::npos);
-    }
-    CPPUNIT_ASSERT(rejected);
-}
 
 void
 KeyPairKnownVectorSuite::testKnownRsaPublicKeyPem()
