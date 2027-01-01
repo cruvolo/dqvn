@@ -394,6 +394,14 @@ ClientQslSubscribeSuite::testCursorAdvanceSkewAndNoNew()
         CPPUNIT_ASSERT_MESSAGE(r.out,
             r.out.find("stored updates for 2 QSL record(s) from 2 frame(s)")
                 != std::string::npos);
+        // A client is not a relay: received QSL broadcasts are not relayed.
+        CPPUNIT_ASSERT_MESSAGE(r.out + r.err,
+            r.out.find("relaying qsl_v1") == std::string::npos);
+        CPPUNIT_ASSERT_MESSAGE(r.out,
+            r.out.find("date=2026-04-10 call1=K1ABC band=80m mode=SSB "
+                       "awards={\"usState\":\"CT\"} call2=W2DEF band=80m "
+                       "mode=SSB awards={\"usState\":\"NY\"} verifiedSigners=1")
+                != std::string::npos);
     }
 
     dqvn::QslCursorStore cursors(qsls_root(home.path()).string());

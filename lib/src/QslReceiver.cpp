@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -93,6 +93,15 @@ merge_verified(std::vector<QslSignedByEntry>& verified,
 {
     if (!contains_tuple(verified, entry))
         verified.push_back(entry);
+}
+
+std::size_t
+count_verified_signers(const std::vector<QslSignedByEntry>& entries)
+{
+    std::set<std::string> nodes;
+    for (const QslSignedByEntry& entry : entries)
+        nodes.insert(entry.nodeId);
+    return nodes.size();
 }
 
 std::string
@@ -428,6 +437,8 @@ QslReceiver::Impl::on_qsl_message(const Message& msg,
     if (qsl_ops.empty() && advisory_ops.empty()) {
         // Nothing new verified: all entries were duplicates, invalid, or had
         // missing keys.  Do not create or update a record.
+        if (existing)
+            local.verified_signers = count_verified_signers(existing->signedBy);
         return finish(local, report, invalid_before, false);
     }
 
@@ -459,6 +470,7 @@ QslReceiver::Impl::on_qsl_message(const Message& msg,
         QslAdvisoryRecord& advisory_record = record.advisories[index];
         merge_verified(advisory_record.signedBy, op.entry);
     }
+    local.verified_signers = count_verified_signers(record.signedBy);
 
     const bool notice_present = existing
         && contains_notice(*existing, msg.header().msgId);

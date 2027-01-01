@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -33,6 +33,17 @@ namespace dqvn_client
 
 namespace
 {
+
+std::string
+json_compact_for_log(const nlohmann::json& value)
+{
+    try {
+        return value.dump(-1, ' ', false,
+                          nlohmann::json::error_handler_t::replace);
+    } catch (const std::exception&) {
+        return "<unprintable>";
+    }
+}
 
 std::string
 join_keys(const std::vector<dqvn::KeyIdentifier>& keys)
@@ -593,6 +604,24 @@ ClientKeyRuntime::ingest_qsl_message(const dqvn::Message& msg)
         return false;
     if (!report.qsl_signature_verified)
         return false;
+    const auto* payload =
+        dynamic_cast<const dqvn::QslPayload*>(&msg.payload());
+    if (payload) {
+        const dqvn::QslBody& qsl = payload->qsl;
+        dqvn::Log::info()
+            << "inbound qsl_v1 " << msg.header().msgId << " from "
+            << msg.header().src << ": date=" << qsl.qsoDateUtc
+            << " call1=" << qsl.call1.callsign
+            << " band=" << qsl.call1.band
+            << " mode=" << qsl.call1.mode
+            << " awards=" << json_compact_for_log(qsl.call1.awards)
+            << " call2=" << qsl.call2.callsign
+            << " band=" << qsl.call2.band
+            << " mode=" << qsl.call2.mode
+            << " awards=" << json_compact_for_log(qsl.call2.awards)
+            << " verifiedSigners=" << report.verified_signers
+            << " skippedSignatures=" << report.invalid_signatures;
+    }
     if (report.stored) {
         dqvn::Log::debug() << "client: stored qsl_v1 " << msg.header().msgId
                            << " from " << msg.header().src << " record="

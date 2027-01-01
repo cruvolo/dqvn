@@ -648,6 +648,23 @@ ClientQslIngestionSuite::testValidQslStoredWithRawBytes()
     CPPUNIT_ASSERT_MESSAGE(capture.error, capture.error.empty());
     CPPUNIT_ASSERT_EQUAL_MESSAGE(r.out + r.err, 0, r.exit_code);
     CPPUNIT_ASSERT_MESSAGE(r.out, r.out.find("inbound qsl_v1") != std::string::npos);
+    // A client is not a relay: an inbound broadcast is consumed locally.
+    CPPUNIT_ASSERT_MESSAGE(r.out + r.err,
+        r.out.find("relaying qsl_v1") == std::string::npos);
+    // The accepted QSL logs its details and its verified signer count.
+    CPPUNIT_ASSERT_MESSAGE(r.out, r.out.find("date=2026-04-10") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(r.out, r.out.find("call1=K1ABC") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(r.out, r.out.find("call2=W2DEF") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(r.out, r.out.find("band=80m") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(r.out, r.out.find("mode=SSB") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(r.out,
+        r.out.find("awards={\"usState\":\"CT\"}") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(r.out,
+        r.out.find("awards={\"usState\":\"NY\"}") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(r.out,
+        r.out.find("verifiedSigners=1") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(r.out,
+        r.out.find("skippedSignatures=0") != std::string::npos);
 
     const dqvn::QslRecordId id = dqvn::qsl_record_id(body);
     dqvn::QslRecordStore store(default_qsls_root(home.path()).string());
@@ -722,6 +739,14 @@ ClientQslIngestionSuite::testPartialMissingKeyAddsSignature()
     CPPUNIT_ASSERT_MESSAGE(r.out,
         r.out.find("queued qsl_v1") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE(r.out, r.out.find("inbound qsl_v1") != std::string::npos);
+    // Both signatures verify once the missing node key arrives; the first
+    // ingest counted only the signer whose key was already known.
+    CPPUNIT_ASSERT_MESSAGE(r.out,
+        r.out.find("verifiedSigners=1") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(r.out,
+        r.out.find("verifiedSigners=2") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(r.out + r.err,
+        r.out.find("relaying qsl_v1") == std::string::npos);
 
     const dqvn::QslRecordId id = dqvn::qsl_record_id(make_qsl_body());
     dqvn::QslRecordStore store(default_qsls_root(home.path()).string());
@@ -758,6 +783,11 @@ ClientQslIngestionSuite::testPartialValidSubsetRetainedWithoutKey()
     CPPUNIT_ASSERT_MESSAGE(capture.error, capture.error.empty());
     CPPUNIT_ASSERT_EQUAL_MESSAGE(r.out + r.err, 0, r.exit_code);
     CPPUNIT_ASSERT_EQUAL(std::string("N_signerb1"), capture.key_req_id);
+    // The unverified signer is skipped and reported, not counted.
+    CPPUNIT_ASSERT_MESSAGE(r.out,
+        r.out.find("verifiedSigners=1") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(r.out,
+        r.out.find("skippedSignatures=1") != std::string::npos);
 
     const dqvn::QslRecordId id = dqvn::qsl_record_id(make_qsl_body());
     dqvn::QslRecordStore store(default_qsls_root(home.path()).string());

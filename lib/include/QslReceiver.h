@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -82,6 +82,10 @@ namespace dqvn
             // True when at least one top-level QSL signature verified (newly
             // or as an already-stored duplicate) during this call.
             bool qsl_signature_verified = false;
+            // Number of distinct nodes whose top-level QSL signatures are
+            // verified in the stored record after this call (new or already
+            // stored).  Unverified and skipped signers are not counted.
+            std::size_t verified_signers = 0;
             // True when at least one advisory signature verified (newly or as
             // an already-stored duplicate) during this call.
             bool advisory_signature_verified = false;

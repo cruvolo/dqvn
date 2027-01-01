@@ -1446,9 +1446,14 @@ OutboundConnectionManager::create_established_handler()
     callbacks.key_resolver =
         std::bind(&OutboundConnectionManager::originator_key, this,
                   std::placeholders::_1);
-    callbacks.relay =
-        std::bind(&OutboundConnectionManager::relay_prepared, this,
-                  std::placeholders::_1);
+    // A component without a relay callback is not a relay (the client): leave
+    // the handler's relay slot empty so a broadcast is handled locally and is
+    // neither logged as relaying nor prepared for a next hop.
+    if (relay_callback_) {
+        callbacks.relay =
+            std::bind(&OutboundConnectionManager::relay_prepared, this,
+                      std::placeholders::_1);
+    }
     callbacks.forward =
         std::bind(&OutboundConnectionManager::forward_prepared, this,
                   std::placeholders::_1, std::placeholders::_2);

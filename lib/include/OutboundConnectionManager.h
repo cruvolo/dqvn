@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -323,8 +323,8 @@ public:
     // broadcast messages the node forwards (qsoSubmission_v1, qsl_v1,
     // callsignSigningKey_v1), exactly as the
     // inbound PeerConnection does.  Must be set before start(); with no
-    // callback (a client, which does not relay) such a message is logged and
-    // otherwise ignored.
+    // callback (a client, which does not relay) such a message is handled
+    // locally and is not relayed or logged as relaying.
     void set_relay_callback(RelayCallback cb);
 
     // Set the forward callback.  Invoked from the established dispatch for a

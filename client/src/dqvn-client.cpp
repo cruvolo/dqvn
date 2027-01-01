@@ -1471,16 +1471,10 @@ handle_subscribe_resp(const dqvn::Message& msg)
     }
 }
 
-// A qsl_v1 is the match notice the subscription exists for.  The client key
-// runtime has already validated and stored any verified signatures and
-// advisories through QslRecordStore before dispatching here; this handler logs
-// the accepted notice.
-void
-handle_qsl(const dqvn::Message& msg)
-{
-    Log::info() << "inbound qsl_v1 " << msg.header().msgId << " from "
-                << msg.header().src;
-}
+// A qsl_v1 is the match notice the subscription exists for.  Accepted notices
+// are logged with their details and verified signer count by
+// ClientKeyRuntime::ingest_qsl_message(), which is where the signature
+// verification result is known, so there is nothing left to log here.
 
 // TODO: cache a callsign signing key the client learns (a peer's, or its own
 // echoed back) so a later qsoSubmission_v1 or qsl_v1 can be resolved to the key
@@ -1507,7 +1501,7 @@ handle_inbound_message(const dqvn::Message& msg)
     } else if (type == "subscribeResp_v1") {
         handle_subscribe_resp(msg);
     } else if (type == "qsl_v1") {
-        handle_qsl(msg);
+        // Logged when accepted by ClientKeyRuntime; no client action here.
     } else if (type == "callsignSigningKey_v1") {
         handle_callsign_signing_key(msg);
     } else {
