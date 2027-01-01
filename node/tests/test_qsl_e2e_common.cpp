@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -14,7 +14,7 @@
 #include <Platform.h>
 #include <Timestamp.h>
 #include <Util.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 
 #include <cppunit/extensions/HelperMacros.h>
 
@@ -86,7 +86,7 @@ fast_hash_profile()
 std::string
 write_node_config(const std::string& home,
                   const std::string& node_id,
-                  const std::shared_ptr<Ed25519KeyPair>& node_key,
+                  const std::shared_ptr<P384KeyPair>& node_key,
                   uint16_t port,
                   const nlohmann::json& extra_node)
 {
@@ -174,7 +174,7 @@ client_qsos_dir(const std::string& home)
 void
 seed_callsign_key(const std::string& home,
                   const std::string& callsign,
-                  const Ed25519KeyPair& keypair)
+                  const P384KeyPair& keypair)
 {
     dqvn::CallsignKeyStore store(home + "/callsignKeys");
     dqvn::Platform::instance().write_file_atomic(
@@ -279,7 +279,7 @@ seed_local_qso(const std::string& home,
     rev.revision = 0;
     rev.awards = awards;
     rev.callsignSigningKeyFingerprint =
-        dqvn::crypto::Ed25519KeyPair::generate().fingerprint_wire();
+        dqvn::crypto::P384KeyPair::generate().fingerprint_wire();
     rev.submittedAt = 100;
     rev.lastSubmittedAt = 100;
     dqvn::SubmissionFrame frame;
@@ -322,7 +322,9 @@ std::string
 sign_text(const dqvn::crypto::KeyPair& key, const std::string& text)
 {
     const std::vector<uint8_t> data(text.begin(), text.end());
-    return dqvn::Base64::encode_urlsafe(key.sign(data));
+    const std::vector<uint8_t> signature = key.sign(data);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(96), signature.size());
+    return dqvn::Base64::encode_urlsafe(signature);
 }
 
 dqvn::QslSignedByEntry
@@ -439,9 +441,9 @@ wait_for_bucket_entries(const std::string& store_root,
 
 std::string
 make_fast_node_hello_as(const std::string& node_id,
-                        const std::shared_ptr<Ed25519KeyPair>& kp)
+                        const std::shared_ptr<P384KeyPair>& kp)
 {
-    std::shared_ptr<Ed25519KeyPair> key = kp;
+    std::shared_ptr<P384KeyPair> key = kp;
     if (!key)
         key = dqvn_node_test::test_keypair();
     dqvn::ComponentState state(node_id);
@@ -463,7 +465,7 @@ std::string
 join_raw_node_peer(TcpClient& peer,
                    NodeProcess& proc,
                    const std::string& peer_id,
-                   const std::shared_ptr<Ed25519KeyPair>& peer_key,
+                   const std::shared_ptr<P384KeyPair>& peer_key,
                    std::size_t established_before)
 {
     const std::string hello = peer.recv_line();
@@ -491,7 +493,7 @@ std::string
 join_raw_client_as(TcpClient& client,
                    NodeProcess& proc,
                    const std::string& client_id,
-                   const std::shared_ptr<Ed25519KeyPair>& client_key,
+                   const std::shared_ptr<P384KeyPair>& client_key,
                    std::size_t established_before)
 {
     const std::string hello = client.recv_line();
@@ -533,8 +535,16 @@ make_submission_json(const ClientQso& qso,
 
     std::vector<nlohmann::json> submissions = normalized.create_submissions(
         signing_key, 3, 5, {fast_hash_profile()});
-    for (nlohmann::json& sub : submissions)
+    for (nlohmann::json& sub : submissions) {
         sub["revision"] = revision;
+        // Every submission carries the fixed 96-byte P-384 P1363 callsign
+        // signature (128 base64url characters).
+        const std::string signature_b64 = sub.at("signature").get<std::string>();
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(128),
+                             signature_b64.size());
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(96),
+                             dqvn::Base64::decode(signature_b64).size());
+    }
     return submissions;
 }
 

@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -29,6 +29,8 @@
 #include <vector>
 
 #include <openssl/bn.h>
+#include <openssl/ec.h>
+#include <openssl/ecdsa.h>
 
 #include "Base64.h"
 #include "Bytes.h"
@@ -163,6 +165,40 @@ namespace
             && BN_cmp(s.get(), half.get()) <= 0;
     }
 
+    // Re-encode a 96-byte P1363 signature as an OpenSSL DER ECDSA_SIG, for
+    // checking that the DER form (the internal encoding) is not accepted on
+    // the wire.
+    std::vector<uint8_t>
+    p1363_as_der(const std::vector<uint8_t>& signature)
+    {
+        if (signature.size() != 96)
+            throw std::invalid_argument("test: signature is not 96 bytes");
+        const std::vector<uint8_t> r_bytes(signature.begin(),
+                                           signature.begin() + 48);
+        const std::vector<uint8_t> s_bytes(signature.begin() + 48,
+                                           signature.end());
+        BignumPtr r = bn_from_bytes(r_bytes);
+        BignumPtr s = bn_from_bytes(s_bytes);
+        std::unique_ptr<ECDSA_SIG, void (*)(ECDSA_SIG*)> sig(
+            ECDSA_SIG_new(), ECDSA_SIG_free);
+        if (!sig)
+            throw std::runtime_error("test: ECDSA_SIG_new failed");
+        if (ECDSA_SIG_set0(sig.get(), r.get(), s.get()) != 1)
+            throw std::runtime_error("test: ECDSA_SIG_set0 failed");
+        r.release();
+        s.release();
+        unsigned char* der = nullptr;
+        const int len = i2d_ECDSA_SIG(sig.get(), &der);
+        if (len <= 0 || der == nullptr) {
+            if (der != nullptr)
+                OPENSSL_free(der);
+            throw std::runtime_error("test: i2d_ECDSA_SIG failed");
+        }
+        std::vector<uint8_t> out(der, der + len);
+        OPENSSL_free(der);
+        return out;
+    }
+
     // Return the malleated high-S form (r, n - s) of a 96-byte signature.
     std::vector<uint8_t>
     high_s_variant(const std::vector<uint8_t>& signature)
@@ -192,7 +228,9 @@ class P384SignatureSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testRfc6979GoldenSignatures);
     CPPUNIT_TEST(testRfc6979HighSRejected);
     CPPUNIT_TEST(testGeneratedSignatureDeterministicLowSAndVerifiable);
+    CPPUNIT_TEST(testFixedWidthZeroPaddedCoordinates);
     CPPUNIT_TEST(testRejectsMalformedAndOutOfRange);
+    CPPUNIT_TEST(testRejectsDerEncodingAndWrongKey);
     CPPUNIT_TEST(testSignContractErrors);
     CPPUNIT_TEST_SUITE_END();
 
@@ -200,7 +238,9 @@ public:
     void testRfc6979GoldenSignatures();
     void testRfc6979HighSRejected();
     void testGeneratedSignatureDeterministicLowSAndVerifiable();
+    void testFixedWidthZeroPaddedCoordinates();
     void testRejectsMalformedAndOutOfRange();
+    void testRejectsDerEncodingAndWrongKey();
     void testSignContractErrors();
 };
 
@@ -315,14 +355,21 @@ P384SignatureSuite::testRejectsMalformedAndOutOfRange()
         dqvn::Bytes::from_hex(kP384OrderHex);
     CPPUNIT_ASSERT(key.verify(valid, data));
 
-    // Wrong lengths, including a DER-sized vector.
+    // Wrong lengths: empty, the old 64-byte Ed25519 length, 95 and 97
+    // around the fixed 96 bytes, and DER-length vectors (100-104).
     CPPUNIT_ASSERT(!key.verify(std::vector<uint8_t>(), data));
+    CPPUNIT_ASSERT(!key.verify(std::vector<uint8_t>(64, 0x00), data));
+    CPPUNIT_ASSERT(!key.verify(std::vector<uint8_t>(95, 0x00), data));
+    CPPUNIT_ASSERT(!key.verify(std::vector<uint8_t>(97, 0x00), data));
     CPPUNIT_ASSERT(!key.verify(
         std::vector<uint8_t>(valid.begin(), valid.end() - 1), data));
     std::vector<uint8_t> longer = valid;
     longer.push_back(0x00);
     CPPUNIT_ASSERT(!key.verify(longer, data));
-    CPPUNIT_ASSERT(!key.verify(std::vector<uint8_t>(102, 0x30), data));
+    for (std::size_t len : {std::size_t(100), std::size_t(101),
+                            std::size_t(102), std::size_t(103),
+                            std::size_t(104)})
+        CPPUNIT_ASSERT(!key.verify(std::vector<uint8_t>(len, 0x30), data));
 
     // Zero r or zero s.
     std::vector<uint8_t> bad = valid;
@@ -351,6 +398,74 @@ P384SignatureSuite::testRejectsMalformedAndOutOfRange()
     bad = valid;
     bad[48] ^= 0x01;
     CPPUNIT_ASSERT(!key.verify(bad, data));
+}
+
+void
+P384SignatureSuite::testFixedWidthZeroPaddedCoordinates()
+{
+    // Every signature is 96 bytes with r and s each zero-padded to 48 bytes,
+    // big-endian.  Search deterministic messages until a signature has a
+    // leading zero byte in r and one has it in s, which exercises the
+    // BN_bn2binpad() fixed-width padding and the DER conversion both ways for
+    // short integer values.  Both must exist within the bounded search.
+    const dqvn::crypto::P384KeyPair key =
+        dqvn::crypto::P384KeyPair::generate();
+    std::vector<uint8_t> r_padded;
+    std::vector<uint8_t> s_padded;
+    std::vector<uint8_t> r_message;
+    std::vector<uint8_t> s_message;
+    for (unsigned int i = 0; i < 4096 && (r_padded.empty() || s_padded.empty());
+         ++i) {
+        const std::vector<uint8_t> message = bytes_of(
+            "padding-probe-" + std::to_string(i));
+        const std::vector<uint8_t> signature = key.sign(message);
+        CPPUNIT_ASSERT_EQUAL(std::size_t(96), signature.size());
+        CPPUNIT_ASSERT(in_range_and_low_s(signature));
+        if (r_padded.empty() && signature[0] == 0x00) {
+            r_padded = signature;
+            r_message = message;
+        }
+        if (s_padded.empty() && signature[48] == 0x00) {
+            s_padded = signature;
+            s_message = message;
+        }
+    }
+    CPPUNIT_ASSERT_MESSAGE("no signature with a zero-padded r found",
+                           !r_padded.empty());
+    CPPUNIT_ASSERT_MESSAGE("no signature with a zero-padded s found",
+                           !s_padded.empty());
+    CPPUNIT_ASSERT_EQUAL(0, static_cast<int>(r_padded[0]));
+    CPPUNIT_ASSERT_EQUAL(0, static_cast<int>(s_padded[48]));
+    CPPUNIT_ASSERT(key.verify(r_padded, r_message));
+    CPPUNIT_ASSERT(key.verify(s_padded, s_message));
+    CPPUNIT_ASSERT(r_padded == key.sign(r_message));
+    CPPUNIT_ASSERT(s_padded == key.sign(s_message));
+}
+
+void
+P384SignatureSuite::testRejectsDerEncodingAndWrongKey()
+{
+    const dqvn::crypto::P384KeyPair key(rfc6979_private_key_der());
+    const dqvn::crypto::P384KeyPair other =
+        dqvn::crypto::P384KeyPair::generate();
+    const std::vector<uint8_t> sample = bytes_of("sample");
+    const std::vector<uint8_t> expected =
+        dqvn::Bytes::from_hex(kSampleP1363Hex);
+    CPPUNIT_ASSERT(key.verify(expected, sample));
+
+    // The same signature in DER (OpenSSL's internal encoding) is not the
+    // wire form and must be rejected by length before any parse.
+    const std::vector<uint8_t> der = p1363_as_der(expected);
+    CPPUNIT_ASSERT(der.size() >= 100);
+    CPPUNIT_ASSERT(der.size() != 96);
+    CPPUNIT_ASSERT(!key.verify(der, sample));
+
+    // A signature from a different key of the same curve is rejected.
+    const std::vector<uint8_t> other_sig = other.sign(sample);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(96), other_sig.size());
+    CPPUNIT_ASSERT(other.verify(other_sig, sample));
+    CPPUNIT_ASSERT(!key.verify(other_sig, sample));
+    CPPUNIT_ASSERT(!other.verify(expected, sample));
 }
 
 void

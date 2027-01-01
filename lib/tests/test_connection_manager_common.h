@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -52,7 +52,7 @@
 #include <Message.h>
 #include <ProtocolErrors.h>
 
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/io_context.hpp>
@@ -241,7 +241,7 @@ namespace dqvn_ocm_test
         dqvn::PeerCache cache_;
     };
 
-    // A component identity with a freshly generated Ed25519 keypair, which the
+    // A component identity with a freshly generated P-384 keypair, which the
     // manager needs to sign the hello it sends.
     dqvn::ComponentState make_state(const std::string& id);
 

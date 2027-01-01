@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -35,7 +35,7 @@
 #include <CallsignPubKeyStore.h>
 #include <Message.h>
 #include <ProtocolErrors.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 #include <crypto/KeyPair.h>
 
 #include <nlohmann/json.hpp>
@@ -193,7 +193,7 @@ CallsignSigningKeySuite::testPublishesAKeyAndStoresItOnDisk()
     answer_hello(client, "clientHello_v1");
     CPPUNIT_ASSERT(wait_for_output_count(proc, "hello_wait -> established", 1, 3000));
 
-    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key = dqvn::crypto::P384KeyPair::generate();
     client.send_all(make_callsign_key_frame(key.public_key_pem(),
                                             key.fingerprint_wire()));
 
@@ -237,7 +237,7 @@ CallsignSigningKeySuite::testKeyMessageIsNotAnswered()
     answer_hello(client, "clientHello_v1");
     CPPUNIT_ASSERT(wait_for_output_count(proc, "hello_wait -> established", 1, 3000));
 
-    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key = dqvn::crypto::P384KeyPair::generate();
     client.send_all(make_callsign_key_frame(key.public_key_pem(),
                                             key.fingerprint_wire()));
     // The wait for the log line makes the negative assertion a fact about a
@@ -273,7 +273,7 @@ CallsignSigningKeySuite::testKeyIsRelayedToAnotherNodeConnection()
     other_node.send_line(make_node_hello_as("N_node2", test_keypair()));
     CPPUNIT_ASSERT(wait_for_output_count(proc, "hello_wait -> established", 2, 3000));
 
-    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key = dqvn::crypto::P384KeyPair::generate();
     client.send_all(make_callsign_key_frame(key.public_key_pem(),
                                             key.fingerprint_wire()));
 
@@ -330,7 +330,7 @@ CallsignSigningKeySuite::testDuplicatedKeyMessageIsNotAnswered()
     other_node.send_line(make_node_hello_as("N_node2", test_keypair()));
     CPPUNIT_ASSERT(wait_for_output_count(proc, "hello_wait -> established", 2, 3000));
 
-    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key = dqvn::crypto::P384KeyPair::generate();
     const std::string frame = make_callsign_key_frame(key.public_key_pem(),
                                                       key.fingerprint_wire());
 
@@ -374,8 +374,8 @@ CallsignSigningKeySuite::testFingerprintMismatchRefusedWithAnError()
     answer_hello(client, "clientHello_v1");
     CPPUNIT_ASSERT(wait_for_output_count(proc, "hello_wait -> established", 1, 3000));
 
-    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
-    const dqvn::crypto::Ed25519KeyPair other = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key = dqvn::crypto::P384KeyPair::generate();
+    const dqvn::crypto::P384KeyPair other = dqvn::crypto::P384KeyPair::generate();
     const std::string frame =
         make_callsign_key_frame(key.public_key_pem(), other.fingerprint_wire());
     const std::string msg_id =
@@ -418,7 +418,7 @@ CallsignSigningKeySuite::testUnparseableKeyRefusedWithAnError()
     answer_hello(client, "clientHello_v1");
     CPPUNIT_ASSERT(wait_for_output_count(proc, "hello_wait -> established", 1, 3000));
 
-    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key = dqvn::crypto::P384KeyPair::generate();
     client.send_all(make_callsign_key_frame("this is not a public key",
                                             key.fingerprint_wire()));
 
@@ -442,7 +442,7 @@ CallsignSigningKeySuite::testKeyAlreadyOnDiskIsNotANewArrival()
 {
     TempConfigHome home;
     const std::string config_path = write_key_store_config(home, 4);
-    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key = dqvn::crypto::P384KeyPair::generate();
     const std::string fingerprint = key.fingerprint_wire();
 
     {

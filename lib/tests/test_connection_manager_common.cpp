@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -233,8 +233,8 @@ namespace dqvn_ocm_test
     {
         ComponentState state(id);
         state.set_keypair(
-            std::make_shared<crypto::Ed25519KeyPair>(
-                crypto::Ed25519KeyPair::generate()));
+            std::make_shared<crypto::P384KeyPair>(
+                crypto::P384KeyPair::generate()));
         return state;
     }
 

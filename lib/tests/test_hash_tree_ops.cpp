@@ -103,7 +103,7 @@ signed_core_of(const nlohmann::json& payload, std::uint64_t issued_at, const std
     core["nonce"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(16, 0x5a));
     core["payload"] = dqvn::Base64::encode_urlsafe(
         std::vector<std::uint8_t>(text.begin(), text.end()));
-    core["signature"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(64, 0x11));
+    core["signature"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(96, 0x11));
     return core;
 }
 
@@ -1680,24 +1680,29 @@ HashTreeOpsSuite::testStoredLinePreservesSignedPayloadBytes()
     bad_line["msg"].erase("payloadStr");
     CPPUNIT_ASSERT_THROW(dqvn::Entry::from_line(bad_line), std::invalid_argument);
 
-    // 6.1 stores the fixed 96-byte P-384 P1363 signature: a 64-byte signature
-    // is refused, naming the field and the required length.
-    nlohmann::json short_line = parse_line(line);
-    nlohmann::json short_payload =
-        nlohmann::json::parse(short_line["msg"].at("payloadStr").get<std::string>());
-    short_payload["signature"] =
-        dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(64, 0x11));
-    short_line["msg"]["payloadStr"] = short_payload.dump();
-    bool short_rejected = false;
-    try {
-        dqvn::Entry::from_line(short_line);
-    } catch (const std::invalid_argument& e) {
-        short_rejected = true;
-        const std::string message = e.what();
-        CPPUNIT_ASSERT_MESSAGE("the refusal names the signature field",
-                               message.find("\"signature\"") != std::string::npos);
-        CPPUNIT_ASSERT_MESSAGE("the refusal names the required length",
-                               message.find("96 bytes") != std::string::npos);
+    // 6.1 stores the fixed 96-byte P-384 P1363 signature: the old 64-byte
+    // length and other lengths are refused, naming the field and the required
+    // length.
+    for (const std::size_t length : {std::size_t(64), std::size_t(95),
+                                     std::size_t(97)}) {
+        nlohmann::json short_line = parse_line(line);
+        nlohmann::json short_payload =
+            nlohmann::json::parse(short_line["msg"].at("payloadStr").get<std::string>());
+        short_payload["signature"] =
+            dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(length, 0x11));
+        short_line["msg"]["payloadStr"] = short_payload.dump();
+        bool rejected = false;
+        try {
+            dqvn::Entry::from_line(short_line);
+        } catch (const std::invalid_argument& e) {
+            rejected = true;
+            const std::string message = e.what();
+            CPPUNIT_ASSERT_MESSAGE("the refusal names the signature field",
+                                   message.find("\"signature\"") != std::string::npos);
+            CPPUNIT_ASSERT_MESSAGE("the refusal names the required length",
+                                   message.find("96 bytes") != std::string::npos);
+        }
+        CPPUNIT_ASSERT_MESSAGE(
+            "a wrong-length payload signature is refused", rejected);
     }
-    CPPUNIT_ASSERT_MESSAGE("a 64-byte payload signature is refused", short_rejected);
 }

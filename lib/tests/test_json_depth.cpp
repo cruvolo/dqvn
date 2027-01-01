@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -37,7 +37,7 @@
 #include "Qso.h"
 #include "Util.h"
 #include "crypto/AesGcm.h"
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 
 #include "qsl_fixtures.h"
 #include "test_message_common.h"
@@ -157,7 +157,7 @@ stored_line_with_deep_payload(const dqvn::Hash256& match_hash,
     payload["payload"] = "opaque";
     payload["keypart"] = keypart.to_base64();
     payload["signature"] = dqvn::Base64::encode_urlsafe(
-        std::vector<uint8_t>(64, 0x11));
+        std::vector<uint8_t>(96, 0x11));
     payload["publicKeyFingerprint"] = fingerprint.to_base64();
     payload["extra"] = deep_json(extra_depth, false);
 
@@ -183,8 +183,8 @@ hash_with_tag(uint8_t tag)
 std::shared_ptr<const dqvn::crypto::KeyPair>
 make_callsign_key()
 {
-    return std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-        dqvn::crypto::Ed25519KeyPair::generate());
+    return std::make_shared<dqvn::crypto::P384KeyPair>(
+        dqvn::crypto::P384KeyPair::generate());
 }
 
 dqvn::Hash256
@@ -250,7 +250,7 @@ build_entry(const dqvn::Hash256& match_hash,
     entry.signed_core["payload"] = dqvn::Base64::encode_urlsafe(
         dqvn::Bytes::from_string(submission.dump()));
     entry.signed_core["signature"] = dqvn::Base64::encode_urlsafe(
-        std::vector<uint8_t>(64, 0x11));
+        std::vector<uint8_t>(96, 0x11));
     entry.entry_id = dqvn::HashTree::entry_id(
         match_hash, revision, fingerprint, keypart, payload_signature);
     return entry;

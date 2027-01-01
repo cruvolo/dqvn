@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -33,7 +33,7 @@
 namespace dqvn_e2e_test
 {
 
-using Ed25519KeyPair = dqvn::crypto::Ed25519KeyPair;
+using P384KeyPair = dqvn::crypto::P384KeyPair;
 using dqvn_node_test::NodeProcess;
 using dqvn_node_test::TcpClient;
 using dqvn_test::CommandResult;
@@ -60,7 +60,7 @@ dqvn::HashProfile fast_hash_profile();
 // defaults.  Returns the config path.
 std::string write_node_config(const std::string& home,
                               const std::string& node_id,
-                              const std::shared_ptr<Ed25519KeyPair>& node_key,
+                              const std::shared_ptr<P384KeyPair>& node_key,
                               uint16_t port,
                               const nlohmann::json& extra_node = nlohmann::json::object());
 
@@ -85,7 +85,7 @@ std::string client_qsos_dir(const std::string& home);
 // Seed the callsign signing key for `callsign` in the client home's key store.
 void seed_callsign_key(const std::string& home,
                        const std::string& callsign,
-                       const Ed25519KeyPair& keypair);
+                       const P384KeyPair& keypair);
 
 // One QSO submission's user-facing fields.
 struct ClientQso
@@ -137,7 +137,7 @@ dqvn::QslBody make_qsl_body(const std::string& call1,
                             int64_t rev1 = 0,
                             int64_t rev2 = 0);
 
-// Base64url Ed25519 signature over `text`.
+// Base64url P-384 P1363 signature over `text`.
 std::string sign_text(const dqvn::crypto::KeyPair& key, const std::string& text);
 
 // One wire-format signer entry over `signed_text`.
@@ -177,14 +177,14 @@ bool wait_for_bucket_entries(const std::string& store_root,
 
 // Build a nodeHello_v1 frame compatible with `fast_network_params()`.
 std::string make_fast_node_hello_as(const std::string& node_id,
-                                    const std::shared_ptr<Ed25519KeyPair>& kp);
+                                    const std::shared_ptr<P384KeyPair>& kp);
 
 // Connect a raw TCP client as a node peer, complete the hello exchange, and
 // wait for the node to log the established transition.  Returns the node id.
 std::string join_raw_node_peer(TcpClient& peer,
                                NodeProcess& proc,
                                const std::string& peer_id,
-                               const std::shared_ptr<Ed25519KeyPair>& peer_key,
+                               const std::shared_ptr<P384KeyPair>& peer_key,
                                std::size_t established_before = 0);
 
 // Connect a raw TCP client as kTestClientId and complete the client hello.
@@ -199,7 +199,7 @@ std::string join_raw_client(TcpClient& client,
 std::string join_raw_client_as(TcpClient& client,
                                NodeProcess& proc,
                                const std::string& client_id,
-                               const std::shared_ptr<Ed25519KeyPair>& client_key,
+                               const std::shared_ptr<P384KeyPair>& client_key,
                                std::size_t established_before = 0);
 
 // A callsignSigningKey_v1 broadcast frame from `sender`.

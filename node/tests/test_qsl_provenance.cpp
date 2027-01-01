@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -33,7 +33,7 @@
 #include "test_support.h"
 
 #include "crypto/AesGcm.h"
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 
 #include <nlohmann/json.hpp>
 
@@ -55,8 +55,8 @@ hash_with_tag(std::uint8_t tag)
 std::shared_ptr<const dqvn::crypto::KeyPair>
 make_callsign_key()
 {
-    return std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-        dqvn::crypto::Ed25519KeyPair::generate());
+    return std::make_shared<dqvn::crypto::P384KeyPair>(
+        dqvn::crypto::P384KeyPair::generate());
 }
 
 dqvn::Hash256
@@ -125,7 +125,7 @@ build_entry(const dqvn::Hash256& match_hash,
     entry.signed_core["payload"] = dqvn::Base64::encode_urlsafe(
         dqvn::Bytes::from_string(submission.dump()));
     entry.signed_core["signature"] =
-        dqvn::Base64::encode_urlsafe(std::vector<std::uint8_t>(64, 0x11));
+        dqvn::Base64::encode_urlsafe(std::vector<std::uint8_t>(96, 0x11));
     entry.entry_id = dqvn::HashTree::entry_id(
         match_hash, revision, fingerprint, keypart, payload_signature);
     return entry;
@@ -385,8 +385,8 @@ MatchCoordinatorSuite::testBatchWriteProducesQslInOrder()
     add_key(keys, f.key2);
     dqvn::QslRecordStore qsls(qsls_dir().string());
     dqvn::QslLedger ledger(state_dir().string());
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     dqvn::MatchCoordinator coord(*store, keys, qsls, ledger,
                                  "N_testnode1", node_key);
 
@@ -447,8 +447,8 @@ MatchCoordinatorSuite::testReframedEntryDoesNotDuplicateSignatureOrNotice()
     add_key(keys, f.key2);
     dqvn::QslRecordStore qsls(qsls_dir().string());
     dqvn::QslLedger ledger(state_dir().string());
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     dqvn::MatchCoordinator coord(*store, keys, qsls, ledger,
                                  "N_testnode1", node_key);
     RecordingPublisher publisher;
@@ -507,8 +507,8 @@ MatchCoordinatorSuite::testRevisionConflictSelectsRankedValidCombination()
     add_key(keys, f.key2);
     dqvn::QslRecordStore qsls(qsls_dir().string());
     dqvn::QslLedger ledger(state_dir().string());
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     dqvn::MatchCoordinator coord(*store, keys, qsls, ledger,
                                  "N_testnode1", node_key);
     RecordingPublisher publisher;
@@ -612,8 +612,8 @@ MatchCoordinatorSuite::testBothSidesConflictedSeparateAdvisories()
     add_key(keys, f.key2);
     dqvn::QslRecordStore qsls(qsls_dir().string());
     dqvn::QslLedger ledger(state_dir().string());
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     dqvn::MatchCoordinator coord(*store, keys, qsls, ledger,
                                  "N_testnode1", node_key);
     RecordingPublisher publisher;
@@ -655,8 +655,8 @@ MatchCoordinatorSuite::testHigherRevisionInvalidKeepsExistingQsl()
     add_key(keys, f.key2);
     dqvn::QslRecordStore qsls(qsls_dir().string());
     dqvn::QslLedger ledger(state_dir().string());
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     dqvn::MatchCoordinator coord(*store, keys, qsls, ledger,
                                  "N_testnode1", node_key);
     RecordingPublisher publisher;
@@ -707,8 +707,8 @@ MatchCoordinatorSuite::testStaleLowerRevisionIgnored()
     add_key(keys, f.key2);
     dqvn::QslRecordStore qsls(qsls_dir().string());
     dqvn::QslLedger ledger(state_dir().string());
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     dqvn::MatchCoordinator coord(*store, keys, qsls, ledger,
                                  "N_testnode1", node_key);
     RecordingPublisher publisher;
@@ -753,8 +753,8 @@ MatchCoordinatorSuite::testOutOfRangeStoredQslIgnored()
     add_key(keys, f1.key2);
     dqvn::QslRecordStore qsls(qsls_dir().string());
     dqvn::QslLedger ledger(state_dir().string());
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     dqvn::MatchCoordinator coord(*store, keys, qsls, ledger,
                                  "N_testnode1", node_key);
     RecordingPublisher publisher;
@@ -805,8 +805,8 @@ MatchCoordinatorSuite::testLedgerSkipsAndReload()
         qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}});
     const dqvn::Entry e1 = make_side_entry(f, 1, 0, p1, 100, "msg-1");
     const dqvn::Entry e2 = make_side_entry(f, 2, 0, p2, 100, "msg-2");
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     {
         dqvn::CallsignPubKeyStore keys(keys_dir().string(), 64);
         add_key(keys, f.key1);
@@ -860,8 +860,8 @@ MatchCoordinatorSuite::testMissingQslRecordRegenerates()
         qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}});
     const dqvn::Entry e1 = make_side_entry(f, 1, 0, p1, 100, "msg-1");
     const dqvn::Entry e2 = make_side_entry(f, 2, 0, p2, 100, "msg-2");
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     std::string qsl_id;
     {
         dqvn::CallsignPubKeyStore keys(keys_dir().string(), 64);
@@ -915,8 +915,8 @@ MatchCoordinatorSuite::testMissingLedgerRevalidatesIdempotently()
         qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}});
     const dqvn::Entry e1 = make_side_entry(f, 1, 0, p1, 100, "msg-1");
     const dqvn::Entry e2 = make_side_entry(f, 2, 0, p2, 100, "msg-2");
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     std::string qsl_id;
     {
         dqvn::CallsignPubKeyStore keys(keys_dir().string(), 64);
@@ -975,8 +975,8 @@ MatchCoordinatorSuite::testKeyUnavailableRetryWakesOnKeyArrival()
     add_key(keys, f.key1);
     dqvn::QslRecordStore qsls(qsls_dir().string());
     dqvn::QslLedger ledger(state_dir().string());
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     dqvn::MatchCoordinator coord(*store, keys, qsls, ledger,
                                  "N_testnode1", node_key);
     RecordingPublisher publisher;
@@ -1022,8 +1022,8 @@ MatchCoordinatorSuite::testKeyUnavailableInvalidResultReplacesRetry()
     add_key(keys, f.key1);
     dqvn::QslRecordStore qsls(qsls_dir().string());
     dqvn::QslLedger ledger(state_dir().string());
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     dqvn::MatchCoordinator coord(*store, keys, qsls, ledger,
                                  "N_testnode1", node_key);
     RecordingPublisher publisher;
@@ -1070,8 +1070,8 @@ MatchCoordinatorSuite::testKeyUnavailableCallbackAndPendingKeyReplay()
     add_key(keys, f.key1);
     dqvn::QslRecordStore qsls(qsls_dir().string());
     dqvn::QslLedger ledger(state_dir().string());
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     dqvn::MatchCoordinator coord(*store, keys, qsls, ledger,
                                  "N_testnode1", node_key);
     RecordingPublisher publisher;
@@ -1119,8 +1119,8 @@ MatchCoordinatorSuite::testAdvisoryOnlyUpdateSignsOnlyAdvisory()
     const dqvn::Entry e1_other =
         make_side_entry(f, 1, 0, p1_other, 100, "msg-1-other");
     const dqvn::Entry e2 = make_side_entry(f, 2, 0, p2, 100, "msg-2");
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     std::string qsl_id;
     {
         dqvn::CallsignPubKeyStore keys(keys_dir().string(), 64);
@@ -1182,8 +1182,8 @@ MatchCoordinatorSuite::testLaterConflictAddsAdvisoryWithoutRevalidation()
     add_key(keys, f.key2);
     dqvn::QslRecordStore qsls(qsls_dir().string());
     dqvn::QslLedger ledger(state_dir().string());
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     dqvn::MatchCoordinator coord(*store, keys, qsls, ledger,
                                  "N_testnode1", node_key);
     RecordingPublisher publisher;
@@ -1227,8 +1227,8 @@ MatchCoordinatorSuite::testStartupReconcilesStoredEntries()
         qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}});
     const dqvn::Entry e1 = make_side_entry(f, 1, 0, p1, 100, "msg-1");
     const dqvn::Entry e2 = make_side_entry(f, 2, 0, p2, 100, "msg-2");
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     {
         std::unique_ptr<dqvn::HashTree> store = open_store();
         std::vector<dqvn::HashTree::InsertOutcome> outcomes;
@@ -1266,8 +1266,8 @@ MatchCoordinatorSuite::testStartupDrainsPendingWork()
         qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}});
     const dqvn::Entry e1 = make_side_entry(f, 1, 0, p1, 100, "msg-1");
     const dqvn::Entry e2 = make_side_entry(f, 2, 0, p2, 100, "msg-2");
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     {
         std::unique_ptr<dqvn::HashTree> store = open_store();
         std::vector<dqvn::HashTree::InsertOutcome> outcomes;
@@ -1303,8 +1303,8 @@ MatchCoordinatorSuite::testUnpublishedAttestationQueuedAfterRestart()
         qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}});
     const dqvn::Entry e1 = make_side_entry(f, 1, 0, p1, 100, "msg-1");
     const dqvn::Entry e2 = make_side_entry(f, 2, 0, p2, 100, "msg-2");
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     std::string qsl_id;
     {
         // No publication callback is installed: the QSL, signature and ledger

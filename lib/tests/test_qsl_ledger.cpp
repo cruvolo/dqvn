@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -29,7 +29,7 @@
 #include "QslRecordStore.h"
 #include "test_support.h"
 
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 
 #include "qsl_fixtures.h"
 
@@ -367,7 +367,7 @@ QslLedgerSuite::testResultKeyAndOutcomes()
     CPPUNIT_ASSERT_THROW(ledger.lookup_result(match, first, first), std::invalid_argument);
 
     dqvn::QslRecordStore store(qsl_dir().string());
-    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key = dqvn::crypto::P384KeyPair::generate();
     const dqvn::QslLedgerSkipDecision invalid_skip = dqvn::QslLedger::evaluate_skip(
         *found, store, "N_ledgernode1", key);
     CPPUNIT_ASSERT(invalid_skip.action == dqvn::QslLedgerSkipAction::skip_validation);
@@ -413,7 +413,7 @@ void
 QslLedgerSuite::testProductionRequiresPersistence()
 {
     dqvn::QslRecordStore store(qsl_dir().string());
-    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key = dqvn::crypto::P384KeyPair::generate();
     const dqvn::QslRecord record = make_record(key, false, false);
     const dqvn::QslLedgerResult result = make_qsl_result(record, false);
     const dqvn::Hash256 match = make_match_hash(4, "a1b2");
@@ -432,8 +432,8 @@ QslLedgerSuite::testProductionRequiresPersistence()
     CPPUNIT_ASSERT_THROW(
         ledger.record_production_result(match, result, store, wrong_node, key),
         std::runtime_error);
-    const dqvn::crypto::Ed25519KeyPair other_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair other_key =
+        dqvn::crypto::P384KeyPair::generate();
     CPPUNIT_ASSERT_THROW(
         ledger.record_production_result(match, result, store, "N_ledgernode1", other_key),
         std::runtime_error);
@@ -467,7 +467,7 @@ void
 QslLedgerSuite::testMissingQslAndSignatureNoSkip()
 {
     dqvn::QslRecordStore store(qsl_dir().string());
-    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key = dqvn::crypto::P384KeyPair::generate();
     const dqvn::QslRecord record = make_record(key, false, false);
     const dqvn::QslLedgerResult result = make_qsl_result(record, false);
     const dqvn::Hash256 match = make_match_hash(5, "a1b2");
@@ -509,7 +509,7 @@ void
 QslLedgerSuite::testAdvisoryOnlyUpdate()
 {
     dqvn::QslRecordStore store(qsl_dir().string());
-    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key = dqvn::crypto::P384KeyPair::generate();
     const dqvn::QslRecord record = make_record(key, true, true);
     const dqvn::QslLedgerResult result = make_qsl_result(record, true);
     const dqvn::Hash256 match = make_match_hash(6, "a1b2");
@@ -563,7 +563,7 @@ void
 QslLedgerSuite::testStaleResult()
 {
     dqvn::QslRecordStore store(qsl_dir().string());
-    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key = dqvn::crypto::P384KeyPair::generate();
     const dqvn::QslRecord record = make_record(key, false, false);
     const dqvn::Hash256 match = make_match_hash(7, "a1b2");
 
@@ -745,7 +745,7 @@ void
 QslLedgerSuite::testCrashOrdering()
 {
     dqvn::QslRecordStore store(qsl_dir().string());
-    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key = dqvn::crypto::P384KeyPair::generate();
     const dqvn::QslRecord record = make_record(key, false, false);
     const dqvn::QslLedgerResult result = make_qsl_result(record, false);
     const dqvn::Hash256 match = make_match_hash(12, "a1b2");
@@ -797,7 +797,7 @@ void
 QslLedgerSuite::testProductionCompactsCompletedWork()
 {
     dqvn::QslRecordStore store(qsl_dir().string());
-    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key = dqvn::crypto::P384KeyPair::generate();
     const dqvn::QslRecord record = make_record(key, false, false);
     const dqvn::QslLedgerResult result = make_qsl_result(record, false);
     const dqvn::Hash256 match = make_match_hash(14, "a1b2");
@@ -849,7 +849,7 @@ void
 QslLedgerSuite::testCrashBetweenResultAndCompaction()
 {
     dqvn::QslRecordStore store(qsl_dir().string());
-    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key = dqvn::crypto::P384KeyPair::generate();
     const dqvn::QslRecord record = make_record(key, false, false);
     const dqvn::QslLedgerResult result = make_qsl_result(record, false);
     const dqvn::Hash256 match = make_match_hash(16, "a1b2");
@@ -931,7 +931,7 @@ void
 QslLedgerSuite::testPrivacyAndNoFingerprints()
 {
     dqvn::QslRecordStore store(qsl_dir().string());
-    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key = dqvn::crypto::P384KeyPair::generate();
     const dqvn::QslRecord record = make_record(key, false, false);
     const dqvn::QslLedgerResult result = make_qsl_result(record, false);
     const dqvn::Hash256 match = make_match_hash(13, "a1b2");

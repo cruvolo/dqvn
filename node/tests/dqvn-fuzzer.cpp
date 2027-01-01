@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -66,7 +66,7 @@
 #include <ComponentState.h>
 #include <Message.h>
 #include <Util.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 #include <crypto/RsaKeyPair.h>
 #include <crypto/Sha256.h>
 #include <libdqvn.h>
@@ -307,7 +307,7 @@ escape_for_display(const std::string& raw, std::size_t max_len = 256)
 // ---------------------------------------------------------------------------
 //
 // A fixture is one component identity: a valid id in the right namespace plus
-// the Ed25519 keypair that id is pinned to.  The node caches the key on first
+// the P-384 keypair that id is pinned to.  The node caches the key on first
 // contact, so a fixture reused across iterations keeps its key and every fresh
 // hello (new msgId and nonce) is accepted; a fresh keypair for a reused id
 // would be refused as a trust-on-first-use mismatch.  Each iteration that
@@ -315,7 +315,7 @@ escape_for_display(const std::string& raw, std::size_t max_len = 256)
 
 struct Identity {
     std::string id;
-    std::shared_ptr<dqvn::crypto::Ed25519KeyPair> keypair;
+    std::shared_ptr<dqvn::crypto::P384KeyPair> keypair;
 };
 
 static Identity
@@ -323,20 +323,20 @@ make_identity(bool node)
 {
     Identity who;
     who.id = std::string(node ? "N_fz" : "C_fz") + rand_alphanum(10);
-    who.keypair = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-        dqvn::crypto::Ed25519KeyPair::generate());
+    who.keypair = std::make_shared<dqvn::crypto::P384KeyPair>(
+        dqvn::crypto::P384KeyPair::generate());
     return who;
 }
 
-// A second, independent Ed25519 key.  Used to present a publicKey the frame is
+// A second, independent P-384 key.  Used to present a publicKey the frame is
 // not signed by (the forged-key case).
-static std::shared_ptr<dqvn::crypto::Ed25519KeyPair>
-other_ed25519_key()
+static std::shared_ptr<dqvn::crypto::P384KeyPair>
+other_p384_key()
 {
-    static std::shared_ptr<dqvn::crypto::Ed25519KeyPair> key;
+    static std::shared_ptr<dqvn::crypto::P384KeyPair> key;
     if (!key)
-        key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
+        key = std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate());
     return key;
 }
 
@@ -453,7 +453,7 @@ base_client_hello_payload(const std::string& id, const std::string& public_key)
 // under test: without re-signing, the node would refuse it at the signature
 // check before reaching the rule the case exercises.
 static std::string
-resign_header(nlohmann::json& hdr, const dqvn::crypto::Ed25519KeyPair& kp)
+resign_header(nlohmann::json& hdr, const dqvn::crypto::P384KeyPair& kp)
 {
     const std::vector<uint8_t> payload_bytes =
         dqvn::Base64::decode(hdr.at("payload").get<std::string>());
@@ -482,7 +482,7 @@ resign_header(nlohmann::json& hdr, const dqvn::crypto::Ed25519KeyPair& kp)
 // this fills payload and signature.  Returns the frame without a trailing LF.
 static std::string
 build_signed_frame(nlohmann::json hdr, const nlohmann::json& payload,
-                   const dqvn::crypto::Ed25519KeyPair& kp)
+                   const dqvn::crypto::P384KeyPair& kp)
 {
     if (!hdr.contains("expiresAt"))
         hdr["expiresAt"] = 0;
@@ -1540,9 +1540,9 @@ test_established_attack(const ParsedTarget& target)
             break;
         }
         case 6: { // Wrong keypair (valid signature from different key)
-            auto other_kp = dqvn::crypto::Ed25519KeyPair::generate();
+            auto other_kp = dqvn::crypto::P384KeyPair::generate();
             dqvn::ComponentState state(who.id);
-            state.set_keypair(std::make_shared<dqvn::crypto::Ed25519KeyPair>(other_kp));
+            state.set_keypair(std::make_shared<dqvn::crypto::P384KeyPair>(other_kp));
             auto nd = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
             nd->reqCount = rand_int(1, 100);
             dqvn::Message msg(std::move(nd), state);
@@ -3043,7 +3043,7 @@ static const HelloMutationCase kHelloMutations[] = {
     { "publicKey \"x\"",                 "", HE_SILENT, -1, -1 },
     { "publicKey random printable",      "", HE_SILENT, -1, -1 },
     { "publicKey corrupted PEM body",    "", HE_SILENT, -1, -1 },
-    { "publicKey valid Ed25519, other key", "", HE_SILENT, -1, -1 },
+    { "publicKey valid P-384, other key", "", HE_SILENT, -1, -1 },
     { "publicKey valid RSA SPKI PEM",    "", HE_SILENT, -1, -1 },
     { "id missing prefix",               "", HE_SILENT, -1, -1 },
     { "id empty body",                   "", HE_SILENT, -1, -1 },
@@ -3097,8 +3097,8 @@ static const HelloMutationCase kHelloMutations[] = {
     // response on both dispatch paths: the listener closes in silence on any
     // hello it refuses (protocol.md "Connection sequence"), so neither row
     // expects a code on the wire.
-    { "publicKey other Ed25519 key (nodeHello)", "nodeHello_v1", HE_SILENT, -1, -1 },
-    { "publicKey other Ed25519 key (clientHello)", "clientHello_v1", HE_SILENT, -1, -1 },
+    { "publicKey other P-384 key (nodeHello)", "nodeHello_v1", HE_SILENT, -1, -1 },
+    { "publicKey other P-384 key (clientHello)", "clientHello_v1", HE_SILENT, -1, -1 },
     // dest on a hello: the greeting is the one message a listener may address
     // to the wildcard, because it is sent before the peer's id is known.  A
     // hello that is addressed elsewhere is refused without a response, like any
@@ -3139,7 +3139,7 @@ apply_hello_mutation(int idx, Identity& who, nlohmann::json& payload)
                 + "\n-----END PUBLIC KEY-----\n";
             break;
         case 5:
-            payload["publicKey"] = other_ed25519_key()->public_key_pem();
+            payload["publicKey"] = other_p384_key()->public_key_pem();
             break;
         case 6:
             payload["publicKey"] = rsa_public_key_pem();
@@ -3267,7 +3267,7 @@ apply_hello_mutation(int idx, Identity& who, nlohmann::json& payload)
             break;
         case 42:
         case 43:
-            payload["publicKey"] = other_ed25519_key()->public_key_pem();
+            payload["publicKey"] = other_p384_key()->public_key_pem();
             break;
     }
 }
@@ -3781,7 +3781,7 @@ expect_goodbye_only_close(FrameStream& stream, const Identity& who,
 static std::string
 frame_with_header_field(const std::string& frame, const std::string& field,
                         const nlohmann::json& value,
-                        const dqvn::crypto::Ed25519KeyPair& kp)
+                        const dqvn::crypto::P384KeyPair& kp)
 {
     nlohmann::json hdr = nlohmann::json::parse(frame);
     hdr[field] = value;
@@ -3797,7 +3797,7 @@ frame_with_header_field(const std::string& frame, const std::string& field,
 static std::string
 frame_with_header_fields(const std::string& frame,
                          const nlohmann::json& overrides,
-                         const dqvn::crypto::Ed25519KeyPair& kp)
+                         const dqvn::crypto::P384KeyPair& kp)
 {
     nlohmann::json hdr = nlohmann::json::parse(frame);
     for (auto it = overrides.begin(); it != overrides.end(); ++it)
@@ -3810,7 +3810,7 @@ frame_with_header_fields(const std::string& frame,
 // nonce is the only defect in an otherwise valid message.
 static std::string
 frame_with_nonce(const std::string& frame, const std::string& nonce,
-                 const dqvn::crypto::Ed25519KeyPair& kp)
+                 const dqvn::crypto::P384KeyPair& kp)
 {
     return frame_with_header_field(frame, "nonce", nonce, kp);
 }
@@ -3927,7 +3927,7 @@ test_established_policy(const ParsedTarget& target)
                     "error_v1", who, node_id, p);
                 nlohmann::json hdr = nlohmann::json::parse(frame);
                 hdr["signature"] = dqvn::Base64::encode_urlsafe(
-                    std::vector<uint8_t>(64, 0x5A));
+                    std::vector<uint8_t>(96, 0x5A));
                 sent = hdr.dump();
                 stream->send_line(sent);
                 r.description = "error_v1 with corrupted signature";

@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -28,7 +28,7 @@
 #include "Qso.h"
 #include "Timestamp.h"
 #include "crypto/AesGcm.h"
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 #include "crypto/KeyPair.h"
 #include "crypto/RsaKeyPair.h"
 #include "test_support.h"
@@ -202,7 +202,7 @@ CPPUNIT_TEST_SUITE_REGISTRATION(QsoSubmissionSuite);
 void
 QsoSubmissionSuite::testSubmissionStructure()
 {
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::crypto::P384KeyPair kp = dqvn::crypto::P384KeyPair::generate();
     dqvn::Qso q1("K1ABC", "W2DEF", "40m", "SSB", 1786372259);    // 2026-08-10T14:30:59Z
     q1.set_awards({{"state", "CT"}});
     const std::vector<nlohmann::json> subs1 = q1.create_submissions(kp, 3, 5, default_profiles());
@@ -244,9 +244,9 @@ QsoSubmissionSuite::testSubmissionStructure()
     CPPUNIT_ASSERT_EQUAL(signing_key.publicKeyFingerprint, key_fp);
     CPPUNIT_ASSERT_EQUAL(kp.public_key_pem(), signing_key.publicKey);
 
-    // The Ed25519 signature of the payload is 64 bytes: 86 URL-safe base64
-    // chars without padding.
-    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(86), sig_b64.size());
+    // The P-384 P1363 signature of the payload is 96 bytes: 128 URL-safe
+    // base64 chars without padding.
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(128), sig_b64.size());
     check_urlsafe(sig_b64);
 
     // Each submission carries the match hash (32 bytes), the encrypted payload,
@@ -261,7 +261,7 @@ QsoSubmissionSuite::testSubmissionStructure()
         check_wire_payload(sub.at("payload").get<std::string>());
     }
 
-    dqvn::crypto::Ed25519KeyPair kp2 = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::crypto::P384KeyPair kp2 = dqvn::crypto::P384KeyPair::generate();
     dqvn::Qso q2("W2DEF", "K1ABC", "40m", "SSB", 1786372199);    // 2026-08-10T14:29:59Z -- 2 buckets overlap
     q2.set_awards({{"state", "NY"}});
     const std::vector<nlohmann::json> subs2 = q2.create_submissions(kp2, 3, 5, default_profiles());
@@ -313,7 +313,7 @@ QsoSubmissionSuite::testNormalizesBeforeSubmit()
     // all use the normalized values.  normalize() uppercases each field in
     // place (it does not swap the callsigns; the lexicographic sort for the
     // match string happens inside match_strings()).
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::crypto::P384KeyPair kp = dqvn::crypto::P384KeyPair::generate();
     dqvn::Qso q("w2def", "k1abc", "40M", "usb", 1786372259);
     const std::vector<nlohmann::json> subs = q.create_submissions(kp, 3, 5, default_profiles());
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), subs.size());
@@ -336,8 +336,8 @@ QsoSubmissionSuite::testNormalizesBeforeSubmit()
         dqvn::Bytes::from_string(expected_payload(q).dump());
     const std::vector<uint8_t> sig =
         dqvn::Base64::decode(sub.at("signature").get<std::string>());
-    dqvn::crypto::Ed25519KeyPair pub =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(signing_key.publicKey);
+    dqvn::crypto::P384KeyPair pub =
+        dqvn::crypto::P384KeyPair::load_public_key_pem(signing_key.publicKey);
     CPPUNIT_ASSERT(pub.verify(sig, payload_bytes));
 
     // Every bucket's submission is signed by the same key over the same bytes,
@@ -356,8 +356,8 @@ QsoSubmissionSuite::testMatchingPairCollidesAndDecrypts()
     // skew window, with the callsigns in the opposite order and sloppy casing
     // on one side.  Their shared buckets must produce identical match hashes,
     // and the two published key fragments must XOR back to the AES key.
-    dqvn::crypto::Ed25519KeyPair key_a = dqvn::crypto::Ed25519KeyPair::generate();
-    dqvn::crypto::Ed25519KeyPair key_b = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::crypto::P384KeyPair key_a = dqvn::crypto::P384KeyPair::generate();
+    dqvn::crypto::P384KeyPair key_b = dqvn::crypto::P384KeyPair::generate();
 
     dqvn::Qso a("K1ABC", "W2DEF", "20M", "SSB", "2026-04-10T12:01:00Z");
     a.set_awards({{"state", "CT"}, {"dxcc", "USA"}});
@@ -426,12 +426,12 @@ QsoSubmissionSuite::testMatchingPairCollidesAndDecrypts()
                          subs_a.at(0).at("publicKeyFingerprint").get<std::string>());
     CPPUNIT_ASSERT_EQUAL(signing_b.publicKeyFingerprint,
                          subs_b.at(0).at("publicKeyFingerprint").get<std::string>());
-    dqvn::crypto::Ed25519KeyPair pub_a =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(signing_a.publicKey);
+    dqvn::crypto::P384KeyPair pub_a =
+        dqvn::crypto::P384KeyPair::load_public_key_pem(signing_a.publicKey);
     CPPUNIT_ASSERT(pub_a.verify(
         dqvn::Base64::decode(subs_a.at(0).at("signature").get<std::string>()), payload_a));
-    dqvn::crypto::Ed25519KeyPair pub_b =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(signing_b.publicKey);
+    dqvn::crypto::P384KeyPair pub_b =
+        dqvn::crypto::P384KeyPair::load_public_key_pem(signing_b.publicKey);
     CPPUNIT_ASSERT(pub_b.verify(
         dqvn::Base64::decode(subs_b.at(0).at("signature").get<std::string>()), payload_b));
 }
@@ -444,8 +444,8 @@ QsoSubmissionSuite::testCrossbandCrossModeSatellitePair()
     // both record the satellite name with different spellings.  The DQ15
     // eight-field match string maps each side's values onto its sorted
     // callsign slot, so the two sides still hash identically and collide.
-    dqvn::crypto::Ed25519KeyPair key_a = dqvn::crypto::Ed25519KeyPair::generate();
-    dqvn::crypto::Ed25519KeyPair key_b = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::crypto::P384KeyPair key_a = dqvn::crypto::P384KeyPair::generate();
+    dqvn::crypto::P384KeyPair key_b = dqvn::crypto::P384KeyPair::generate();
 
     // K1ABC < W2DEF.  K1ABC transmits on 2m SSB, W2DEF on 70cm FM.  One bucket
     // each keeps the Argon2 cost down; both times floor to the same bucket.
@@ -549,9 +549,9 @@ QsoSubmissionSuite::testNoPrivateKeyThrows()
 {
     // A verify-only keypair (public key but no private key) cannot sign: the
     // submission is rejected up front.
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
-    dqvn::crypto::Ed25519KeyPair pub =
-        dqvn::crypto::Ed25519KeyPair::from_public_key(kp.public_key());
+    dqvn::crypto::P384KeyPair kp = dqvn::crypto::P384KeyPair::generate();
+    dqvn::crypto::P384KeyPair pub =
+        dqvn::crypto::P384KeyPair::from_public_key(kp.public_key());
     dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
     CPPUNIT_ASSERT_THROW(q.create_submissions(pub, 3, 5, default_profiles()),
                          std::invalid_argument);
@@ -560,7 +560,7 @@ QsoSubmissionSuite::testNoPrivateKeyThrows()
 void
 QsoSubmissionSuite::testInvalidQsoThrows()
 {
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::crypto::P384KeyPair kp = dqvn::crypto::P384KeyPair::generate();
     const int64_t ts = 1786372259;
 
     // A callsign, band, or mode that is (or normalizes to) empty.
@@ -595,7 +595,7 @@ QsoSubmissionSuite::testBucketCountControlsVariants()
 {
     // The caller-supplied bucket count drives the number of submissions: a
     // single bucket (no clock-skew tolerance) yields exactly one submission.
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::crypto::P384KeyPair kp = dqvn::crypto::P384KeyPair::generate();
     dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);    // 2026-08-10T14:30:59Z
     const std::vector<nlohmann::json> subs = q.create_submissions(kp, 1, 5, default_profiles());
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), subs.size());
@@ -607,7 +607,7 @@ QsoSubmissionSuite::testCustomProfileChangesHash()
     // The caller-supplied profile set is what actually hashes each bucket: a
     // different 2026 salt must produce a different match hash for the same
     // QSO.  A single bucket keeps the Argon2 cost of the two runs low.
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::crypto::P384KeyPair kp = dqvn::crypto::P384KeyPair::generate();
     dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
 
     std::vector<HashProfile> altered = default_profiles();
@@ -630,7 +630,7 @@ QsoSubmissionSuite::testEmptyProfilesThrows()
     // hashProfiles), so create_submissions rejects it up front with a clear
     // message instead of failing later with an out_of_range from profile
     // selection.
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::crypto::P384KeyPair kp = dqvn::crypto::P384KeyPair::generate();
     dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
     const std::vector<HashProfile> empty;
     CPPUNIT_ASSERT_THROW(q.create_submissions(kp, 3, 5, empty), std::invalid_argument);
@@ -642,7 +642,7 @@ QsoSubmissionSuite::testInvalidBucketCountThrows()
     // An even bucket count is invalid (the buckets must center on the QSO
     // timestamp), so create_submissions propagates match_strings()'s
     // std::invalid_argument before any hashing happens.
-    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::crypto::P384KeyPair kp = dqvn::crypto::P384KeyPair::generate();
     dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
     CPPUNIT_ASSERT_THROW(q.create_submissions(kp, 4, 5, default_profiles()),
                          std::invalid_argument);

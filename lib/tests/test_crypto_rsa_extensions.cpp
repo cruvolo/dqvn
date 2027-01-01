@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -26,7 +26,6 @@
 #include <openssl/x509.h>
 
 #include "Bytes.h"
-#include "crypto/Ed25519KeyPair.h"
 #include "crypto/KeyPair.h"
 #include "crypto/P384KeyPair.h"
 #include "crypto/RsaKeyPair.h"
@@ -590,8 +589,8 @@ RsaKeyPairExtensionsSuite::testMalformedInputsRejected()
         std::runtime_error);
 
     // A passphrase loader still enforces the RSA algorithm.
-    const dqvn::crypto::Ed25519KeyPair ed =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair ed =
+        dqvn::crypto::P384KeyPair::generate();
     CPPUNIT_ASSERT_THROW(
         RsaKeyPair::load_private_key_pem(ed.private_key_pem(), "passphrase"),
         std::invalid_argument);
@@ -645,16 +644,27 @@ RsaKeyPairExtensionsSuite::testKeyPairGenericEncryptedLoaders()
         dqvn::crypto::KeyPair::load_private_key_pem(p384_encrypted, "wrong"),
         std::runtime_error);
 
-    // Encrypted Ed25519 PKCS#8 is now rejected as an unsupported algorithm by
-    // the generic loader (even when the passphrase is correct).
-    const dqvn::crypto::Ed25519KeyPair ed =
-        dqvn::crypto::Ed25519KeyPair::generate();
-    EVP_PKEY* ed_pkey = decode_private_pem(ed.private_key_pem());
-    const std::string ed_encrypted = encrypt_pkcs8_pem(ed_pkey, passphrase);
-    EVP_PKEY_free(ed_pkey);
-    CPPUNIT_ASSERT_THROW(
-        dqvn::crypto::KeyPair::load_private_key_pem(ed_encrypted, passphrase),
-        std::invalid_argument);
+    // An encrypted P-256 (wrong-curve EC) PKCS#8 key is rejected by the
+    // generic loader's curve pin even when the passphrase is correct.
+    EVP_PKEY* p256_pkey =
+        EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "prime256v1");
+    if (p256_pkey == nullptr)
+        throw std::runtime_error(
+            openssl_detail("test_rsa: P-256 EVP_PKEY_Q_keygen"));
+    const std::string p256_encrypted =
+        encrypt_pkcs8_pem(p256_pkey, passphrase);
+    EVP_PKEY_free(p256_pkey);
+    bool p256_rejected = false;
+    try {
+        (void) dqvn::crypto::KeyPair::load_private_key_pem(p256_encrypted,
+                                                           passphrase);
+    } catch (const std::invalid_argument& e) {
+        p256_rejected = true;
+        CPPUNIT_ASSERT(std::string(e.what()).find("secp384r1")
+                       != std::string::npos);
+    }
+    CPPUNIT_ASSERT_MESSAGE("an encrypted P-256 key was accepted",
+                           p256_rejected);
 }
 
 void
@@ -703,14 +713,14 @@ RsaKeyPairExtensionsSuite::testKeyPairSpkiAndCertificate()
     const std::vector<uint8_t> p384_sig = p384.sign(p384_message);
     CPPUNIT_ASSERT(from_p384_spki->verify(p384_sig, p384_message));
 
-    // Ed25519 SPKI DER is now rejected as unsupported by the generic SPKI
-    // dispatch.  Its DER is SEQUENCE { AlgorithmIdentifier(id-Ed25519), BIT
-    // STRING(0 unused bits, 32-byte raw key) }.
-    const dqvn::crypto::Ed25519KeyPair ed =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    // A legacy Ed25519 SPKI DER is rejected as unsupported by the generic
+    // SPKI dispatch.  Its DER is SEQUENCE { AlgorithmIdentifier(id-Ed25519),
+    // BIT STRING(0 unused bits, 32-byte raw key) }; the raw key is the known
+    // old public key 2fafbf4e...1e427600.
     std::vector<uint8_t> ed_spki =
         dqvn::Bytes::from_hex("302a300506032b6570032100");
-    const std::vector<uint8_t> ed_public = ed.public_key();
+    const std::vector<uint8_t> ed_public = dqvn::Bytes::from_hex(
+        "2fafbf4ef4aef91fc1433ac909a0c8e808acce3886f8dcca73db206a1e427600");
     ed_spki.insert(ed_spki.end(), ed_public.begin(), ed_public.end());
     bool ed_rejected = false;
     try {

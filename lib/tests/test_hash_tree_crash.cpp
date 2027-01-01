@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -97,7 +97,7 @@ signed_core_of(const nlohmann::json& payload, std::uint64_t issued_at, const std
     core["nonce"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(16, 0x5a));
     core["payload"] = dqvn::Base64::encode_urlsafe(
         std::vector<std::uint8_t>(text.begin(), text.end()));
-    core["signature"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(64, 0x11));
+    core["signature"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(96, 0x11));
     return core;
 }
 

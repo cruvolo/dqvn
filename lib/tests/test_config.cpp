@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -1433,7 +1433,7 @@ ConfigSuite::testKeyCacheSizeDefaultsAndRoundTrip()
         dqvn::config::Config(path.string()), std::runtime_error);
 }
 
-// The configuration file carries the node's and client's Ed25519 private keys,
+// The configuration file carries the node's and client's P-384 private keys,
 // so it must be owner-only (0600).  That has to hold both for the default file
 // written on first run and after save_identity() writes the generated keys,
 // and it must also tighten a file that was created world-readable before.
@@ -1779,7 +1779,7 @@ ConfigSuite::testSaveIdentityHandlesSpacingAndStrings()
 
 // A minimal configuration whose "node" object exists but has no identity fields
 // gets them inserted.  The earlier code's silent skip here is what made the node
-// mint a new Ed25519 identity on every start: nothing was written and nothing
+// mint a new P-384 identity on every start: nothing was written and nothing
 // was reported (bug #11).
 void
 ConfigSuite::testSaveIdentityInsertsMissingFieldsInMinimalConfig()

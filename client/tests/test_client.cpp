@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -12,7 +12,7 @@
 // (structure, determinism, and the two-sided hash collision the blind-matching
 // protocol depends on).
 //
-// Signing keys are generated with the library (Ed25519KeyPair::generate) and
+// Signing keys are generated with the library (P384KeyPair::generate) and
 // planted in a throwaway config home's callsign key store, which is the key
 // store the client reads and writes (see TempKeyHome), so a run needs no
 // checked-in fixtures and signs with a known key.  The child client is expected
@@ -48,7 +48,7 @@
 #include <Util.h>
 
 #include <Bytes.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 #include <nlohmann/json.hpp>
 
 #include <cppunit/CompilerOutputter.h>
@@ -117,7 +117,7 @@ submissions_of(const nlohmann::json& printed)
 // A valid submission document parsed from the client's stdout: a JSON array of
 // three flat qsoSubmission_v1 payloads (one per timestamp bucket), each with a URL-safe
 // base64 matchHash, an AES payload of the form iv:ciphertext:tag, a keypart,
-// the Ed25519 signature, and the callsign signing key's wire fingerprint.
+// the P-384 P1363 signature, and the callsign signing key's wire fingerprint.
 void
 check_submission_shape(const nlohmann::json& subs)
 {
@@ -146,8 +146,9 @@ check_submission_shape(const nlohmann::json& subs)
         CPPUNIT_ASSERT(is_base64url(payload.substr(payload.rfind(':') + 1)));
 
         CPPUNIT_ASSERT(sub.contains("signature"));
-        // Ed25519 signatures are 64 bytes; unpadded URL-safe base64 is 86 chars.
-        CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(86),
+        // P-384 P1363 signatures are 96 bytes; unpadded URL-safe base64 is
+        // 128 chars.
+        CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(128),
                              sub["signature"].get<std::string>().size());
         CPPUNIT_ASSERT(is_base64url(sub["signature"].get<std::string>()));
 
@@ -451,7 +452,7 @@ class SubmissionSuite : public CppUnit::TestFixture
 public:
     void testValidSubmissionShape()
     {
-        const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+        const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
         const CommandResult r = run_client_in_config_home(home.path(), {
             "submission", "--dry-run",
             "--no-discovery",
@@ -474,7 +475,7 @@ public:
         // Both runs use one config home, so both sign with the key stored in
         // it: the same key across runs is what makes the deterministic fields
         // comparable at all.
-        const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+        const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
         CommandResult r1;
         CommandResult r2;
         run_canonical_submissions(home.path(), r1);
@@ -513,8 +514,8 @@ public:
         // submissions must share a matchHash: that collision is the match.  Each
         // station runs in its own config home, so each signs with the key its
         // own store holds.
-        const TempKeyHome home_a("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
-        const TempKeyHome home_b("W2DEF", dqvn::crypto::Ed25519KeyPair::generate());
+        const TempKeyHome home_a("K1ABC", dqvn::crypto::P384KeyPair::generate());
+        const TempKeyHome home_b("W2DEF", dqvn::crypto::P384KeyPair::generate());
 
         const CommandResult side_a = run_client_in_config_home(home_a.path(), {
             "submission", "--dry-run",
@@ -569,13 +570,18 @@ public:
 
     void testGoldenValues()
     {
-        // A fixed key (bytes 0..31) makes the deterministic fields checkable
-        // against captured values; change any of the inputs above and these
-        // asserts fail, which is exactly what the golden test is for.
-        const TempKeyHome home("K1ABC",
-            dqvn::crypto::Ed25519KeyPair(dqvn::Bytes::from_hex(
-                "000102030405060708090a0b0c0d0e0f"
-                "101112131415161718191a1b1c1d1e1f")));
+        // A fixed P-384 key (RFC 6979 Appendix A.2.6, a public test vector)
+        // makes the deterministic fields checkable against captured values;
+        // change any of the inputs above and these asserts fail, which is
+        // exactly what the golden test is for.
+        static const char* const kFixedPrivatePem =
+            "-----BEGIN PRIVATE KEY-----\n"
+            "ME4CAQAwEAYHKoZIzj0CAQYFK4EEACIENzA1AgEBBDBrnT2tLhuMHAWxmHW2ZZ9N\n"
+            "4jw7Znvyl7qapHdAeHE32JbVck5McKgl+HLJ6mDS7fU=\n"
+            "-----END PRIVATE KEY-----\n";
+        const dqvn::crypto::P384KeyPair fixed_key =
+            dqvn::crypto::P384KeyPair::load_private_key_pem(kFixedPrivatePem);
+        const TempKeyHome home("K1ABC", fixed_key);
         CommandResult r;
         run_canonical_submissions(home.path(), r);
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
@@ -597,7 +603,9 @@ public:
             std::string("s6-TwIRHiJRYJrsLNtZxOG_HDcbdNhp1PCkLhVolQZ4"),
             sub["keypart"].get<std::string>());
         CPPUNIT_ASSERT_EQUAL(
-            std::string("_vFKQrHOS7c3HErfKDUzojqwqGZstOJfLd4dDbjjjaQ3G_XX17TrIsZ2EakFSbdZ7PAFwUL0R6G7S9YB77GhBA"),
+            std::string("CvYxiXpYY8Ws205YLdL4QjRDa4IFoPh5BvRQgPMNrIsFHK9J1khx"
+                        "oUlXfK_4wklIbD1RuXroudugMbdRhkaVPm-7Zem9Srm9CjXy-tSU"
+                        "9nX59OtJ4-CSR7mKsKgPObQG"),
             sub["signature"].get<std::string>());
     }
 };
@@ -753,7 +761,7 @@ ConfigSuite::testConfigOptionAccepted()
     // runs the command.  The configuration's pre-init diagnostics appear on
     // stderr.
     const TempConfigFile cfg("{}");
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     const CommandResult r = run_client_in_config_home(home.path(), {
         "submission", "--dry-run",
         "--config", cfg.path(),
@@ -829,7 +837,7 @@ ConfigSubmissionSuite::testNumBucketsControlsVariants()
     // numBuckets in the active network drives the number of submissions: one
     // bucket (no clock-skew tolerance) yields exactly one submission.
     const TempConfigFile cfg(network_config(5, 1, kStandardSalt2026));
-    const TempKeyHome key_home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome key_home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     const CommandResult r = run_client_in_config_home(key_home.path(), {
         "submission", "--dry-run", "--no-discovery", "--quiet",
         "--config", cfg.path(),
@@ -847,7 +855,7 @@ ConfigSubmissionSuite::testBucketSizeChangesHashes()
     // The active network's bucketSize_min changes the bucket timestamps, so
     // the same QSO hashes to different match hashes than the default 5-minute
     // run.
-    const TempKeyHome key_home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome key_home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     CommandResult def;
     run_canonical_submissions(key_home.path(), def);
     CPPUNIT_ASSERT_EQUAL(0, def.exit_code);
@@ -872,7 +880,7 @@ ConfigSubmissionSuite::testDifferentSaltChangesHashes()
     // The active network's hashProfiles ratchet is what actually hashes each
     // bucket: a different 2026 salt must produce a different match hash for
     // the same QSO.
-    const TempKeyHome key_home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome key_home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     CommandResult def;
     run_canonical_submissions(key_home.path(), def);
     CPPUNIT_ASSERT_EQUAL(0, def.exit_code);
@@ -904,7 +912,7 @@ ConfigSubmissionSuite::testEmptyHashProfilesFatal()
         "      \"bucketSize_min\": 5, \"numBuckets\": 3 }\n"
         "  ]\n"
         "}\n");
-    const TempKeyHome key_home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome key_home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     const CommandResult r = run_client_in_config_home(key_home.path(), {
         "submission", "--dry-run", "--no-discovery", "--quiet",
         "--config", cfg.path(),
@@ -924,7 +932,7 @@ ConfigSubmissionSuite::testMissingNetworkProfileFatal()
     // configuration error: the submission command fails on stderr rather than
     // hashing with unspecified parameters.
     const TempConfigFile cfg("{\"network\":\"nosuch\",\"networks\":[]}");
-    const TempKeyHome key_home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome key_home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     const CommandResult r = run_client_in_config_home(key_home.path(), {
         "submission", "--dry-run", "--no-discovery", "--quiet",
         "--config", cfg.path(),
@@ -973,7 +981,7 @@ IdentitySuite::testClientIdentityAutoGenerated()
     // Read the config file from the isolated config home.
     const std::string config_path = home.path() + "/config.jsonc";
     const std::string raw = read_file(config_path);
-    const nlohmann::json cfg = nlohmann::json::parse(raw);
+    const nlohmann::json cfg = nlohmann::json::parse(raw, nullptr, true, true);
     CPPUNIT_ASSERT(cfg.contains("client"));
     const nlohmann::json& client = cfg["client"];
     CPPUNIT_ASSERT(client.contains("clientId"));
@@ -989,6 +997,13 @@ IdentitySuite::testClientIdentityAutoGenerated()
     CPPUNIT_ASSERT(!client["clientKeyPair"].is_null());
     CPPUNIT_ASSERT(contains(client["clientKeyPair"].get<std::string>(),
                             "-----BEGIN PRIVATE KEY-----"));
+    // The generated key is a P-384 identity key (the only identity algorithm).
+    const dqvn::crypto::P384KeyPair generated =
+        dqvn::crypto::P384KeyPair::load_private_key_pem(
+            client["clientKeyPair"].get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("p384"), generated.algorithm());
+    CPPUNIT_ASSERT_EQUAL(384u, generated.bits());
+    CPPUNIT_ASSERT(generated.has_private());
 }
 
 void
@@ -1009,7 +1024,7 @@ IdentitySuite::testClientIdentityPersistsAcrossRuns()
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
     }
     const std::string raw1 = read_file(config_path);
-    const nlohmann::json cfg1 = nlohmann::json::parse(raw1);
+    const nlohmann::json cfg1 = nlohmann::json::parse(raw1, nullptr, true, true);
     const std::string first_id = cfg1["client"]["clientId"].get<std::string>();
     const std::string first_key = cfg1["client"]["clientKeyPair"].get<std::string>();
 
@@ -1023,10 +1038,12 @@ IdentitySuite::testClientIdentityPersistsAcrossRuns()
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
     }
     const std::string raw2 = read_file(config_path);
-    const nlohmann::json cfg2 = nlohmann::json::parse(raw2);
+    const nlohmann::json cfg2 = nlohmann::json::parse(raw2, nullptr, true, true);
     CPPUNIT_ASSERT_EQUAL(first_id, cfg2["client"]["clientId"].get<std::string>());
     CPPUNIT_ASSERT_EQUAL(first_key, cfg2["client"]["clientKeyPair"].get<std::string>());
 }
+
+CPPUNIT_TEST_SUITE_REGISTRATION(IdentitySuite);
 
 // ---------------------------------------------------------------------------
 // SubscribeSuite: the destination of the client's subscribeReq_v1
@@ -1067,7 +1084,7 @@ void
 serve_subscribe_request(dqvn_test::TcpListener& listener,
                         const std::string& fake_node_id,
                         uint16_t fake_port,
-                        const dqvn::crypto::Ed25519KeyPair& kp,
+                        const dqvn::crypto::P384KeyPair& kp,
                         std::atomic<bool>& subscribe_seen,
                         std::string& subscribe_dest,
                         std::string& subscribe_payload_json,
@@ -1113,7 +1130,7 @@ SubscribeSuite::testSubscribeReqAddressedToConnectedNode()
     const uint16_t fake_port = listener.port();
 
     const std::string fake_node_id = "N_fakenode";
-    auto kp = dqvn::crypto::Ed25519KeyPair::generate();
+    auto kp = dqvn::crypto::P384KeyPair::generate();
 
     std::atomic<bool> subscribe_seen(false);
     std::string subscribe_dest;
@@ -1178,7 +1195,7 @@ SubscribeSuite::testSubscribeRespOutcomeReportedByClient()
     const uint16_t fake_port = listener.port();
 
     const std::string fake_node_id = "N_fakenode";
-    auto kp = dqvn::crypto::Ed25519KeyPair::generate();
+    auto kp = dqvn::crypto::P384KeyPair::generate();
 
     std::atomic<bool> subscribe_seen(false);
     std::string subscribe_dest;
@@ -1468,8 +1485,8 @@ public:
         , network_params_(network_params)
         , answer_(answer)
     {
-        state_.set_keypair(std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate()));
+        state_.set_keypair(std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate()));
         thread_ = std::thread([this, peers]() { serve(peers); });
     }
 
@@ -1927,7 +1944,7 @@ ShowPeersSuite::testNodeReportedPeersLearnFromTheNode()
     advertised.id = "N_advpeer1";
     advertised.userAgent = "advertised-agent";
     advertised.publicKey =
-        dqvn::crypto::Ed25519KeyPair::generate().public_key_pem();
+        dqvn::crypto::P384KeyPair::generate().public_key_pem();
     advertised.publicKeyFingerprint =
         dqvn::crypto::KeyPair::load_public_key_pem(advertised.publicKey)
             ->fingerprint_wire();

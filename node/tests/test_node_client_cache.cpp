@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -63,7 +63,7 @@ namespace
     std::string
     make_client_hello_with_text(
         const std::string& client_id,
-        const std::shared_ptr<::dqvn::crypto::Ed25519KeyPair>& kp,
+        const std::shared_ptr<::dqvn::crypto::P384KeyPair>& kp,
         const std::string& user_agent,
         const std::string& comment)
     {
@@ -216,9 +216,9 @@ public:
     void testReconnectDifferentKey()
     {
         // Generate a keypair distinct from test_keypair().
-        const ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> wrong_kp
-            = ::std::make_shared<::dqvn::crypto::Ed25519KeyPair>(
-                ::dqvn::crypto::Ed25519KeyPair::generate());
+        const ::std::shared_ptr<::dqvn::crypto::P384KeyPair> wrong_kp
+            = ::std::make_shared<::dqvn::crypto::P384KeyPair>(
+                ::dqvn::crypto::P384KeyPair::generate());
 
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(
@@ -289,7 +289,7 @@ public:
             ::nlohmann::json::parse(hello).at("src").get<::std::string>();
 
         // Send clientHello to establish the connection.
-        const ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+        const ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp
             = test_keypair();
         client.send_line(make_hello_frame("clientHello_v1", kp));
         CPPUNIT_ASSERT(proc.wait_for_output(
@@ -346,7 +346,7 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(
             " port " + std::to_string(kTestPort), 3000));
 
-        const ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+        const ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp
             = test_keypair();
 
         // Both connections present the same client id and key, so both pass
@@ -430,7 +430,7 @@ public:
         TcpClient client(AF_INET, kTestPort);
         const ::std::string node_id =
             ::nlohmann::json::parse(client.recv_line()).at("src").get<::std::string>();
-        const ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+        const ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp
             = test_keypair();
         client.send_line(make_hello_frame("clientHello_v1", kp));
         CPPUNIT_ASSERT(proc.wait_for_output(
@@ -623,7 +623,7 @@ public:
 
         // A clientHello_v1 whose id is one a node uses.
         const std::string claimed_id = kTestNodeId;
-        const ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+        const ::std::shared_ptr<::dqvn::crypto::P384KeyPair> kp
             = test_keypair();
         ::dqvn::ComponentState state(claimed_id);
         state.set_keypair(kp);
@@ -669,8 +669,8 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
         CPPUNIT_ASSERT(contains(client.recv_line(), "nodeHello_v1"));
 
-        const auto kp = std::make_shared<::dqvn::crypto::Ed25519KeyPair>(
-            ::dqvn::crypto::Ed25519KeyPair::generate());
+        const auto kp = std::make_shared<::dqvn::crypto::P384KeyPair>(
+            ::dqvn::crypto::P384KeyPair::generate());
         const std::string raw_user_agent =
             std::string("client/1\r\nforged\x1b[31m");
         const std::string raw_comment =
@@ -917,11 +917,11 @@ void
 ClientHelloValidationSuite::testForgedSignatureRejected()
 {
     const auto presented_key =
-        std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
+        std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate());
     const auto signing_key =
-        std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
+        std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate());
 
     TempConfigHome home;
     NodeProcess proc = spawn_test_node(home);

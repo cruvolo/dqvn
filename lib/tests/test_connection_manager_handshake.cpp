@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -289,7 +289,7 @@ OutboundHandshakeSuite::testPubkeyMismatchSendsErrorV1()
     // Generate two keypairs:
     //   key A -- the server uses this to sign and publish the hello
     //   key B -- stored in the PeerCache as the previously-seen key (TOFU)
-    auto wrong_kp = crypto::Ed25519KeyPair::generate();    // key B
+    auto wrong_kp = crypto::P384KeyPair::generate();    // key B
 
     ComponentState server_state = make_state("N_testpeer1");   // key A
 
@@ -872,7 +872,7 @@ OutboundHandshakeSuite::testKnownIdWithDifferentKeyRefused()
     // peer cannot be that node wherever it answers from: the hello is refused
     // with ERR_NODE_AUTH_FAIL and nothing from it is recorded for the address.
     LoopbackListener listener;
-    const auto other_kp = crypto::Ed25519KeyPair::generate();
+    const auto other_kp = crypto::P384KeyPair::generate();
     ComponentState server_state = make_state("N_peerknownal1");
 
     std::atomic<bool> error_ok(false);
@@ -1473,7 +1473,7 @@ OutboundHandshakeSuite::testHelloSignatureMismatchSendsErrorV1()
     // answers with error_v1 carrying ERR_SIGNATURE_MISMATCH before closing,
     // and the error names the hello it refuses.
     LoopbackListener listener;
-    const auto other_kp = crypto::Ed25519KeyPair::generate();
+    const auto other_kp = crypto::P384KeyPair::generate();
     ComponentState server_state = make_state("N_peersigbad1");
     std::string hello_msg_id;
     HelloReply reply;

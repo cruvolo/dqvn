@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -30,7 +30,7 @@
 #include <Message.h>
 #include <ProtocolErrors.h>
 #include <Util.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 
 #include <nlohmann/json.hpp>
 
@@ -40,7 +40,7 @@ using namespace dqvn_node_test;
 
 namespace
 {
-    using Ed25519KeyPair = dqvn::crypto::Ed25519KeyPair;
+    using P384KeyPair = dqvn::crypto::P384KeyPair;
 
     const char* const kPeerId = "N_syncpeer1";
     const std::uint64_t kIssuedAt = 1765000000;
@@ -88,7 +88,7 @@ namespace
         core["nonce"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(16, 0x5a));
         core["payload"] = dqvn::Base64::encode_urlsafe(
             std::vector<std::uint8_t>(text.begin(), text.end()));
-        core["signature"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(64, 0x11));
+        core["signature"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(96, 0x11));
         return core;
     }
 
@@ -188,7 +188,7 @@ namespace
     join_node_peer(TcpClient& peer,
                    NodeProcess& proc,
                    const std::string& id,
-                   const std::shared_ptr<Ed25519KeyPair>& kp,
+                   const std::shared_ptr<P384KeyPair>& kp,
                    std::size_t established_before = 0)
     {
         const std::string hello = peer.recv_line_raw(3000);
@@ -210,7 +210,7 @@ namespace
 
     std::string
     make_sync_request(const std::string& peer_id,
-                      const std::shared_ptr<Ed25519KeyPair>& kp,
+                      const std::shared_ptr<P384KeyPair>& kp,
                       const std::string& node_id,
                       const dqvn::SubmissionsSyncReqPayload& req)
     {
@@ -335,7 +335,7 @@ namespace
 
     std::string
     make_node_hello_with_shard(const std::string& node_id,
-                               const std::shared_ptr<Ed25519KeyPair>& kp,
+                               const std::shared_ptr<P384KeyPair>& kp,
                                uint16_t shard_bitmask,
                                uint16_t shard_value)
     {
@@ -361,7 +361,7 @@ namespace
     join_node_peer_raw(TcpClient& peer,
                        NodeProcess& proc,
                        const std::string& id,
-                       const std::shared_ptr<Ed25519KeyPair>& kp)
+                       const std::shared_ptr<P384KeyPair>& kp)
     {
         const std::string hello = peer.recv_line_raw(3000);
         const nlohmann::json header = nlohmann::json::parse(hello);
@@ -376,7 +376,7 @@ namespace
 
     std::string
     make_sync_response(const std::string& peer_id,
-                       const std::shared_ptr<Ed25519KeyPair>& kp,
+                       const std::shared_ptr<P384KeyPair>& kp,
                        const std::string& node_id,
                        const dqvn::SubmissionsSyncRespPayload& resp)
     {
@@ -403,7 +403,7 @@ namespace
 
     std::string
     probe_response_for(const std::string& peer_id,
-                       const std::shared_ptr<Ed25519KeyPair>& kp,
+                       const std::shared_ptr<P384KeyPair>& kp,
                        const std::string& node_id,
                        const nlohmann::json& probe_request)
     {

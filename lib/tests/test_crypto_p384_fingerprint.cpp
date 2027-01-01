@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -28,6 +28,7 @@
 #include "Bytes.h"
 #include "crypto/P384KeyPair.h"
 #include "crypto/Sha256.h"
+#include "p384_key_fixtures.h"
 
 #include <cppunit/extensions/HelperMacros.h>
 
@@ -146,11 +147,13 @@ class P384FingerprintSuite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE(P384FingerprintSuite);
     CPPUNIT_TEST(testRfc6979KnownPublicKey);
     CPPUNIT_TEST(testNistP384Generator);
+    CPPUNIT_TEST(testGeneratedKeyUsesCompressedPoint);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testRfc6979KnownPublicKey();
     void testNistP384Generator();
+    void testGeneratedKeyUsesCompressedPoint();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(P384FingerprintSuite);
@@ -258,4 +261,60 @@ P384FingerprintSuite::testNistP384Generator()
     CPPUNIT_ASSERT(uncompressed_pem.fingerprint_bytes() == expected_digest);
     CPPUNIT_ASSERT_EQUAL(std::string(kNistP384FingerprintWire),
                          uncompressed_pem.fingerprint_wire());
+}
+void
+P384FingerprintSuite::testGeneratedKeyUsesCompressedPoint()
+{
+    const dqvn::crypto::P384KeyPair key =
+        dqvn::crypto::P384KeyPair::generate();
+    const std::vector<uint8_t> spki = key.public_key();
+    CPPUNIT_ASSERT_EQUAL(std::size_t(120), spki.size());
+    const std::vector<uint8_t> uncompressed(spki.end() - 97, spki.end());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(97), uncompressed.size());
+    CPPUNIT_ASSERT_EQUAL(0x04, static_cast<int>(uncompressed[0]));
+
+    const std::vector<uint8_t> x(uncompressed.begin() + 1,
+                                 uncompressed.begin() + 49);
+    const std::vector<uint8_t> y(uncompressed.begin() + 49,
+                                 uncompressed.end());
+    const std::vector<uint8_t> compressed = compressed_point(x, y);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(49), compressed.size());
+
+    // The fingerprint is SHA-256 of exactly the 49-byte compressed point,
+    // for a generated key as well as the published vectors.
+    const std::vector<uint8_t> expected = dqvn::crypto::Sha256::hash(compressed);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(32), expected.size());
+    CPPUNIT_ASSERT(key.fingerprint_bytes() == expected);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(32), key.fingerprint_bytes().size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(43), key.fingerprint_wire().size());
+    CPPUNIT_ASSERT(dqvn::Base64::decode(key.fingerprint_wire()) == expected);
+
+    // Never the uncompressed point or the SPKI DER.
+    CPPUNIT_ASSERT(key.fingerprint_bytes()
+                   != dqvn::crypto::Sha256::hash(uncompressed));
+    CPPUNIT_ASSERT(key.fingerprint_bytes()
+                   != dqvn::crypto::Sha256::hash(spki));
+    CPPUNIT_ASSERT(key.fingerprint_bytes()
+                   != dqvn::crypto::Sha256::hash(
+                       p384_spki_der(compressed)));
+
+    // A compressed-point PEM of the same key yields the same fingerprint, as
+    // do the private PEM and the verify-only public half.
+    const std::string compressed_pem =
+        dqvn_test::p384_compressed_public_pem(key);
+    const dqvn::crypto::P384KeyPair from_compressed =
+        dqvn::crypto::P384KeyPair::load_public_key_pem(compressed_pem);
+    const dqvn::crypto::P384KeyPair from_public =
+        dqvn::crypto::P384KeyPair::load_public_key_pem(key.public_key_pem());
+    const dqvn::crypto::P384KeyPair from_private =
+        dqvn::crypto::P384KeyPair::load_private_key_pem(key.private_key_pem());
+    CPPUNIT_ASSERT(from_compressed.fingerprint_bytes() == expected);
+    CPPUNIT_ASSERT(from_public.fingerprint_bytes() == expected);
+    CPPUNIT_ASSERT(from_private.fingerprint_bytes() == expected);
+
+    // fingerprint_int() is the first 64 bits of the digest read big-endian.
+    uint64_t expected_int = 0;
+    for (std::size_t i = 0; i < 8; ++i)
+        expected_int = (expected_int << 8) | expected[i];
+    CPPUNIT_ASSERT_EQUAL(expected_int, key.fingerprint_int());
 }

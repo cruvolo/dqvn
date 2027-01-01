@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -9,6 +9,8 @@
 #include "test_connection_manager_common.h"
 
 #include <mutex>
+
+#include <crypto/RsaKeyPair.h>
 #include <optional>
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -218,6 +220,10 @@ namespace
     }
 }
 
+struct OutboundFatalError
+{
+};
+
 class OutboundValidationSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(OutboundValidationSuite);
@@ -232,6 +238,7 @@ class OutboundValidationSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testOriginatorPubkeyDispatchesOnNamespace);
     CPPUNIT_TEST(testDestPolicyRejectedOnReceive);
     CPPUNIT_TEST(testApplicationMessageReachesHandler);
+    CPPUNIT_TEST(testOutgoingRelayRefusesRsaOriginatorKey);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -246,6 +253,7 @@ public:
     void testOriginatorPubkeyDispatchesOnNamespace();
     void testDestPolicyRejectedOnReceive();
     void testApplicationMessageReachesHandler();
+    void testOutgoingRelayRefusesRsaOriginatorKey();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundValidationSuite);
@@ -1014,7 +1022,7 @@ OutboundValidationSuite::testOriginatorPubkeyDispatchesOnNamespace()
 
     // A node id: the cached key is returned.
     const std::string node_key =
-        crypto::Ed25519KeyPair::generate().public_key_pem();
+        crypto::P384KeyPair::generate().public_key_pem();
     scratch.cache().add_identity("test", "N_cachednode1", node_key);
     const std::optional<std::string> node_result =
         mgr->originator_pubkey("N_cachednode1");
@@ -1024,7 +1032,7 @@ OutboundValidationSuite::testOriginatorPubkeyDispatchesOnNamespace()
     // A client id: never looked up in the node peer cache, even though an
     // entry of that name exists.
     const std::string client_key =
-        crypto::Ed25519KeyPair::generate().public_key_pem();
+        crypto::P384KeyPair::generate().public_key_pem();
     scratch.cache().add_identity("test", "C_cachedclient1", client_key);
     CPPUNIT_ASSERT_MESSAGE(
         "a client id is not looked up in the node peer cache",
@@ -1302,6 +1310,121 @@ OutboundValidationSuite::testApplicationMessageReachesHandler()
     }
     CPPUNIT_ASSERT_MESSAGE("delivering application messages must not answer them",
                            !got_reply.load());
+
+    mgr->stop();
+    listener.acceptor().close();
+}
+
+// Sending a relayed message uses the cached originator key to validate the
+// frame.  A cached RSA key is not a P-384 identity key; it is corrupt state for
+// this path, so the manager removes the identity through its handler and stops
+// with a fatal diagnostic naming P-384 and RSA rather than sending the frame.
+void
+OutboundValidationSuite::testOutgoingRelayRefusesRsaOriginatorKey()
+{
+    using namespace dqvn;
+
+    LoopbackListener listener;
+    ComponentState server_state = make_state("N_outrelayserver1");
+
+    JoiningThread server_thread(
+        [&listener, &server_state]() {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(listener.io());
+            listener.acceptor().accept(sock, ec);
+            if (ec)
+                return;
+            if (!serve_hello(sock, server_state))
+                return;
+            // Keep the connection up while the manager's posted send runs.
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        });
+
+    ScratchPeerCache scratch("dqvn-ocm-outgoing-relay-rsa-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("N_outrelaylocal1");
+    ComponentState originator = make_state("N_outrelayorigin1");
+
+    const std::string originator_id = originator.id();
+    const std::string rsa_pem =
+        crypto::RsaKeyPair::generate(2048).public_key_pem();
+
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see
+    // io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    auto mgr = std::make_shared<OutboundConnectionManager>(
+        io, scratch.cache(), "test");
+    mgr->set_originator_key_lookup(
+        OneNodeKeyLookup(originator_id, rsa_pem));
+    mgr->set_listening_on({"127.0.0.1:16230"});
+
+    bool handler_called = false;
+    std::string handler_error;
+    bool fatal_thrown = false;
+    bool send_completed = false;
+    std::string fatal_reason;
+    std::string invalid_id;
+
+    mgr->set_originator_key_invalid_handler(
+        [&invalid_id](const std::string& id) { invalid_id = id; });
+
+    mgr->start(state,
+               ConnectionType::node,
+               "dqvn-ocm-outgoing-relay-rsa-test",
+               test_network_params(),
+               0, 1, 60, 10, 0, 0, 0,
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket>,
+                   std::string,
+                   std::string error) {
+                   handler_called = true;
+                   handler_error = std::move(error);
+                   state.set_fatal_error_handler(
+                       [&](const std::string& reason) {
+                           fatal_reason = reason;
+                           throw OutboundFatalError{};
+                       });
+                   boost::asio::post(io, [&]() {
+                       auto qso = std::make_unique<QsoSubmissionPayload>();
+                       qso->matchHash = "match-hash";
+                       qso->revision = 1;
+                       qso->payload = "payload";
+                       qso->keypart = "keypart";
+                       qso->signature = "callsign-signature";
+                       qso->publicKeyFingerprint =
+                           dqvn_test::test_public_key_fingerprint();
+                       Message relayed(std::move(qso), originator);
+                       relayed.prepare_for_relay(state.id());
+                       try {
+                           mgr->send_message(relayed);
+                           send_completed = true;
+                       } catch (const OutboundFatalError&) {
+                           fatal_thrown = true;
+                       }
+                   });
+               });
+
+    io.run();
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("connect handler should have been called",
+                           handler_called);
+    CPPUNIT_ASSERT_MESSAGE("connect handler reported: " + handler_error,
+                           handler_error.empty());
+    CPPUNIT_ASSERT_MESSAGE("the frame was accepted without a fatal error",
+                           !send_completed);
+    CPPUNIT_ASSERT_MESSAGE("the fatal handler should have thrown",
+                           fatal_thrown);
+    CPPUNIT_ASSERT_MESSAGE("the invalid originator handler named the wrong id",
+                           invalid_id == originator_id);
+    CPPUNIT_ASSERT_MESSAGE(
+        "fatal reason should name P-384 and RSA, got: " + fatal_reason,
+        fatal_reason.find("P-384 is the only identity algorithm")
+            != std::string::npos
+            && fatal_reason.find("rsa") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("fatal reason should name the originator, got: "
+                               + fatal_reason,
+                           fatal_reason.find(originator_id) != std::string::npos);
 
     mgr->stop();
     listener.acceptor().close();

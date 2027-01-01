@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -749,8 +749,8 @@ public:
         CPPUNIT_ASSERT(!node_id.empty());
 
         // Answer with a nodeHello_v1 presenting the node's own id.
-        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
+        auto kp = std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate());
         client.send_line(make_node_hello_as(node_id, kp));
 
         // The node drops the connection instead of establishing it.
@@ -877,11 +877,11 @@ public:
     void testKnownIdDifferentKeyRejected()
     {
         // The key pinned for "N_pinnednodeid" on first contact.
-        const auto pinned_key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
+        const auto pinned_key = std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate());
         // A different key the impostor presents for the same id.
-        const auto other_key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
+        const auto other_key = std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate());
 
         TempConfigHome home;
         write_identity_peer_cache(home.path(), "N_pinnednodeid",
@@ -916,10 +916,10 @@ public:
     // the key it asks this node to trust.
     void testForgedKeyRejected()
     {
-        const auto presented_key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
-        const auto signing_key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
+        const auto presented_key = std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate());
+        const auto signing_key = std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate());
 
         TempConfigHome home;
         NodeProcess proc = spawn(home);
@@ -954,10 +954,10 @@ public:
     // usable after the impostor is refused.
     void testRejectedHelloDoesNotCloseExistingConnection()
     {
-        const auto genuine_key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
-        const auto impostor_key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
+        const auto genuine_key = std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate());
+        const auto impostor_key = std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate());
 
         TempConfigHome home;
         NodeProcess proc = spawn(home);
@@ -1514,8 +1514,8 @@ public:
         const uint16_t fake_port = pick_free_port();
         FakePeerServer peer(fake_port);
 
-        const auto victim_key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
+        const auto victim_key = std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate());
 
         TempConfigHome home;
         std::filesystem::create_directories(home.path());
@@ -1594,8 +1594,8 @@ public:
         FakePeerServer first(first_port);
         FakePeerServer second(second_port);
 
-        const auto expected_key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
+        const auto expected_key = std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate());
 
         TempConfigHome home;
         std::filesystem::create_directories(home.path());

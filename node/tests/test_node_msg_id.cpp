@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -29,7 +29,7 @@ namespace
     make_signed_ping_with_msg_id(const std::string& msg_id,
                                  const std::string& client_id,
                                  const std::string& node_id,
-                                 const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp,
+                                 const std::shared_ptr<dqvn::crypto::P384KeyPair>& kp,
                                  uint64_t ping_id)
     {
         const std::string payload_json = R"({"id":)" + std::to_string(ping_id) + "}";

@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -25,7 +25,8 @@
 #include "Qso.h"
 
 #include "crypto/AesGcm.h"
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
+#include "crypto/RsaKeyPair.h"
 
 #include "qsl_fixtures.h"
 #include "test_message_common.h"
@@ -829,8 +830,8 @@ hash_with_tag(uint8_t tag)
 std::shared_ptr<const dqvn::crypto::KeyPair>
 make_callsign_key()
 {
-    return std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-        dqvn::crypto::Ed25519KeyPair::generate());
+    return std::make_shared<dqvn::crypto::P384KeyPair>(
+        dqvn::crypto::P384KeyPair::generate());
 }
 
 dqvn::Hash256
@@ -897,7 +898,7 @@ build_entry(const dqvn::Hash256& match_hash,
     entry.signed_core["payload"] = dqvn::Base64::encode_urlsafe(
         dqvn::Bytes::from_string(submission.dump()));
     entry.signed_core["signature"] =
-        dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(64, 0x11));
+        dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(96, 0x11));
     entry.entry_id = dqvn::HashTree::entry_id(
         match_hash, revision, fingerprint, keypart, payload_signature);
     return entry;
@@ -1263,20 +1264,39 @@ QslPairValidatorSuite::testKeyHandling()
                             "keypart");
     }
 
-    // A non-Ed25519 resolved key is invalid.
+    // A resolved key that does not match the signature is invalid.
     {
         PairData data = base;
-        dqvn::crypto::Ed25519KeyPair other =
-            dqvn::crypto::Ed25519KeyPair::generate();
-        (void)other;
         TestKeyResolver wrong;
         wrong.keys[data.fp1.to_base64()] = data.key2;
         wrong.keys[data.fp2.to_base64()] = data.key2;
         data.context.resolve_key = wrong;
-        // The resolver returns an Ed25519 key for a different fingerprint; the
-        // key is valid but the signature check fails.
+        // The resolver returns the other side's valid P-384 key for this
+        // fingerprint; the key parses but the signature check fails.
         expect_pair_failure(data, dqvn::QslPairValidationReason::signature_invalid,
                             "first.signature");
+    }
+
+    // A resolved RSA key is refused by the identity algorithm gate, naming
+    // P-384; RSA is for LoTW certificates only.
+    {
+        PairData data = base;
+        TestKeyResolver rsa_resolver;
+        rsa_resolver.keys[data.fp1.to_base64()] =
+            std::make_shared<dqvn::crypto::RsaKeyPair>(
+                dqvn::crypto::RsaKeyPair::generate(2048));
+        rsa_resolver.keys[data.fp2.to_base64()] = data.key2;
+        data.context.resolve_key = rsa_resolver;
+        const dqvn::QslPairValidationResult result =
+            dqvn::validate_qsl_pair(data.first, data.second, data.context);
+        CPPUNIT_ASSERT(!result.ok());
+        CPPUNIT_ASSERT(result.reason
+                       == dqvn::QslPairValidationReason::invalid_key);
+        CPPUNIT_ASSERT_MESSAGE(result.message(),
+                               result.message().find("not a P-384 key")
+                                   != std::string::npos);
+        CPPUNIT_ASSERT(result.path.find("first.publicKeyFingerprint")
+                       != std::string::npos);
     }
 }
 

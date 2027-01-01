@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -15,7 +15,7 @@
 #include <Platform.h>
 #include <Qsl.h>
 #include <QslRecordStore.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 #include <nlohmann/json.hpp>
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -36,12 +36,12 @@ using dqvn_test::TempDir;
 namespace
 {
 
-using Ed25519KeyPair = dqvn::crypto::Ed25519KeyPair;
+using P384KeyPair = dqvn::crypto::P384KeyPair;
 
-std::shared_ptr<Ed25519KeyPair>
+std::shared_ptr<P384KeyPair>
 generate_key()
 {
-    return std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    return std::make_shared<P384KeyPair>(P384KeyPair::generate());
 }
 
 std::string
@@ -116,7 +116,7 @@ make_qso(const std::string& mycall,
 void
 assert_single_qsl_record(const std::vector<dqvn::QslRecord>& records,
                          const std::string& node_id,
-                         const Ed25519KeyPair& node_key,
+                         const P384KeyPair& node_key,
                          const std::string& expected_qsl_id,
                          bool expected_published)
 {
@@ -150,7 +150,7 @@ assert_no_qsl_broadcast(TcpClient& peer,
                         NodeProcess& proc,
                         const std::string& node_id,
                         const std::string& peer_id,
-                        const std::shared_ptr<Ed25519KeyPair>& peer_key,
+                        const std::shared_ptr<P384KeyPair>& peer_key,
                         std::size_t expected_publisher_logs)
 {
     dqvn::ComponentState state(peer_id);

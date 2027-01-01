@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -31,7 +31,7 @@
 #include <Message.h>
 #include <ProtocolErrors.h>
 #include <Util.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 #include <crypto/Sha256.h>
 
 #include <nlohmann/json.hpp>
@@ -42,7 +42,7 @@ using namespace dqvn_node_test;
 
 namespace
 {
-    using Ed25519KeyPair = dqvn::crypto::Ed25519KeyPair;
+    using P384KeyPair = dqvn::crypto::P384KeyPair;
 
     struct SubmissionFrame
     {
@@ -84,8 +84,8 @@ namespace
     std::string
     make_callsign_key_frame_for(
         const std::string& client_id,
-        const std::shared_ptr<Ed25519KeyPair>& client_kp,
-        const Ed25519KeyPair& signing_key,
+        const std::shared_ptr<P384KeyPair>& client_kp,
+        const P384KeyPair& signing_key,
         const std::string& relay_id = "")
     {
         dqvn::ComponentState client(client_id);
@@ -101,7 +101,7 @@ namespace
 
     // The shared test client identity's publication of `signing_key`.
     std::string
-    make_callsign_key_frame(const Ed25519KeyPair& signing_key)
+    make_callsign_key_frame(const P384KeyPair& signing_key)
     {
         return make_callsign_key_frame_for(kTestClientId, test_keypair(),
                                            signing_key);
@@ -118,7 +118,7 @@ namespace
     SubmissionFrame
     make_submission_frame_for(
         const std::string& client_id,
-        const std::shared_ptr<Ed25519KeyPair>& client_kp,
+        const std::shared_ptr<P384KeyPair>& client_kp,
         const std::string& fingerprint,
         const std::vector<uint8_t>& match_hash_bytes,
         int revision,
@@ -144,7 +144,7 @@ namespace
         // The entry id (docs/hash-storage.md 6.1) commits to the callsign
         // signature, not the ciphertext, so a re-framed award with a different
         // entry id changes this field too.
-        std::vector<uint8_t> signature(64, 0x06);
+        std::vector<uint8_t> signature(96, 0x06);
         signature[0] = award_marker;
         qso->signature = dqvn::Base64::encode_urlsafe(signature);
         qso->publicKeyFingerprint = fingerprint;
@@ -232,7 +232,7 @@ namespace
     void
     publish_callsign_key(TcpClient& client,
                          NodeProcess& proc,
-                         const Ed25519KeyPair& signing_key)
+                         const P384KeyPair& signing_key)
     {
         const std::string fingerprint = signing_key.fingerprint_wire();
         client.send_all(make_callsign_key_frame(signing_key));
@@ -273,7 +273,7 @@ namespace
     void
     seed_cached_client(const TempConfigHome& home,
                        const std::string& client_id,
-                       const std::shared_ptr<Ed25519KeyPair>& kp)
+                       const std::shared_ptr<P384KeyPair>& kp)
     {
         const std::string dir = home.path();
         std::filesystem::create_directories(dir);
@@ -291,7 +291,7 @@ namespace
     join_node(TcpClient& peer,
               NodeProcess& proc,
               const std::string& id,
-              const std::shared_ptr<Ed25519KeyPair>& kp)
+              const std::shared_ptr<P384KeyPair>& kp)
     {
         const std::string hello = peer.recv_line();
         const nlohmann::json header = nlohmann::json::parse(hello);
@@ -344,7 +344,7 @@ SubmissionAckSuite::testAcceptedSubmissionGetsSuccessAck()
     TcpClient client(AF_INET, kTestPort);
     const std::string node_id = join_client(client, proc);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     publish_callsign_key(client, proc, signing_key);
 
     const int64_t before = dqvn::now();
@@ -396,7 +396,7 @@ SubmissionAckSuite::testDuplicateSubmissionGetsDuplicateNack()
     TcpClient client(AF_INET, kTestPort);
     const std::string node_id = join_client(client, proc);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     publish_callsign_key(client, proc, signing_key);
 
     const std::vector<uint8_t> hash = match_hash_for_bucket(0x0142);
@@ -459,7 +459,7 @@ SubmissionAckSuite::testRetimedRepeatGetsRefreshedNack()
     TcpClient client(AF_INET, kTestPort);
     const std::string node_id = join_client(client, proc);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     publish_callsign_key(client, proc, signing_key);
 
     const std::vector<uint8_t> hash = match_hash_for_bucket(0x0342);
@@ -520,7 +520,7 @@ SubmissionAckSuite::testReframedRevisionGetsRevisionNeededNack()
     TcpClient client(AF_INET, kTestPort);
     const std::string node_id = join_client(client, proc);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     publish_callsign_key(client, proc, signing_key);
 
     const std::vector<uint8_t> hash = match_hash_for_bucket(0x0242);
@@ -577,7 +577,7 @@ SubmissionAckSuite::testRejectedSubmissionGetsErrorV1()
     TcpClient client(AF_INET, kTestPort);
     const std::string node_id = join_client(client, proc);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     publish_callsign_key(client, proc, signing_key);
 
     // A structurally malformed submission: matchHash decodes to 8 bytes, not
@@ -614,7 +614,7 @@ SubmissionAckSuite::testRejectedSubmissionGetsErrorV1()
     // The link is still up: a well-shaped submission naming a fingerprint the
     // node has never seen is queued (T44), not refused at once, and its ack
     // arrives when the matching callsignSigningKey_v1 is published.
-    const Ed25519KeyPair unknown_key = Ed25519KeyPair::generate();
+    const P384KeyPair unknown_key = P384KeyPair::generate();
     const SubmissionFrame unknown = make_submission_frame(
         unknown_key.fingerprint_wire(),
         match_hash_for_bucket(0x0342),
@@ -658,7 +658,7 @@ SubmissionAckSuite::testRelayedSubmissionOverInboundNodeLinkIsAcked()
 {
     TempConfigHome home;
     const auto origin_kp =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     const std::string origin_id = "C_remoteclientinbound1";
     seed_cached_client(home, origin_id, origin_kp);
     NodeProcess proc = start_node(home);
@@ -666,13 +666,13 @@ SubmissionAckSuite::testRelayedSubmissionOverInboundNodeLinkIsAcked()
         " port " + std::to_string(kTestPort), 3000));
 
     const auto relay_kp =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     const std::string relay_id = "N_inboundrelay1";
     TcpClient relay(AF_INET, kTestPort);
     const std::string node_id =
         join_node(relay, proc, relay_id, relay_kp);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
 
     relay.send_all(make_callsign_key_frame_for(
@@ -751,12 +751,12 @@ SubmissionAckSuite::testRelayedSubmissionOverOutboundNodeLinkIsAcked()
                    + std::to_string(fake_port) + " } ] }\n");
 
     const auto peer_kp =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     const std::string peer_id = "N_outboundpeer1";
     const auto origin_kp =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     const std::string origin_id = "C_remoteclientoutbound1";
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
     seed_cached_client(home, origin_id, origin_kp);
 

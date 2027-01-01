@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -311,7 +311,7 @@ void
 KeyPairGenericLoaderSuite::testRejectsEd25519Pem()
 {
     // Ed25519 is no longer an identity algorithm and the generic loaders must
-    // refuse its PEMs by name rather than dispatch to Ed25519KeyPair.
+    // refuse its PEMs by name rather than dispatch to P384KeyPair.
     bool public_rejected = false;
     try {
         dqvn::crypto::KeyPair::load_public_key_pem(kKnownEd25519PublicPem);

@@ -28,7 +28,7 @@
 #include <QslReceiver.h>
 #include <QslRecordStore.h>
 #include <Util.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 #include <crypto/P384KeyPair.h>
 
 #include "p384_signature_fixtures.h"
@@ -44,12 +44,12 @@ using namespace dqvn_node_test;
 namespace
 {
 
-using Ed25519KeyPair = dqvn::crypto::Ed25519KeyPair;
+using P384KeyPair = dqvn::crypto::P384KeyPair;
 
 std::shared_ptr<dqvn::crypto::KeyPair>
 generate_key()
 {
-    return std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    return std::make_shared<P384KeyPair>(P384KeyPair::generate());
 }
 
 std::shared_ptr<dqvn::crypto::KeyPair>
@@ -194,7 +194,7 @@ std::string
 join_node_peer(TcpClient& peer,
                NodeProcess& proc,
                const std::string& peer_id,
-               const std::shared_ptr<Ed25519KeyPair>& peer_key,
+               const std::shared_ptr<P384KeyPair>& peer_key,
                std::size_t established_before)
 {
     const std::string hello = peer.recv_line_raw(3000);
@@ -292,7 +292,7 @@ wait_for_key_req(TcpClient& peer, int timeout_ms)
 void
 send_key_resp(TcpClient& peer,
               const std::string& sender_id,
-              const std::shared_ptr<Ed25519KeyPair>& sender_key,
+              const std::shared_ptr<P384KeyPair>& sender_key,
               const std::string& node_id,
               const KeyReqFrame& req,
               const std::shared_ptr<const dqvn::crypto::KeyPair>& key)
@@ -1018,10 +1018,10 @@ NodeQslReceiveSuite::testReceiveRelayMergeAndDedup()
     CPPUNIT_ASSERT(proc.wait_for_output(
         " port " + std::to_string(kTestPort), 3000));
 
-    const std::shared_ptr<Ed25519KeyPair> sender_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
-    const std::shared_ptr<Ed25519KeyPair> observer_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const std::shared_ptr<P384KeyPair> sender_key =
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
+    const std::shared_ptr<P384KeyPair> observer_key =
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     TcpClient sender(AF_INET, kTestPort);
     join_node_peer(sender, proc, "N_peersender1", sender_key, 0);
     TcpClient observer(AF_INET, kTestPort);
@@ -1089,10 +1089,10 @@ NodeQslReceiveSuite::testInvalidDroppedAndUnknownKeyPending()
     CPPUNIT_ASSERT(proc.wait_for_output(
         " port " + std::to_string(kTestPort), 3000));
 
-    const std::shared_ptr<Ed25519KeyPair> sender_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
-    const std::shared_ptr<Ed25519KeyPair> observer_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const std::shared_ptr<P384KeyPair> sender_key =
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
+    const std::shared_ptr<P384KeyPair> observer_key =
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     TcpClient sender(AF_INET, kTestPort);
     join_node_peer(sender, proc, "N_peersender1", sender_key, 0);
     TcpClient observer(AF_INET, kTestPort);
@@ -1115,8 +1115,8 @@ NodeQslReceiveSuite::testInvalidDroppedAndUnknownKeyPending()
 
     // Unknown node key: the message is queued pending a key query, never
     // stored with an unverified signature.
-    const std::shared_ptr<Ed25519KeyPair> unknown_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const std::shared_ptr<P384KeyPair> unknown_key =
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     send_qsl_message(sender, "N_peersender1", sender_key,
                      make_payload(body, raw, {{"N_unknown1", unknown_key}}));
     const std::optional<std::string> relayed = wait_for_qsl_v1(observer, 5000);
@@ -1152,8 +1152,8 @@ NodeQslReceiveSuite::testAllShardAndAdvisoryWarning()
     CPPUNIT_ASSERT(proc.wait_for_output(
         " port " + std::to_string(kTestPort), 3000));
 
-    const std::shared_ptr<Ed25519KeyPair> sender_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const std::shared_ptr<P384KeyPair> sender_key =
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     TcpClient sender(AF_INET, kTestPort);
     join_node_peer(sender, proc, "N_peersender1", sender_key, 0);
     const dqvn::QslBody body = make_body();
@@ -1190,12 +1190,12 @@ NodeQslReceiveSuite::testPartialStoredImmediatelyThenKeyAddsSignature()
     CPPUNIT_ASSERT(proc.wait_for_output(
         " port " + std::to_string(kTestPort), 3000));
 
-    const std::shared_ptr<Ed25519KeyPair> sender_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
-    const std::shared_ptr<Ed25519KeyPair> observer_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
-    const std::shared_ptr<Ed25519KeyPair> unknown_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const std::shared_ptr<P384KeyPair> sender_key =
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
+    const std::shared_ptr<P384KeyPair> observer_key =
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
+    const std::shared_ptr<P384KeyPair> unknown_key =
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     TcpClient sender(AF_INET, kTestPort);
     const std::string node_id =
         join_node_peer(sender, proc, "N_peersender1", sender_key, 0);
@@ -1253,12 +1253,12 @@ NodeQslReceiveSuite::testInvalidSkippedValidStoredAndKeyEvicted()
     CPPUNIT_ASSERT(proc.wait_for_output(
         " port " + std::to_string(kTestPort), 3000));
 
-    const std::shared_ptr<Ed25519KeyPair> sender_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
-    const std::shared_ptr<Ed25519KeyPair> observer_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
-    const std::shared_ptr<Ed25519KeyPair> bad_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const std::shared_ptr<P384KeyPair> sender_key =
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
+    const std::shared_ptr<P384KeyPair> observer_key =
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
+    const std::shared_ptr<P384KeyPair> bad_key =
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     TcpClient sender(AF_INET, kTestPort);
     const std::string node_id =
         join_node_peer(sender, proc, "N_peersender1", sender_key, 0);
@@ -1331,12 +1331,12 @@ NodeQslReceiveSuite::testQueuedPartialTimeoutKeepsValidSubset()
     CPPUNIT_ASSERT(proc.wait_for_output(
         " port " + std::to_string(kTestPort), 3000));
 
-    const std::shared_ptr<Ed25519KeyPair> sender_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
-    const std::shared_ptr<Ed25519KeyPair> observer_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
-    const std::shared_ptr<Ed25519KeyPair> missing_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const std::shared_ptr<P384KeyPair> sender_key =
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
+    const std::shared_ptr<P384KeyPair> observer_key =
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
+    const std::shared_ptr<P384KeyPair> missing_key =
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     TcpClient sender(AF_INET, kTestPort);
     join_node_peer(sender, proc, "N_peersender1", sender_key, 0);
     TcpClient observer(AF_INET, kTestPort);

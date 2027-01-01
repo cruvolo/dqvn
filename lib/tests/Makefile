@@ -1,4 +1,4 @@
-# (c)2026 Chris Ruvolo K2CR. All rights reserved.
+# (c)2027 Chris Ruvolo K2CR. All rights reserved.
 # License: LGPLv3 only
 
 # initialization makefile
@@ -59,6 +59,7 @@ dqvn-lib-test$E_CXXFILES = \
 	test_crypto_keypair_fingerprint.cpp \
 	test_crypto_keypair_loader.cpp \
 	test_crypto_p384_fingerprint.cpp \
+	test_crypto_p384_keypair.cpp \
 	test_crypto_p384_signature.cpp \
 	test_crypto_rsa_extensions.cpp \
 	test_crypto_chain.cpp \
@@ -68,6 +69,7 @@ dqvn-lib-test$E_CXXFILES = \
 	test_dqvn.cpp \
 	test_dqvn_crypto.cpp \
 	test_established_handler.cpp \
+	test_established_handler_identity.cpp \
 	test_hash_profile.cpp \
 	test_hash_tree_crash.cpp \
 	test_hash_tree_evict.cpp \

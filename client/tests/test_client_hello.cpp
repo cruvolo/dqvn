@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -25,7 +25,7 @@ namespace
 {
 
 using namespace dqvn_client_test;
-using dqvn::crypto::Ed25519KeyPair;
+using dqvn::crypto::P384KeyPair;
 
 struct HelloCapture
 {
@@ -41,7 +41,7 @@ void
 serve_client_hello(dqvn_test::TcpListener& listener,
                    const std::string& node_id,
                    uint16_t client_node_port,
-                   const Ed25519KeyPair& node_key,
+                   const P384KeyPair& node_key,
                    const std::string& node_user_agent,
                    const std::string& node_comment,
                    HelloCapture* capture)
@@ -101,7 +101,7 @@ ClientHelloTextSuite::testClientCommentSentInHello()
         config_with_client_comment("client %%CALLSIGN%% here"));
 
     const std::string node_id = "N_hellonode1";
-    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
+    const P384KeyPair node_key = P384KeyPair::generate();
     HelloCapture capture;
     std::thread server(serve_client_hello, std::ref(listener),
                        std::cref(node_id), port, std::cref(node_key),
@@ -139,7 +139,7 @@ ClientHelloTextSuite::testClientLogsNodeHelloTextSanitized()
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
 
     const std::string node_id = "N_hellonode1";
-    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
+    const P384KeyPair node_key = P384KeyPair::generate();
     const std::string raw_user_agent =
         std::string("node/1\r\nfake\x1b[31m");
     const std::string raw_comment =

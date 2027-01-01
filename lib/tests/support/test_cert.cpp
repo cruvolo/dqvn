@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -146,6 +146,18 @@ namespace
             if (raw != nullptr)
                 EVP_PKEY_free(raw);
             throw std::runtime_error(openssl_detail("test_cert: EVP_PKEY_keygen"));
+        }
+        return std::unique_ptr<EVP_PKEY, PkeyDeleter>(raw);
+    }
+
+    std::unique_ptr<EVP_PKEY, PkeyDeleter>
+    generate_ec_key(const std::string& curve)
+    {
+        EVP_PKEY* raw = EVP_PKEY_Q_keygen(
+            nullptr, nullptr, "EC", curve.c_str());
+        if (raw == nullptr) {
+            throw std::runtime_error(openssl_detail(
+                "test_cert: EVP_PKEY_Q_keygen for " + curve));
         }
         return std::unique_ptr<EVP_PKEY, PkeyDeleter>(raw);
     }
@@ -448,7 +460,9 @@ make_test_certificate(const TestCertOptions& options)
     }
 
     std::unique_ptr<EVP_PKEY, PkeyDeleter> subject_key =
-        generate_rsa_key(options.key_bits);
+        options.ec_curve.empty()
+            ? generate_rsa_key(options.key_bits)
+            : generate_ec_key(options.ec_curve);
 
     std::unique_ptr<X509, X509Deleter> cert(X509_new());
     if (!cert)

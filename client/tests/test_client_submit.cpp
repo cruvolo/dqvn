@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -36,7 +36,7 @@
 #include <HashProfile.h>
 #include <Message.h>
 #include <Timestamp.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 #include <crypto/Hash.h>
 #include <crypto/KeyPair.h>
 #include <nlohmann/json.hpp>
@@ -133,7 +133,7 @@ void
 serve_submission_run_with_behavior(dqvn_test::TcpListener& listener,
                                    const std::string& fake_node_id,
                                    uint16_t fake_port,
-                                   const dqvn::crypto::Ed25519KeyPair& node_key,
+                                   const dqvn::crypto::P384KeyPair& node_key,
                                    RunFrames& run,
                                    const FakeNodeBehavior& behavior)
 {
@@ -196,7 +196,7 @@ void
 serve_submission_run(dqvn_test::TcpListener& listener,
                      const std::string& fake_node_id,
                      uint16_t fake_port,
-                     const dqvn::crypto::Ed25519KeyPair& node_key,
+                     const dqvn::crypto::P384KeyPair& node_key,
                      RunFrames& run)
 {
     serve_submission_run_with_behavior(listener, fake_node_id, fake_port, node_key,
@@ -208,7 +208,7 @@ void
 serve_submission_run_reply(dqvn_test::TcpListener& listener,
                            const std::string& fake_node_id,
                            uint16_t fake_port,
-                           const dqvn::crypto::Ed25519KeyPair& node_key,
+                           const dqvn::crypto::P384KeyPair& node_key,
                            RunFrames& run,
                            const FakeNodeBehavior& behavior)
 {
@@ -523,8 +523,8 @@ ClientSubmitSuite::testPublishesTheCallsignSigningKey()
     dqvn_test::TcpListener listener(AF_INET);
     const uint16_t fake_port = listener.port();
     const std::string fake_node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     RunFrames run;
     std::thread server(serve_submission_run,
@@ -534,8 +534,8 @@ ClientSubmitSuite::testPublishesTheCallsignSigningKey()
                        std::cref(node_key),
                        std::ref(run));
 
-    const dqvn::crypto::Ed25519KeyPair callsign_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair callsign_key =
+        dqvn::crypto::P384KeyPair::generate();
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
     const TempKeyHome home("K1ABC", callsign_key);
     seed_loopback_peer(home.path(), fake_port);
@@ -590,8 +590,8 @@ ClientSubmitSuite::testSendsOneSubmissionPerBucketAfterTheKey()
     dqvn_test::TcpListener listener(AF_INET);
     const uint16_t fake_port = listener.port();
     const std::string fake_node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     RunFrames run;
     std::thread server(serve_submission_run,
@@ -602,7 +602,7 @@ ClientSubmitSuite::testSendsOneSubmissionPerBucketAfterTheKey()
                        std::ref(run));
 
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     seed_loopback_peer(home.path(), fake_port);
 
     std::vector<std::string> args = submission_args();
@@ -654,8 +654,8 @@ ClientSubmitSuite::testSubmissionsPassTheNodeStructuralCheck()
     dqvn_test::TcpListener listener(AF_INET);
     const uint16_t fake_port = listener.port();
     const std::string fake_node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     RunFrames run;
     std::thread server(serve_submission_run,
@@ -665,8 +665,8 @@ ClientSubmitSuite::testSubmissionsPassTheNodeStructuralCheck()
                        std::cref(node_key),
                        std::ref(run));
 
-    const dqvn::crypto::Ed25519KeyPair callsign_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair callsign_key =
+        dqvn::crypto::P384KeyPair::generate();
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
     const TempKeyHome home("K1ABC", callsign_key);
     seed_loopback_peer(home.path(), fake_port);
@@ -706,8 +706,8 @@ ClientSubmitSuite::testPublishedKeySignatureAndAnonymity()
     dqvn_test::TcpListener listener(AF_INET);
     const uint16_t fake_port = listener.port();
     const std::string fake_node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     RunFrames run;
     std::thread server(serve_submission_run,
@@ -718,7 +718,7 @@ ClientSubmitSuite::testPublishedKeySignatureAndAnonymity()
                        std::ref(run));
 
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("W1AW/3", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("W1AW/3", dqvn::crypto::P384KeyPair::generate());
     seed_loopback_peer(home.path(), fake_port);
 
     std::vector<std::string> args = submission_args("W1AW/3");
@@ -757,8 +757,8 @@ ClientSubmitSuite::testConfiguredTtlReachesTheWire()
     dqvn_test::TcpListener listener(AF_INET);
     const uint16_t fake_port = listener.port();
     const std::string fake_node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     RunFrames run;
     std::thread server(serve_submission_run,
@@ -770,7 +770,7 @@ ClientSubmitSuite::testConfiguredTtlReachesTheWire()
 
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026,
                                             R"({ "initialTtlMultihop": 7 })"));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     seed_loopback_peer(home.path(), fake_port);
 
     std::vector<std::string> args = submission_args();
@@ -808,7 +808,7 @@ ClientSubmitSuite::testDryRunPrintsEveryFrameAndContactsNoNode()
     // The configuration is the one the fake node advertises, so a run that did
     // dial would complete its handshake rather than fail it.
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     // The peer cache holds the fake node, so a run that dialed would reach it
     // and this test would see the connection.
     seed_loopback_peer(home.path(), fake_port);
@@ -847,8 +847,8 @@ ClientSubmitSuite::testTraceLogsThePublishedKey()
     dqvn_test::TcpListener listener(AF_INET);
     const uint16_t fake_port = listener.port();
     const std::string fake_node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     RunFrames run;
     std::thread server(serve_submission_run,
@@ -858,8 +858,8 @@ ClientSubmitSuite::testTraceLogsThePublishedKey()
                        std::cref(node_key),
                        std::ref(run));
 
-    const dqvn::crypto::Ed25519KeyPair callsign_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair callsign_key =
+        dqvn::crypto::P384KeyPair::generate();
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
     const TempKeyHome home("K1ABC", callsign_key);
     seed_loopback_peer(home.path(), fake_port);
@@ -897,8 +897,8 @@ ClientSubmitSuite::testAckLogsTheNodeId()
     dqvn_test::TcpListener listener(AF_INET);
     const uint16_t fake_port = listener.port();
     const std::string fake_node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     RunFrames run;
     std::thread server(serve_submission_run_reply,
@@ -910,7 +910,7 @@ ClientSubmitSuite::testAckLogsTheNodeId()
                        FakeNodeBehavior{FakeReply::Ack, 0, ""});
 
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     seed_loopback_peer(home.path(), fake_port);
 
     std::vector<std::string> args = submission_args("K1ABC", "--trace");
@@ -936,8 +936,8 @@ ClientSubmitSuite::testNackLogsReasonAndHighestRevision()
     dqvn_test::TcpListener listener(AF_INET);
     const uint16_t fake_port = listener.port();
     const std::string fake_node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     RunFrames run;
     FakeNodeBehavior behavior;
@@ -952,7 +952,7 @@ ClientSubmitSuite::testNackLogsReasonAndHighestRevision()
                        behavior);
 
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     seed_loopback_peer(home.path(), fake_port);
 
     std::vector<std::string> args = submission_args();
@@ -978,8 +978,8 @@ ClientSubmitSuite::testErrorLogsErrorTypeAndDetail()
     dqvn_test::TcpListener listener(AF_INET);
     const uint16_t fake_port = listener.port();
     const std::string fake_node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     RunFrames run;
     FakeNodeBehavior behavior;
@@ -994,7 +994,7 @@ ClientSubmitSuite::testErrorLogsErrorTypeAndDetail()
                        behavior);
 
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     seed_loopback_peer(home.path(), fake_port);
 
     std::vector<std::string> args = submission_args();
@@ -1020,8 +1020,8 @@ ClientSubmitSuite::testWaitTimesOutWithoutAck()
     dqvn_test::TcpListener listener(AF_INET);
     const uint16_t fake_port = listener.port();
     const std::string fake_node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     RunFrames run;
     FakeNodeBehavior behavior;
@@ -1035,7 +1035,7 @@ ClientSubmitSuite::testWaitTimesOutWithoutAck()
                        behavior);
 
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     seed_loopback_peer(home.path(), fake_port);
 
     std::vector<std::string> args = submission_args();
@@ -1059,8 +1059,8 @@ ClientSubmitSuite::testWaitCompleteSummaryReportsAllAnswered()
     dqvn_test::TcpListener listener(AF_INET);
     const uint16_t fake_port = listener.port();
     const std::string fake_node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     RunFrames run;
     std::thread server(serve_submission_run,
@@ -1071,7 +1071,7 @@ ClientSubmitSuite::testWaitCompleteSummaryReportsAllAnswered()
                        std::ref(run));
 
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     seed_loopback_peer(home.path(), fake_port);
 
     std::vector<std::string> args = submission_args("K1ABC", "--trace");
@@ -1095,8 +1095,8 @@ ClientSubmitSuite::testMixedAckSummaryCountsAllAnswers()
     dqvn_test::TcpListener listener(AF_INET);
     const uint16_t fake_port = listener.port();
     const std::string fake_node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     RunFrames run;
     FakeNodeBehavior behavior;
@@ -1111,7 +1111,7 @@ ClientSubmitSuite::testMixedAckSummaryCountsAllAnswers()
                        behavior);
 
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     seed_loopback_peer(home.path(), fake_port);
 
     std::vector<std::string> args = submission_args("K1ABC", "--trace");
@@ -1139,7 +1139,7 @@ void
 ClientSubmitSuite::testAckTimeoutOptionCanSetWaitAndRejectsZero()
 {
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
 
     std::vector<std::string> args = submission_args("K1ABC", "--quiet", "");
     args.push_back("--dry-run");
@@ -1164,8 +1164,8 @@ ClientSubmitSuite::testCallsignKeyCommandBroadcastsKey()
     dqvn_test::TcpListener listener(AF_INET);
     const uint16_t fake_port = listener.port();
     const std::string fake_node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     RunFrames run;
     std::thread server(serve_submission_run,
@@ -1175,8 +1175,8 @@ ClientSubmitSuite::testCallsignKeyCommandBroadcastsKey()
                        std::cref(node_key),
                        std::ref(run));
 
-    const dqvn::crypto::Ed25519KeyPair callsign_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair callsign_key =
+        dqvn::crypto::P384KeyPair::generate();
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026,
                                             "{\"initialTtlMultihop\": 12}"));
     const TempKeyHome home("K1ABC", callsign_key);
@@ -1219,8 +1219,8 @@ ClientSubmitSuite::testCallsignKeyCommandGeneratesAndBroadcasts()
     dqvn_test::TcpListener listener(AF_INET);
     const uint16_t fake_port = listener.port();
     const std::string fake_node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     RunFrames run;
     std::thread server(serve_submission_run,
@@ -1291,7 +1291,7 @@ ClientSubmitSuite::testCallsignKeySendAttemptsEveryPeerOnEachRun()
     }
 
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     std::filesystem::create_directories(home.path());
     {
         std::ofstream out(home.path() + "/peer-cache.json");

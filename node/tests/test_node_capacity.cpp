@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -259,8 +259,8 @@ public:
         // first and then reads the node's reply.  The two peers present
         // distinct ids and keys: one id on both connections would be resolved
         // as a duplicate pair rather than counted as two.
-        const auto peer_b_key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
+        const auto peer_b_key = std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate());
 
         CPPUNIT_ASSERT_MESSAGE("node did not dial the first seeded peer",
                                peer_a.accept_one(5000));

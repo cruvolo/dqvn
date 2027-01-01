@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -36,7 +36,7 @@
 #include <Qso.h>
 #include <QsoRecordStore.h>
 #include <Timestamp.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 #include <nlohmann/json.hpp>
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -151,7 +151,7 @@ void
 serve_run(dqvn_test::TcpListener& listener,
           const std::string& fake_node_id,
           uint16_t fake_port,
-          const dqvn::crypto::Ed25519KeyPair& node_key,
+          const dqvn::crypto::P384KeyPair& node_key,
           RunFrames& run,
           FakePlan plan)
 {
@@ -438,15 +438,15 @@ ClientPersistenceSuite::testSubmissionCreatesRecord()
     dqvn_test::TcpListener listener(AF_INET);
     const uint16_t fake_port = listener.port();
     const std::string fake_node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     RunFrames run;
     std::thread server(serve_run, std::ref(listener), std::cref(fake_node_id),
                        fake_port, std::cref(node_key), std::ref(run), FakePlan());
 
-    const dqvn::crypto::Ed25519KeyPair callsign_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair callsign_key =
+        dqvn::crypto::P384KeyPair::generate();
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
     const TempKeyHome home("K1ABC", callsign_key);
     seed_loopback_peer(home.path(), fake_port);
@@ -537,15 +537,15 @@ ClientPersistenceSuite::testRepeatSubmissionSkipsBeforeHashing()
     dqvn_test::TcpListener listener(AF_INET);
     const uint16_t fake_port = listener.port();
     const std::string fake_node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     RunFrames run;
     std::thread server(serve_run, std::ref(listener), std::cref(fake_node_id),
                        fake_port, std::cref(node_key), std::ref(run), FakePlan());
 
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     seed_loopback_peer(home.path(), fake_port);
 
     const CommandResult first = run_client_in_config_home(
@@ -576,7 +576,7 @@ void
 ClientPersistenceSuite::testPartialResume()
 {
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     const std::string id = expected_record_id();
 
     // First run: only the first submission is ACKed; the other two are left
@@ -584,8 +584,8 @@ ClientPersistenceSuite::testPartialResume()
     dqvn_test::TcpListener listener1(AF_INET);
     const uint16_t port1 = listener1.port();
     const std::string node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     RunFrames run1;
     FakePlan plan1;
     plan1.mode = FakePlan::Mode::AckFirstOnly;
@@ -685,8 +685,8 @@ ClientPersistenceSuite::testAckNackAndErrorRecorded()
         dqvn_test::TcpListener listener(AF_INET);
         const uint16_t fake_port = listener.port();
         const std::string fake_node_id = "N_fakenode";
-        const dqvn::crypto::Ed25519KeyPair node_key =
-            dqvn::crypto::Ed25519KeyPair::generate();
+        const dqvn::crypto::P384KeyPair node_key =
+            dqvn::crypto::P384KeyPair::generate();
         RunFrames run;
         FakePlan plan;
         plan.mode = FakePlan::Mode::NackDuplicateAll;
@@ -695,7 +695,7 @@ ClientPersistenceSuite::testAckNackAndErrorRecorded()
                            fake_port, std::cref(node_key), std::ref(run), plan);
 
         const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-        const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+        const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
         seed_loopback_peer(home.path(), fake_port);
         const CommandResult r = run_client_in_config_home(
             home.path(), submission_args(cfg.path()));
@@ -723,8 +723,8 @@ ClientPersistenceSuite::testAckNackAndErrorRecorded()
         dqvn_test::TcpListener listener(AF_INET);
         const uint16_t fake_port = listener.port();
         const std::string fake_node_id = "N_fakenode";
-        const dqvn::crypto::Ed25519KeyPair node_key =
-            dqvn::crypto::Ed25519KeyPair::generate();
+        const dqvn::crypto::P384KeyPair node_key =
+            dqvn::crypto::P384KeyPair::generate();
         RunFrames run;
         FakePlan plan;
         plan.mode = FakePlan::Mode::ErrorAll;
@@ -733,7 +733,7 @@ ClientPersistenceSuite::testAckNackAndErrorRecorded()
                            fake_port, std::cref(node_key), std::ref(run), plan);
 
         const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-        const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+        const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
         seed_loopback_peer(home.path(), fake_port);
         const CommandResult r = run_client_in_config_home(
             home.path(), submission_args(cfg.path()));
@@ -766,8 +766,8 @@ ClientPersistenceSuite::testAckNackAndErrorRecorded()
         dqvn_test::TcpListener listener(AF_INET);
         const uint16_t fake_port = listener.port();
         const std::string fake_node_id = "N_fakenode";
-        const dqvn::crypto::Ed25519KeyPair node_key =
-            dqvn::crypto::Ed25519KeyPair::generate();
+        const dqvn::crypto::P384KeyPair node_key =
+            dqvn::crypto::P384KeyPair::generate();
         RunFrames run;
         FakePlan plan;
         plan.mode = FakePlan::Mode::UnknownAckAll;
@@ -775,7 +775,7 @@ ClientPersistenceSuite::testAckNackAndErrorRecorded()
                            fake_port, std::cref(node_key), std::ref(run), plan);
 
         const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-        const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+        const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
         seed_loopback_peer(home.path(), fake_port);
         const CommandResult r = run_client_in_config_home(
             home.path(), submission_args(cfg.path()));
@@ -801,7 +801,7 @@ void
 ClientPersistenceSuite::testDryRunTouchesNoStore()
 {
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
 
     std::vector<std::string> args = submission_args(cfg.path(), {"--dry-run"});
     const CommandResult r = run_client_in_config_home(home.path(), args);
@@ -816,8 +816,8 @@ ClientPersistenceSuite::testConfiguredQsosDirOverride()
     dqvn_test::TcpListener listener(AF_INET);
     const uint16_t fake_port = listener.port();
     const std::string fake_node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     RunFrames run;
     std::thread server(serve_run, std::ref(listener), std::cref(fake_node_id),
                        fake_port, std::cref(node_key), std::ref(run), FakePlan());
@@ -825,7 +825,7 @@ ClientPersistenceSuite::testConfiguredQsosDirOverride()
     const TempConfigFile cfg(network_config(
         5, 3, kStandardSalt2026,
         R"({ "qsosDir": "%%CONFIGDIR%%/custom/qsos" })"));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     seed_loopback_peer(home.path(), fake_port);
 
     const CommandResult r = run_client_in_config_home(
@@ -847,7 +847,7 @@ void
 ClientPersistenceSuite::testPreconditionFailuresDoNotDial()
 {
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     const std::string id = expected_record_id();
 
     // Establish a held record.
@@ -855,8 +855,8 @@ ClientPersistenceSuite::testPreconditionFailuresDoNotDial()
         dqvn_test::TcpListener listener(AF_INET);
         const uint16_t fake_port = listener.port();
         const std::string fake_node_id = "N_fakenode";
-        const dqvn::crypto::Ed25519KeyPair node_key =
-            dqvn::crypto::Ed25519KeyPair::generate();
+        const dqvn::crypto::P384KeyPair node_key =
+            dqvn::crypto::P384KeyPair::generate();
         RunFrames run;
         std::thread server(serve_run, std::ref(listener), std::cref(fake_node_id),
                            fake_port, std::cref(node_key), std::ref(run), FakePlan());
@@ -885,7 +885,7 @@ ClientPersistenceSuite::testPreconditionFailuresDoNotDial()
     // Changed signing key for the callsign: fail without dialing.
     {
         seed_callsign_key(home.path(), "K1ABC",
-                          dqvn::crypto::Ed25519KeyPair::generate());
+                          dqvn::crypto::P384KeyPair::generate());
         const CommandResult r = run_client_in_config_home(
             home.path(), submission_args(cfg.path()));
         CPPUNIT_ASSERT(r.exit_code != 0);
@@ -912,7 +912,7 @@ ClientPersistenceSuite::testPreconditionFailuresDoNotDial()
     // An unwritable store (the root path is a regular file) aborts before send.
     {
         const TempKeyHome blocked_home("K1ABC",
-                                       dqvn::crypto::Ed25519KeyPair::generate());
+                                       dqvn::crypto::P384KeyPair::generate());
         fs::create_directories(fs::path(blocked_home.path()) / "client");
         write_text(default_store_root(blocked_home.path()), "not a directory");
         dqvn_test::TcpListener quiet2(AF_INET);
@@ -929,11 +929,11 @@ void
 ClientPersistenceSuite::testForceSendOverridesSkip()
 {
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     const std::string id = expected_record_id();
     const std::string node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     // First run: ACK all three buckets.
     dqvn_test::TcpListener listener1(AF_INET);
@@ -988,11 +988,11 @@ void
 ClientPersistenceSuite::testDebugShowsQsoIdLookupAndDecision()
 {
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     const std::string id = expected_record_id();
     const std::string node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     // --debug instead of --quiet for the first run: the QSO ID details, the
     // store lookup and the decision are logged.
@@ -1038,7 +1038,7 @@ void
 ClientPersistenceSuite::testAckRecordWriteFailureExitsFailure()
 {
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     const std::string id = expected_record_id();
     dqvn::QsoRecordStore store(default_store_root(home.path()).string());
     const std::string record_path = store.path_for(id);
@@ -1046,8 +1046,8 @@ ClientPersistenceSuite::testAckRecordWriteFailureExitsFailure()
     dqvn_test::TcpListener listener(AF_INET);
     const uint16_t fake_port = listener.port();
     const std::string fake_node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     RunFrames run;
     FakePlan plan;
     plan.mode = FakePlan::Mode::AckAll;
@@ -1082,15 +1082,15 @@ ClientPersistenceSuite::testRefreshedAndRevisionNeededRecorded()
         dqvn_test::TcpListener listener(AF_INET);
         const uint16_t fake_port = listener.port();
         const std::string fake_node_id = "N_fakenode";
-        const dqvn::crypto::Ed25519KeyPair node_key =
-            dqvn::crypto::Ed25519KeyPair::generate();
+        const dqvn::crypto::P384KeyPair node_key =
+            dqvn::crypto::P384KeyPair::generate();
         RunFrames run;
         FakePlan plan;
         plan.mode = FakePlan::Mode::NackRefreshedAll;
         plan.highest_revision = 7;
         std::thread server(serve_run, std::ref(listener), std::cref(fake_node_id),
                            fake_port, std::cref(node_key), std::ref(run), plan);
-        const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+        const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
         seed_loopback_peer(home.path(), fake_port);
         const CommandResult r = run_client_in_config_home(
             home.path(), submission_args(cfg.path()));
@@ -1125,15 +1125,15 @@ ClientPersistenceSuite::testRefreshedAndRevisionNeededRecorded()
         dqvn_test::TcpListener listener(AF_INET);
         const uint16_t fake_port = listener.port();
         const std::string fake_node_id = "N_fakenode";
-        const dqvn::crypto::Ed25519KeyPair node_key =
-            dqvn::crypto::Ed25519KeyPair::generate();
+        const dqvn::crypto::P384KeyPair node_key =
+            dqvn::crypto::P384KeyPair::generate();
         RunFrames run;
         FakePlan plan;
         plan.mode = FakePlan::Mode::NackRevisionNeededAll;
         plan.highest_revision = 7;
         std::thread server(serve_run, std::ref(listener), std::cref(fake_node_id),
                            fake_port, std::cref(node_key), std::ref(run), plan);
-        const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+        const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
         seed_loopback_peer(home.path(), fake_port);
         const CommandResult r = run_client_in_config_home(
             home.path(), submission_args(cfg.path()));
@@ -1174,12 +1174,12 @@ ClientPersistenceSuite::testRefreshedAndRevisionNeededRecorded()
 void
 ClientPersistenceSuite::testDifferentNetworkKeepsSeparateRecord()
 {
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     const TempConfigFile test_cfg(two_network_config("test"));
     const TempConfigFile dev_cfg(two_network_config("dev"));
     const std::string node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     const std::string test_id = dqvn::qso_record_id(cli_qso(), "test");
     const std::string dev_id = dqvn::qso_record_id(cli_qso(), "dev");
@@ -1233,7 +1233,7 @@ void
 ClientPersistenceSuite::testQsoCreatedLinksExistingQsl()
 {
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
 
     // A QSL matching the QSO this run will submit is already in the client's
     // QSL store before the local QSO record exists.
@@ -1245,8 +1245,8 @@ ClientPersistenceSuite::testQsoCreatedLinksExistingQsl()
 
     dqvn_test::TcpListener listener(AF_INET);
     const std::string fake_node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
     RunFrames run;
     std::thread server(serve_run, std::ref(listener), std::cref(fake_node_id),
                        listener.port(), std::cref(node_key), std::ref(run),
@@ -1278,11 +1278,11 @@ void
 ClientPersistenceSuite::testOutOfRangeRevisionRejected()
 {
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
-    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempKeyHome home("K1ABC", dqvn::crypto::P384KeyPair::generate());
     const std::string id = expected_record_id();
     const std::string node_id = "N_fakenode";
-    const dqvn::crypto::Ed25519KeyPair node_key =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair node_key =
+        dqvn::crypto::P384KeyPair::generate();
 
     // A normal run creates a held local record.
     {

@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -481,8 +481,9 @@ namespace dqvn_test
 
     // Options for make_test_certificate(): subject CN plus extra subject
     // attributes by numeric OID, raw extensions, an unsigned big-endian serial
-    // magnitude (empty defaults to {1}), explicit UTC validity bounds, RSA key
-    // size, and an optional issuer certificate/key (empty means self-signed).
+    // magnitude (empty defaults to {1}), explicit UTC validity bounds, subject
+    // key (RSA by key_bits, or an EC key on ec_curve when non-empty), and an
+    // optional issuer certificate/key (empty means self-signed).
     struct TestCertOptions
     {
         std::string common_name;
@@ -492,6 +493,9 @@ namespace dqvn_test
         int64_t not_before = 1767225600;    // 2026-01-01T00:00:00Z
         int64_t not_after = 1798761600;     // 2027-01-01T00:00:00Z
         int key_bits = 1024;
+        // When non-empty, the subject key is an EC key on this named curve
+        // (for example "secp384r1") instead of an RSA key of key_bits.
+        std::string ec_curve;
         std::string issuer_cert_pem;
         std::string issuer_key_pem;
         TestCertDigest digest = TestCertDigest::sha256;
@@ -513,11 +517,12 @@ namespace dqvn_test
         std::vector<uint8_t> aki_keyid_override;
     };
 
-    // Build a test certificate with an explicit RSA subject key and sign it
-    // with SHA-256: self-signed when issuer_cert_pem/issuer_key_pem are empty,
-    // otherwise signed by that issuer.  Returns the certificate in PEM and DER
-    // plus the subject (leaf) private key in PEM.  Throws std::runtime_error if
-    // libcrypto fails or the options are malformed.
+    // Build a test certificate with an explicit RSA or EC subject key and sign
+    // it with the selected digest: self-signed when issuer_cert_pem/
+    // issuer_key_pem are empty, otherwise signed by that issuer.  Returns the
+    // certificate in PEM and DER plus the subject (leaf) private key in PEM.
+    // Throws std::runtime_error if libcrypto fails or the options are
+    // malformed.
     TestCert make_test_certificate(const TestCertOptions& options);
 
 } // namespace dqvn_test

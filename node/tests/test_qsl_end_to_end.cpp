@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -14,11 +14,12 @@
 
 #include <Base64.h>
 #include <Bytes.h>
+#include <HashTree.h>
 #include <Qsl.h>
 #include <crypto/AesGcm.h>
 #include <QslRecordStore.h>
 #include <QsoRecordStore.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 #include <nlohmann/json.hpp>
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -37,12 +38,12 @@ using dqvn_test::TempDir;
 namespace
 {
 
-using Ed25519KeyPair = dqvn::crypto::Ed25519KeyPair;
+using P384KeyPair = dqvn::crypto::P384KeyPair;
 
-std::shared_ptr<Ed25519KeyPair>
+std::shared_ptr<P384KeyPair>
 generate_node_key()
 {
-    return std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    return std::make_shared<P384KeyPair>(P384KeyPair::generate());
 }
 
 std::string
@@ -152,7 +153,7 @@ assert_signer_set(const dqvn::QslRecord& record,
 void
 assert_signatures_verify(const dqvn::QslRecord& record,
                          const std::map<std::string,
-                                        std::shared_ptr<Ed25519KeyPair>>& keys)
+                                        std::shared_ptr<P384KeyPair>>& keys)
 {
     std::set<std::string> tuples;
     for (const dqvn::QslSignedByEntry& entry : record.signedBy) {
@@ -165,6 +166,13 @@ assert_signatures_verify(const dqvn::QslRecord& record,
                                found != keys.end());
         CPPUNIT_ASSERT_EQUAL(found->second->fingerprint_wire(),
                              entry.nodePublicKeyFingerprint);
+        // Every QSL signer entry carries a 96-byte P-384 P1363 signature.
+        const std::vector<uint8_t> signature_der =
+            dqvn::Base64::decode(entry.signature);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("QSL signature is not 96 bytes for "
+                                         + entry.nodeId,
+                                     static_cast<std::size_t>(96),
+                                     signature_der.size());
         CPPUNIT_ASSERT_MESSAGE("QSL signature does not verify for "
                                    + entry.nodeId,
                                dqvn::verify_qsl_signature(record.rawQsl,
@@ -323,6 +331,62 @@ simple_qso(const std::string& mycall,
 
 } // namespace
 
+// Read the node's stored bucket entries for `match_hash_b64` and check that
+// each stored submission's payloadStr holds a 96-byte P-384 P1363 signature,
+// that Entry::from_line decodes the same 96 bytes, and that the entry id
+// commits to that signature.
+void
+assert_stored_submission_signatures_are_96(const std::string& store_root,
+                                           const std::string& match_hash_b64)
+{
+    const std::vector<uint8_t> bytes =
+        dqvn::Base64::decode(match_hash_b64);
+    CPPUNIT_ASSERT(bytes.size() >= 2);
+    const uint16_t bucket = static_cast<uint16_t>(
+        (static_cast<uint16_t>(bytes[0]) << 8) | bytes[1]);
+    const std::string path =
+        dqvn::HashTree::bucket_file_path(store_root, bucket).string();
+    const std::string text = dqvn_node_test::read_file(path);
+    CPPUNIT_ASSERT_MESSAGE("stored bucket file is empty: " + path,
+                           !text.empty());
+
+    std::size_t count = 0;
+    bool header = true;
+    std::size_t start = 0;
+    while (start < text.size()) {
+        const std::size_t end = text.find('\n', start);
+        const std::string line = end == std::string::npos
+            ? text.substr(start) : text.substr(start, end - start);
+        start = end == std::string::npos ? text.size() : end + 1;
+        if (line.empty())
+            continue;
+        if (header) {
+            header = false;
+            continue;
+        }
+        const nlohmann::json entry_line = nlohmann::json::parse(line);
+        const nlohmann::json payload = nlohmann::json::parse(
+            entry_line.at("msg").at("payloadStr").get<std::string>());
+        const std::vector<uint8_t> signature = dqvn::Base64::decode(
+            payload.at("signature").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(96), signature.size());
+
+        const dqvn::Entry entry = dqvn::Entry::from_line(entry_line);
+        CPPUNIT_ASSERT(std::equal(signature.begin(),
+                                  signature.end(),
+                                  entry.signature.begin()));
+        CPPUNIT_ASSERT(entry.entry_id
+                       == dqvn::HashTree::entry_id(entry.match_hash,
+                                                   entry.revision,
+                                                   entry.key_fingerprint,
+                                                   entry.keypart,
+                                                   entry.signature));
+        ++count;
+    }
+    CPPUNIT_ASSERT_MESSAGE("no stored entry for " + match_hash_b64,
+                           count > 0);
+}
+
 class QslEndToEndSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(QslEndToEndSuite);
@@ -440,7 +504,7 @@ QslEndToEndSuite::testTwoClientsTwoNodesMatchCatchupAndLink()
     CPPUNIT_ASSERT((std::set<std::string>{id_a, id_b}) == (signer_ids(rec_a)));
     CPPUNIT_ASSERT(signer_ids(rec_a) == signer_ids(rec_b));
 
-    const std::map<std::string, std::shared_ptr<Ed25519KeyPair>> node_keys = {
+    const std::map<std::string, std::shared_ptr<P384KeyPair>> node_keys = {
         {id_a, key_a}, {id_b, key_b}};
     const std::set<std::string> both_signers = {id_a, id_b};
     assert_signer_set(rec_a, both_signers);
@@ -476,6 +540,13 @@ QslEndToEndSuite::testTwoClientsTwoNodesMatchCatchupAndLink()
                          qso_records[0].qslRefs[0].qslRecordId);
     CPPUNIT_ASSERT(!qso_records[0].qslRefs[0].superseded);
     CPPUNIT_ASSERT(!qso_records[0].qslRefs[0].ambiguous);
+
+    // The node submission stores hold the 96-byte callsign signatures at the
+    // store layer too, and the entry ids commit to them.
+    assert_stored_submission_signatures_are_96(node_submissions_dir(path_a),
+                                               first_bucket_match_hash(path_c1));
+    assert_stored_submission_signatures_are_96(node_submissions_dir(path_b),
+                                               first_bucket_match_hash(path_c2));
 
     proc_b.stop(2000);
     proc_a.stop(2000);
@@ -567,7 +638,7 @@ QslEndToEndSuite::testCrossBandCrossModeSatellite()
     CPPUNIT_ASSERT_EQUAL(std::string("NY"),
                          rec_a.qsl.call2.awards.at("usState").get<std::string>());
 
-    const std::map<std::string, std::shared_ptr<Ed25519KeyPair>> node_keys = {
+    const std::map<std::string, std::shared_ptr<P384KeyPair>> node_keys = {
         {id_a, key_a}, {id_b, key_b}};
     const std::set<std::string> both_signers = {id_a, id_b};
     assert_signer_set(rec_a, both_signers);
@@ -670,7 +741,7 @@ QslEndToEndSuite::testRestartBetweenSubmissionAndMatch()
     CPPUNIT_ASSERT_EQUAL(rec_a.qslRecordId, rec_b.qslRecordId);
     CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), rec_a.qsl.call1.callsign);
     CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"), rec_a.qsl.call2.callsign);
-    const std::map<std::string, std::shared_ptr<Ed25519KeyPair>> node_keys = {
+    const std::map<std::string, std::shared_ptr<P384KeyPair>> node_keys = {
         {id_a, key_a}, {id_b, key_b}};
     const std::set<std::string> both_signers = {id_a, id_b};
     assert_signer_set(rec_a, both_signers);
@@ -842,8 +913,8 @@ QslEndToEndSuite::testSameMatchHashTamperedPayloadProducesNoQsl()
     NodeProcess proc_a = start_node(path_a, cfg_a, port_a);
     const auto client1_key = generate_node_key();
     const auto client2_key = generate_node_key();
-    const Ed25519KeyPair k1_key = Ed25519KeyPair::generate();
-    const Ed25519KeyPair w2_key = Ed25519KeyPair::generate();
+    const P384KeyPair k1_key = P384KeyPair::generate();
+    const P384KeyPair w2_key = P384KeyPair::generate();
 
     TcpClient valid_client(AF_INET, port_a);
     TcpClient tampered_client(AF_INET, port_a);

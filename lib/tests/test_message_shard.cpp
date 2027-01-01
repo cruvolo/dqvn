@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -232,7 +232,7 @@ MessageShardSuite::testShardMaskValidation()
     using namespace dqvn;
 
 #if defined(_WIN32)
-    // The node hello check in the sweep parses an Ed25519 public key on every
+    // The node hello check in the sweep parses a P-384 public key on every
     // one of the 65536 iterations.  Windows CI runs the tests with full page
     // heap, where that parse costs milliseconds and the sweep takes minutes
     // (measured at 275 s, against 5 s on Linux), so it is skipped there.  The

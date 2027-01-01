@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -42,7 +42,7 @@
 #include <Message.h>
 #include <Platform.h>
 #include <ComponentState.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 #include <PublicIpAddress.h>
 #include <libdqvn.h>
 
@@ -73,7 +73,7 @@ inline const std::string&
 test_public_key_fingerprint()
 {
     static const std::string fingerprint =
-        dqvn::crypto::Ed25519KeyPair::generate().fingerprint_wire();
+        dqvn::crypto::P384KeyPair::generate().fingerprint_wire();
     return fingerprint;
 }
 
@@ -691,7 +691,7 @@ bool ipv6_loopback_available();
 // The shared test keypair: the TOFU cache records this keypair on first use,
 // and every subsequent test presents the same identity, so the match succeeds.
 // Generated once per test-runner process.
-::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> test_keypair();
+::std::shared_ptr<::dqvn::crypto::P384KeyPair> test_keypair();
 
 // The networkParams JSON the node under test advertises for its default "test"
 // network: name, bucket geometry, and the 2026/2027 hash profiles.
@@ -710,18 +710,18 @@ std::string rewrite_payload_field(const std::string& frame,
 // a test client can send back to the node under test.
 std::string make_hello_frame(
     const std::string& msg_type,
-    std::shared_ptr<dqvn::crypto::Ed25519KeyPair> kp = nullptr);
+    std::shared_ptr<dqvn::crypto::P384KeyPair> kp = nullptr);
 
 // Build a valid wire-format nodeHello_v1 frame with specific networkParams.
 std::string make_node_hello_with_network(
     const nlohmann::json& network_params,
-    std::shared_ptr<dqvn::crypto::Ed25519KeyPair> kp);
+    std::shared_ptr<dqvn::crypto::P384KeyPair> kp);
 
 // Build a valid wire-format nodeHello_v1 frame presenting an explicit node id
 // and key.
 std::string make_node_hello_as(
     const std::string& node_id,
-    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp);
+    const std::shared_ptr<dqvn::crypto::P384KeyPair>& kp);
 
 // As make_node_hello_as(), for a clientHello_v1 presenting an explicit client
 // id and key.  The header src and the payload id both carry `client_id`, as the
@@ -729,7 +729,7 @@ std::string make_node_hello_as(
 // the node must refuse.
 std::string make_client_hello_as(
     const std::string& client_id,
-    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp);
+    const std::shared_ptr<dqvn::crypto::P384KeyPair>& kp);
 
 // Build a nodeHello_v1 frame presenting `node_id` and signed by `signing_key`,
 // with `public_key` as the payload's publicKey string.  The frame itself is
@@ -739,7 +739,7 @@ std::string make_client_hello_as(
 // a valid PEM of an algorithm the identity policy refuses).
 std::string make_node_hello_with_public_key(
     const std::string& node_id,
-    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_key,
+    const std::shared_ptr<dqvn::crypto::P384KeyPair>& signing_key,
     const std::string& public_key);
 
 // Build a nodeHello_v1 frame presenting `node_id` with the public key of
@@ -750,8 +750,8 @@ std::string make_node_hello_with_public_key(
 // would otherwise be valid.
 std::string make_node_hello_signed_by_other(
     const std::string& node_id,
-    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& presented_key,
-    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_key);
+    const std::shared_ptr<dqvn::crypto::P384KeyPair>& presented_key,
+    const std::shared_ptr<dqvn::crypto::P384KeyPair>& signing_key);
 
 // Build a clientHello_v1 frame presenting `client_id` and signed by
 // `signing_key`, with `public_key` as the payload's publicKey string.  As
@@ -760,7 +760,7 @@ std::string make_node_hello_signed_by_other(
 // thing wrong with the frame.
 std::string make_client_hello_with_public_key(
     const std::string& client_id,
-    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_key,
+    const std::shared_ptr<dqvn::crypto::P384KeyPair>& signing_key,
     const std::string& public_key);
 
 // Build a clientHello_v1 frame presenting `client_id` with the public key of
@@ -768,14 +768,14 @@ std::string make_client_hello_with_public_key(
 // make_node_hello_signed_by_other(), for the client hello.
 std::string make_client_hello_signed_by_other(
     const std::string& client_id,
-    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& presented_key,
-    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_key);
+    const std::shared_ptr<dqvn::crypto::P384KeyPair>& presented_key,
+    const std::shared_ptr<dqvn::crypto::P384KeyPair>& signing_key);
 
 // Build a clientHello_v1 frame from make_client_hello_as() with the payload's
 // publicKey field removed.
 std::string make_client_hello_without_public_key(
     const std::string& client_id,
-    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp);
+    const std::shared_ptr<dqvn::crypto::P384KeyPair>& kp);
 
 // Write a peer-cache file into `config_home`/peer-cache.json carrying one
 // identity-only record (no address or port) for `id` with `pubkey` and

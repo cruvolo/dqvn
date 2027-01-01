@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -33,7 +33,7 @@
 #include <Platform.h>
 #include <ProtocolErrors.h>
 #include <Util.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 #include <crypto/Sha256.h>
 
 #include <nlohmann/json.hpp>
@@ -46,7 +46,7 @@ using namespace dqvn_node_test;
 
 namespace
 {
-    using Ed25519KeyPair = dqvn::crypto::Ed25519KeyPair;
+    using P384KeyPair = dqvn::crypto::P384KeyPair;
 
     struct SubmissionFrame
     {
@@ -131,8 +131,8 @@ namespace
 
     std::string
     make_callsign_key_frame_for(const std::string& client_id,
-                                const std::shared_ptr<Ed25519KeyPair>& client_kp,
-                                const Ed25519KeyPair& signing_key,
+                                const std::shared_ptr<P384KeyPair>& client_kp,
+                                const P384KeyPair& signing_key,
                                 const std::string& relay_id)
     {
         dqvn::ComponentState client(client_id);
@@ -146,7 +146,7 @@ namespace
     }
 
     std::string
-    make_callsign_key_frame(const Ed25519KeyPair& signing_key)
+    make_callsign_key_frame(const P384KeyPair& signing_key)
     {
         return make_callsign_key_frame_for(
             kTestClientId, test_keypair(), signing_key, "");
@@ -154,7 +154,7 @@ namespace
 
     SubmissionFrame
     make_submission_frame_as(const std::string& client_id,
-                             const std::shared_ptr<Ed25519KeyPair>& client_kp,
+                             const std::shared_ptr<P384KeyPair>& client_kp,
                              const std::string& fingerprint,
                              const std::vector<uint8_t>& match_hash_bytes,
                              int revision,
@@ -182,7 +182,7 @@ namespace
         }
         qso->keypart =
             dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(32, 0x05));
-        std::vector<uint8_t> signature(64, 0x06);
+        std::vector<uint8_t> signature(96, 0x06);
         signature[0] = award_marker;
         qso->signature = dqvn::Base64::encode_urlsafe(signature);
         qso->publicKeyFingerprint = fingerprint;
@@ -238,7 +238,7 @@ namespace
     join_node_peer(TcpClient& peer,
                    NodeProcess& proc,
                    const std::string& id,
-                   const std::shared_ptr<Ed25519KeyPair>& kp,
+                   const std::shared_ptr<P384KeyPair>& kp,
                    std::size_t established_before = 0)
     {
         const std::string hello = peer.recv_line();
@@ -255,7 +255,7 @@ namespace
     void
     publish_key(TcpClient& client,
                 NodeProcess& proc,
-                const Ed25519KeyPair& signing_key,
+                const P384KeyPair& signing_key,
                 const std::string& client_id = kTestClientId)
     {
         const std::string fingerprint = signing_key.fingerprint_wire();
@@ -303,7 +303,7 @@ namespace
     void
     seed_cached_client(const TempConfigHome& home,
                        const std::string& client_id,
-                       const std::shared_ptr<Ed25519KeyPair>& kp)
+                       const std::shared_ptr<P384KeyPair>& kp)
     {
         const std::string dir = home.path();
         std::filesystem::create_directories(dir);
@@ -507,7 +507,7 @@ SubmissionQueueSuite::testSubmissionQueuedUntilKeyArrives()
     TcpClient client(AF_INET, kTestPort);
     const std::string node_id = join_client(client, proc);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
     const std::vector<uint8_t> hash = match_hash_for_bucket(0x0111, 1);
     const SubmissionFrame frame = make_submission_frame(
@@ -568,7 +568,7 @@ SubmissionQueueSuite::testDuplicateWhileQueuedNotQueuedTwice()
     TcpClient client(AF_INET, kTestPort);
     const std::string node_id = join_client(client, proc);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
     const std::vector<uint8_t> hash = match_hash_for_bucket(0x0222, 2);
     const SubmissionFrame first = make_submission_frame(
@@ -622,7 +622,7 @@ SubmissionQueueSuite::testTimeoutAnswersUnknownKey()
     TcpClient client(AF_INET, kTestPort);
     const std::string node_id = join_client(client, proc);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
     const std::vector<uint8_t> hash = match_hash_for_bucket(0x0333, 3);
     const SubmissionFrame frame = make_submission_frame(
@@ -674,12 +674,12 @@ SubmissionQueueSuite::testQueueCapEvictsLeastRecentlyUsed()
     const std::string node_id = join_client(client, proc);
 
     const std::size_t count = 3;
-    std::vector<Ed25519KeyPair> keys;
+    std::vector<P384KeyPair> keys;
     keys.reserve(count);
     std::vector<SubmissionFrame> frames;
     frames.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {
-        keys.push_back(Ed25519KeyPair::generate());
+        keys.push_back(P384KeyPair::generate());
         const std::string fingerprint = keys.back().fingerprint_wire();
         const std::vector<uint8_t> hash = match_hash_for_bucket(
             0x0444, static_cast<uint32_t>(i + 1));
@@ -734,7 +734,7 @@ SubmissionQueueSuite::testPerFingerprintCapEvictsLeastRecentlyUsed()
     TcpClient client(AF_INET, kTestPort);
     join_client(client, proc);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
     const std::size_t count = 65;
     std::vector<SubmissionFrame> frames;
@@ -771,7 +771,7 @@ SubmissionQueueSuite::testClientDisconnectStillStoresAfterKey()
     TcpClient client(AF_INET, kTestPort);
     join_client(client, proc);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
     const std::vector<uint8_t> hash = match_hash_for_bucket(0x0555, 5);
     const SubmissionFrame frame = make_submission_frame(
@@ -817,12 +817,12 @@ SubmissionQueueSuite::testQueuedSubmissionStillRelayedToNodePeer()
     const std::string node_id = join_client(client, proc);
 
     const auto peer_kp =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     const std::string peer_id = "N_queuerelay1";
     TcpClient peer(AF_INET, kTestPort);
     join_node_peer(peer, proc, peer_id, peer_kp, 1);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
     const SubmissionFrame frame = make_submission_frame(
         kTestClientId, fingerprint, match_hash_for_bucket(0x0777, 7), 0,
@@ -899,7 +899,7 @@ SubmissionStorageSuite::testRecordOnDiskHasDocumentedLineFormat()
     TcpClient client(AF_INET, kTestPort);
     const std::string node_id = join_client(client, proc);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
     publish_key(client, proc, signing_key);
 
@@ -994,7 +994,7 @@ SubmissionStorageSuite::testResentBatchAckedDuplicateAddsNoLines()
     TcpClient client(AF_INET, kTestPort);
     const std::string node_id = join_client(client, proc);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
     publish_key(client, proc, signing_key);
 
@@ -1084,7 +1084,7 @@ SubmissionStorageSuite::testMalformedSubmissionsRejectedNotStored()
     TcpClient client(AF_INET, kTestPort);
     const std::string node_id = join_client(client, proc);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
     publish_key(client, proc, signing_key);
 
@@ -1153,7 +1153,7 @@ SubmissionStorageSuite::testReframedRevisionNotStored()
     TcpClient client(AF_INET, kTestPort);
     const std::string node_id = join_client(client, proc);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
     publish_key(client, proc, signing_key);
 
@@ -1215,7 +1215,7 @@ SubmissionStorageSuite::testLaterIssuedAtReplacesStoredCopy()
     TcpClient client(AF_INET, kTestPort);
     const std::string node_id = join_client(client, proc);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
     publish_key(client, proc, signing_key);
 
@@ -1289,12 +1289,12 @@ SubmissionStorageSuite::testOtherShardRelayedNotStoredNotAcked()
     const std::string node_id = join_client(client, proc);
 
     const auto peer_kp =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     const std::string peer_id = "N_t28relay1";
     TcpClient peer(AF_INET, kTestPort);
     join_node_peer(peer, proc, peer_id, peer_kp, 1);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
     publish_key(client, proc, signing_key);
 
@@ -1362,18 +1362,18 @@ SubmissionStorageSuite::testRelayedSameShardStoredAndAcked()
     const std::string config_path = write_t28_config(home);
     const std::string store_root = home.path() + "/submissions";
     const auto origin_kp =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     const std::string origin_id = "C_t28remote1";
     seed_cached_client(home, origin_id, origin_kp);
     NodeProcess proc = start_node(home, config_path);
 
     const auto relay_kp =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     const std::string relay_id = "N_t28relay2";
     TcpClient relay(AF_INET, kTestPort);
     const std::string node_id = join_node_peer(relay, proc, relay_id, relay_kp);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
 
     relay.send_all(make_callsign_key_frame_for(
@@ -1428,7 +1428,7 @@ SubmissionStorageSuite::testKilledNodeRestartKeepsRecord()
     TcpClient client(AF_INET, kTestPort);
     join_client(client, proc);
 
-    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const P384KeyPair signing_key = P384KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
     publish_key(client, proc, signing_key);
 

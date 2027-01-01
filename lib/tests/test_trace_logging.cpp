@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -20,7 +20,7 @@
 #include "Log.h"
 #include "Message.h"
 #include "Util.h"
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 #include "test_support.h"
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -30,13 +30,13 @@ namespace
     using dqvn::Log;
     using dqvn::Severity;
 
-    // A ComponentState with a fresh Ed25519 keypair.
+    // A ComponentState with a fresh P-384 keypair.
     dqvn::ComponentState
     make_state(const std::string& id)
     {
         dqvn::ComponentState state(id);
-        state.set_keypair(std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate()));
+        state.set_keypair(std::make_shared<dqvn::crypto::P384KeyPair>(
+            dqvn::crypto::P384KeyPair::generate()));
         return state;
     }
 

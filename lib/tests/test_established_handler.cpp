@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -30,7 +30,7 @@
 #include <Message.h>
 #include <ProtocolErrors.h>
 
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 
 #include "test_message_common.h"
 
@@ -93,8 +93,8 @@ namespace
             : state_(std::move(local_id)),
               peer_id_(std::move(peer_id))
         {
-            state_.set_keypair(std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-                dqvn::crypto::Ed25519KeyPair::generate()));
+            state_.set_keypair(std::make_shared<dqvn::crypto::P384KeyPair>(
+                dqvn::crypto::P384KeyPair::generate()));
             state_.set_message_history_limits(256, 256);
         }
 
@@ -243,8 +243,8 @@ namespace
         explicit Peer(std::string id)
             : state(std::move(id))
         {
-            state.set_keypair(std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-                dqvn::crypto::Ed25519KeyPair::generate()));
+            state.set_keypair(std::make_shared<dqvn::crypto::P384KeyPair>(
+                dqvn::crypto::P384KeyPair::generate()));
         }
 
         std::string pem() const { return state.keypair()->public_key_pem(); }

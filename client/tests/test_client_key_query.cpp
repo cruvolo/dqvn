@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 // SPDX-License-Identifier: GPL-3.0-only
 //
@@ -22,7 +22,7 @@
 #include <ProtocolErrors.h>
 #include <Qsl.h>
 #include <Util.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/P384KeyPair.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -47,7 +47,7 @@ using dqvn_client_test::network_config;
 using dqvn_client_test::run_client_in_config_home;
 using dqvn_client_test::seed_loopback_peer;
 
-using dqvn::crypto::Ed25519KeyPair;
+using dqvn::crypto::P384KeyPair;
 
 namespace
 {
@@ -209,7 +209,7 @@ make_qsl_body()
 struct QslSigner
 {
     std::string id;
-    std::shared_ptr<Ed25519KeyPair> key;
+    std::shared_ptr<P384KeyPair> key;
     bool bad_signature = false;
 };
 
@@ -277,7 +277,7 @@ make_submission_frame(const dqvn::ComponentState& sender,
     qso->keypart =
         dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(32, 0x05));
     qso->signature =
-        dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(64, 0x06));
+        dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(96, 0x06));
     qso->publicKeyFingerprint = callsign_fp;
     return dqvn::Message(std::move(qso), sender, "*",
                          dqvn::now() + 30).serialize();
@@ -424,7 +424,7 @@ void
 serve_responder_matrix(dqvn_test::TcpListener& listener,
                        const std::string& node_id,
                        uint16_t port,
-                       const Ed25519KeyPair& node_key,
+                       const P384KeyPair& node_key,
                        const std::string& callsign_fp,
                        ServerCapture* capture)
 {
@@ -471,9 +471,9 @@ void
 serve_multi_key_qsl(dqvn_test::TcpListener& listener,
                     const std::string& node_id,
                     uint16_t port,
-                    const Ed25519KeyPair& node_key,
-                    const std::shared_ptr<Ed25519KeyPair>& signer_a,
-                    const std::shared_ptr<Ed25519KeyPair>& signer_b,
+                    const P384KeyPair& node_key,
+                    const std::shared_ptr<P384KeyPair>& signer_a,
+                    const std::shared_ptr<P384KeyPair>& signer_b,
                     ServerCapture* capture)
 {
     try {
@@ -516,8 +516,8 @@ void
 serve_key_error(dqvn_test::TcpListener& listener,
                 const std::string& node_id,
                 uint16_t port,
-                const Ed25519KeyPair& node_key,
-                const std::shared_ptr<Ed25519KeyPair>& signer,
+                const P384KeyPair& node_key,
+                const std::shared_ptr<P384KeyPair>& signer,
                 ServerCapture* capture)
 {
     try {
@@ -553,8 +553,8 @@ void
 serve_timeout(dqvn_test::TcpListener& listener,
               const std::string& node_id,
               uint16_t port,
-              const Ed25519KeyPair& node_key,
-              const std::shared_ptr<Ed25519KeyPair>& signer,
+              const P384KeyPair& node_key,
+              const std::shared_ptr<P384KeyPair>& signer,
               ServerCapture* capture)
 {
     try {
@@ -586,10 +586,10 @@ void
 serve_eviction(dqvn_test::TcpListener& listener,
                const std::string& node_id,
                uint16_t port,
-               const Ed25519KeyPair& node_key,
-               const std::shared_ptr<Ed25519KeyPair>& signer_a,
-               const std::shared_ptr<Ed25519KeyPair>& signer_b,
-               const std::shared_ptr<Ed25519KeyPair>& signer_c,
+               const P384KeyPair& node_key,
+               const std::shared_ptr<P384KeyPair>& signer_a,
+               const std::shared_ptr<P384KeyPair>& signer_b,
+               const std::shared_ptr<P384KeyPair>& signer_c,
                ServerCapture* capture)
 {
     try {
@@ -625,9 +625,9 @@ void
 serve_cache_pinning(dqvn_test::TcpListener& listener,
                     const std::string& node_id,
                     uint16_t port,
-                    const Ed25519KeyPair& node_key,
-                    const std::shared_ptr<Ed25519KeyPair>& cached_node_key,
-                    const std::shared_ptr<Ed25519KeyPair>& remote_client_key,
+                    const P384KeyPair& node_key,
+                    const std::shared_ptr<P384KeyPair>& cached_node_key,
+                    const std::shared_ptr<P384KeyPair>& remote_client_key,
                     ServerCapture* capture)
 {
     try {
@@ -693,8 +693,8 @@ void
 serve_self_validation(dqvn_test::TcpListener& listener,
                       const std::string& node_id,
                       uint16_t port,
-                      const Ed25519KeyPair& node_key,
-                      const std::shared_ptr<Ed25519KeyPair>& origin_key,
+                      const P384KeyPair& node_key,
+                      const std::shared_ptr<P384KeyPair>& origin_key,
                       ServerCapture* capture)
 {
     try {
@@ -733,8 +733,8 @@ serve_eviction_invalid_signature(
     dqvn_test::TcpListener& listener,
     const std::string& node_id,
     uint16_t port,
-    const Ed25519KeyPair& node_key,
-    const std::shared_ptr<Ed25519KeyPair>& signer,
+    const P384KeyPair& node_key,
+    const std::shared_ptr<P384KeyPair>& signer,
     ServerCapture* capture)
 {
     try {
@@ -772,7 +772,7 @@ void
 serve_callsign_suppression(dqvn_test::TcpListener& listener,
                            const std::string& node_id,
                            uint16_t port,
-                           const Ed25519KeyPair& node_key,
+                           const P384KeyPair& node_key,
                            const std::string& callsign_fp,
                            ServerCapture* capture)
 {
@@ -811,9 +811,9 @@ void
 serve_mismatched_key_response(dqvn_test::TcpListener& listener,
                               const std::string& node_id,
                               uint16_t port,
-                              const Ed25519KeyPair& node_key,
-                              const std::shared_ptr<Ed25519KeyPair>& signer,
-                              const std::shared_ptr<Ed25519KeyPair>& other,
+                              const P384KeyPair& node_key,
+                              const std::shared_ptr<P384KeyPair>& signer,
+                              const std::shared_ptr<P384KeyPair>& other,
                               ServerCapture* capture)
 {
     try {
@@ -849,8 +849,8 @@ void
 serve_pending_restart_run1(dqvn_test::TcpListener& listener,
                            const std::string& node_id,
                            uint16_t port,
-                           const Ed25519KeyPair& node_key,
-                           const std::shared_ptr<Ed25519KeyPair>& signer,
+                           const P384KeyPair& node_key,
+                           const std::shared_ptr<P384KeyPair>& signer,
                            ServerCapture* capture)
 {
     try {
@@ -877,7 +877,7 @@ void
 serve_pending_restart_run2(dqvn_test::TcpListener& listener,
                            const std::string& node_id,
                            uint16_t port,
-                           const Ed25519KeyPair& node_key,
+                           const P384KeyPair& node_key,
                            ServerCapture* capture)
 {
     try {
@@ -910,9 +910,9 @@ ClientKeyQuerySuite::testResponderLookupMatrix()
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
 
     const std::string node_id = "N_fakenode1";
-    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
+    const P384KeyPair node_key = P384KeyPair::generate();
     auto cached_client_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     write_client_cache_entry(home, "C_cachedclient1",
                              cached_client_key->public_key_pem());
     {
@@ -1018,9 +1018,9 @@ ClientKeyQuerySuite::testMultipleKeysQueueAndDequeueQsl()
                                             config_json(8, 5)));
 
     const std::string node_id = "N_fakenode1";
-    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
-    auto signer_a = std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
-    auto signer_b = std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const P384KeyPair node_key = P384KeyPair::generate();
+    auto signer_a = std::make_shared<P384KeyPair>(P384KeyPair::generate());
+    auto signer_b = std::make_shared<P384KeyPair>(P384KeyPair::generate());
     ServerCapture capture;
     ThreadJoiner server(std::thread(
         serve_multi_key_qsl, std::ref(listener), std::cref(node_id), port,
@@ -1063,8 +1063,8 @@ ClientKeyQuerySuite::testKeyReqErrorFinalAttempt()
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026,
                                             config_json(8, 5)));
     const std::string node_id = "N_fakenode1";
-    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
-    auto signer = std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const P384KeyPair node_key = P384KeyPair::generate();
+    auto signer = std::make_shared<P384KeyPair>(P384KeyPair::generate());
     ServerCapture capture;
     ThreadJoiner server(std::thread(
         serve_key_error, std::ref(listener), std::cref(node_id), port,
@@ -1095,8 +1095,8 @@ ClientKeyQuerySuite::testPendingTimeoutFinalAttempt()
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026,
                                             config_json(8, 1)));
     const std::string node_id = "N_fakenode1";
-    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
-    auto signer = std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const P384KeyPair node_key = P384KeyPair::generate();
+    auto signer = std::make_shared<P384KeyPair>(P384KeyPair::generate());
     ServerCapture capture;
     ThreadJoiner server(std::thread(
         serve_timeout, std::ref(listener), std::cref(node_id), port,
@@ -1127,10 +1127,10 @@ ClientKeyQuerySuite::testPendingQueueEvictionFinalAttempt()
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026,
                                             config_json(2, 5)));
     const std::string node_id = "N_fakenode1";
-    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
-    auto signer_a = std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
-    auto signer_b = std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
-    auto signer_c = std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const P384KeyPair node_key = P384KeyPair::generate();
+    auto signer_a = std::make_shared<P384KeyPair>(P384KeyPair::generate());
+    auto signer_b = std::make_shared<P384KeyPair>(P384KeyPair::generate());
+    auto signer_c = std::make_shared<P384KeyPair>(P384KeyPair::generate());
     ServerCapture capture;
     ThreadJoiner server(std::thread(
         serve_eviction, std::ref(listener), std::cref(node_id), port,
@@ -1161,11 +1161,11 @@ ClientKeyQuerySuite::testCachePinningNodeAndClientKeys()
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026,
                                             config_json(8, 5)));
     const std::string node_id = "N_fakenode1";
-    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
+    const P384KeyPair node_key = P384KeyPair::generate();
     auto cached_node_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     auto remote_client_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     ServerCapture capture;
     ThreadJoiner server(std::thread(
         serve_cache_pinning, std::ref(listener), std::cref(node_id), port,
@@ -1236,9 +1236,9 @@ ClientKeyQuerySuite::testSelfValidationForUnknownOrigin()
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026,
                                             config_json(8, 5)));
     const std::string node_id = "N_fakenode1";
-    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
+    const P384KeyPair node_key = P384KeyPair::generate();
     auto origin_key =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+        std::make_shared<P384KeyPair>(P384KeyPair::generate());
     ServerCapture capture;
     ThreadJoiner server(std::thread(
         serve_self_validation, std::ref(listener), std::cref(node_id), port,
@@ -1273,8 +1273,8 @@ ClientKeyQuerySuite::testInvalidQslSignatureEvictsKey()
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026,
                                             config_json(8, 5)));
     const std::string node_id = "N_fakenode1";
-    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
-    auto signer = std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const P384KeyPair node_key = P384KeyPair::generate();
+    auto signer = std::make_shared<P384KeyPair>(P384KeyPair::generate());
     ServerCapture capture;
     ThreadJoiner server(std::thread(
         serve_eviction_invalid_signature, std::ref(listener),
@@ -1311,7 +1311,7 @@ ClientKeyQuerySuite::testCallsignRequestSuppressionAndResponseDrop()
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026,
                                             config_json(8, 5)));
     const std::string node_id = "N_fakenode1";
-    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
+    const P384KeyPair node_key = P384KeyPair::generate();
     const std::string callsign_fp =
         dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(32, 0x44));
     ServerCapture capture;
@@ -1347,9 +1347,9 @@ ClientKeyQuerySuite::testMismatchedKeyResponseDropped()
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026,
                                             config_json(8, 5)));
     const std::string node_id = "N_fakenode1";
-    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
-    auto signer = std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
-    auto other = std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const P384KeyPair node_key = P384KeyPair::generate();
+    auto signer = std::make_shared<P384KeyPair>(P384KeyPair::generate());
+    auto other = std::make_shared<P384KeyPair>(P384KeyPair::generate());
     ServerCapture capture;
     ThreadJoiner server(std::thread(
         serve_mismatched_key_response, std::ref(listener), std::cref(node_id),
@@ -1383,8 +1383,8 @@ ClientKeyQuerySuite::testPendingStateLostAcrossRestart()
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026,
                                             config_json(8, 10)));
     const std::string node_id = "N_fakenode1";
-    const Ed25519KeyPair node_key = Ed25519KeyPair::generate();
-    auto signer = std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const P384KeyPair node_key = P384KeyPair::generate();
+    auto signer = std::make_shared<P384KeyPair>(P384KeyPair::generate());
 
     // Run 1: queue a qsl_v1 that never gets its key, then disconnect.
     {

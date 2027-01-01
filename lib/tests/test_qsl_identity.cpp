@@ -253,6 +253,15 @@ QslIdentitySuite::testVerifyQslSignature()
     CPPUNIT_ASSERT(!dqvn::verify_qsl_signature(raw, key, "!!!!"));
     CPPUNIT_ASSERT(!dqvn::verify_qsl_signature(
         raw, key, dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(10, 0x11))));
+    // Only the fixed 96-byte P-384 P1363 length is accepted: the old 64-byte
+    // length and off-by-one lengths fail through both overloads.
+    for (const std::size_t length : {std::size_t(64), std::size_t(95),
+                                     std::size_t(97)}) {
+        const std::vector<uint8_t> wrong_length(length, 0x11);
+        CPPUNIT_ASSERT(!dqvn::verify_qsl_signature(raw, key, wrong_length));
+        CPPUNIT_ASSERT(!dqvn::verify_qsl_signature(
+            raw, key, dqvn::Base64::encode_urlsafe(wrong_length)));
+    }
 
     // Verification is over the exact received bytes, not a canonical
     // re-serialization.
@@ -333,6 +342,14 @@ QslIdentitySuite::testVerifyAdvisorySignature()
     CPPUNIT_ASSERT(dqvn::verify_advisory_signature(
         wire_id, entry.advisory, key, signature_b64));
     CPPUNIT_ASSERT(!dqvn::verify_advisory_signature(wire_id, advisory, key, "!!!!"));
+    for (const std::size_t length : {std::size_t(64), std::size_t(95),
+                                     std::size_t(97)}) {
+        const std::vector<uint8_t> wrong_length(length, 0x11);
+        CPPUNIT_ASSERT(!dqvn::verify_advisory_signature(
+            wire_id, advisory, key, wrong_length));
+        CPPUNIT_ASSERT(!dqvn::verify_advisory_signature(
+            wire_id, advisory, key, dqvn::Base64::encode_urlsafe(wrong_length)));
+    }
 
     // Deterministic re-signing yields the same signature, and the malleated
     // high-S form is rejected.
