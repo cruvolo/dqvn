@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -76,9 +76,9 @@ const char* const kLeafA12fHex =
 const char* const kLeafA12eHex =
     "029d149bbeae6dfcaaf1b119a38d372d3c5f2156d22ccd75b827aafc37cbf3b0";
 const char* const kEntryIdHex =
-    "8fa788477034d0d65180c9958e5f011fd5537a76a4f644f6320cecb45b27db1a";
+    "3e2b90f5fc906da38efc593fff97c488527ddeaf93dd043b7db2ff505cc79f2f";
 const char* const kEntryIdRevision8Hex =
-    "15a45a58f0b0de6d78c6d8014c7f7faf3bf5ede5872ff94ea58aed5871230c00";
+    "c2d283400bb143c9395b78b8f438cd9020ec7f19d4b2c551aa2a7d1bb72bdb1c";
 
 // Every byte 0xff, whose base64 spelling differs between the standard alphabet
 // (with '/') and the URL-safe one (with '_').  to_base64() emits the URL-safe

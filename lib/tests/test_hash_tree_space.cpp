@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -144,7 +144,7 @@ constexpr std::size_t kEntryPayloadBytes = 32768;
 
 // One entry, structurally exact and opaque as in test_hash_tree_ops.cpp: the
 // identity fields of a submission payload, a signed core with the same field
-// set, and a callsign signature of the 64 bytes 6.1 hashes.  The ciphertext
+// set, and a callsign signature of the 96 bytes 6.1 hashes.  The ciphertext
 // field is padded so a line is about 32 KiB, which fills a store to the
 // smallest cap it can be given in a few dozen entries rather than thousands.
 dqvn::Entry

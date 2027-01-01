@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -43,7 +43,7 @@
 #include "test_message_common.h"
 #include "test_support.h"
 
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 #include "crypto/Sha256.h"
 
 #include <nlohmann/json.hpp>
@@ -1482,7 +1482,7 @@ HashTreeOpsSuite::testSymlinkedBucketIsRefused()
 void
 HashTreeOpsSuite::testFromSubmissionRealFrame()
 {
-    dqvn::crypto::Ed25519KeyPair signing_key = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::crypto::P384KeyPair signing_key = dqvn::crypto::P384KeyPair::generate();
     dqvn::Qso qso("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
     qso.set_awards({{"state", "CT"}});
     const std::vector<nlohmann::json> submissions =
@@ -1611,4 +1611,25 @@ HashTreeOpsSuite::testStoredLinePreservesSignedPayloadBytes()
     CPPUNIT_ASSERT_THROW(dqvn::Entry::from_line(bad_line), std::invalid_argument);
     bad_line["msg"].erase("payloadStr");
     CPPUNIT_ASSERT_THROW(dqvn::Entry::from_line(bad_line), std::invalid_argument);
+
+    // 6.1 stores the fixed 96-byte P-384 P1363 signature: a 64-byte signature
+    // is refused, naming the field and the required length.
+    nlohmann::json short_line = parse_line(line);
+    nlohmann::json short_payload =
+        nlohmann::json::parse(short_line["msg"].at("payloadStr").get<std::string>());
+    short_payload["signature"] =
+        dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(64, 0x11));
+    short_line["msg"]["payloadStr"] = short_payload.dump();
+    bool short_rejected = false;
+    try {
+        dqvn::Entry::from_line(short_line);
+    } catch (const std::invalid_argument& e) {
+        short_rejected = true;
+        const std::string message = e.what();
+        CPPUNIT_ASSERT_MESSAGE("the refusal names the signature field",
+                               message.find("\"signature\"") != std::string::npos);
+        CPPUNIT_ASSERT_MESSAGE("the refusal names the required length",
+                               message.find("96 bytes") != std::string::npos);
+    }
+    CPPUNIT_ASSERT_MESSAGE("a 64-byte payload signature is refused", short_rejected);
 }
