@@ -478,7 +478,10 @@ fourth nibble naming the file: bucket `0xa12f` is `buckets/a/1/2/f.dqvn`.
   because a store can be re-checkpointed in a layout this build knows while the files beneath it
   are unchanged (8.2).  Its layout is 24 bytes,
   `magic "DQVNMETA" | u32 version | u32 depth | u64 created`, and the version this document
-  specifies is 1 at depth 16.  Every integer in every file of the store is big-endian
+  specifies is 1 at depth 16.  This is the P-384 storage format: there is no migration from
+  pre-P-384 Ed25519 state, the store restarts from scratch, and a bucket line carrying a
+  non-96-byte payload signature is refused when decoded rather than reinterpreted.
+  Every integer in every file of the store is big-endian
   (network byte order), the same order the hash inputs of section 6 use, so a value has one
   encoding on disk, in memory and inside a hash.
 - `tmp/` is on the same filesystem as `buckets/`, so `rename()` is atomic. A leftover file

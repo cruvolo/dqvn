@@ -45,8 +45,8 @@ Three codebase changes since the first draft also matter:
   depended on a 64-byte signature; that is no longer true.  Under the fixed-length P1363 decision,
   these become fixed 96-byte checks rather than variable-length DER parsing.
 
-**Implementation status (2027-01-01):** tasks T1-T13 (gh #163-#175) are implemented; T14-T17
-(gh #176-#179) remain open.  Checkboxes in section 10 reflect this.
+**Implementation status (2027-01-01):** tasks T1-T17 (gh #163-#179) are implemented.
+Checkboxes in section 10 reflect this.
 
 ## 1. Bottom line
 
@@ -438,8 +438,8 @@ The current code's fixed 64-byte checks (section 3.4) become fixed 96-byte check
 This is simpler than a DER variable-length design: no DER parser touches network input or stored
 records, every signature field has one exact length, and the existing fixed-size `HashTree` layout
 stays fixed-size (at 96 bytes).  Because the datastore restarts from scratch, there is no existing
-64-byte entry id to preserve.  If the `HashTree` format version should reflect the changed entry-id
-input, bump it in the same pass (or document that the store restarts with format version 1).
+64-byte entry id to preserve.  The store keeps format version 1 and restarts from scratch; old
+64-byte records are refused when decoded, not reinterpreted.
 
 Signature bytes are also used as **equality/dedup keys**: `QslReceiver` compares
 `entry.signature` strings (`QslReceiver.cpp:23-34,99-110`), `QslRecordStore` deduplicates signature
@@ -939,7 +939,7 @@ datastore contents.
 
 ### Tests and verification
 
-- [ ] **T14: Add P-384 crypto unit tests.** (gh #176)
+- [x] **T14: Add P-384 crypto unit tests.** (gh #176)
   Cover key generation, PEM and DER round trips, passphrase-protected loading, SPKI/certificate
   loading, curve pinning rejection of P-256/secp256k1/Brainpool EC keys, off-curve point rejection,
   fingerprint normalization to the same 49-byte compressed point from compressed and uncompressed
@@ -948,7 +948,7 @@ datastore contents.
   and out-of-range rejection.
   Dependencies: T2, T3, T4.
 
-- [ ] **T15: Convert the existing test suite and add P-384-only integration coverage.** (gh #177)
+- [x] **T15: Convert the existing test suite and add P-384-only integration coverage.** (gh #177)
   Replace `Ed25519KeyPair` test helpers and fixtures with `P384KeyPair` or the parent `KeyPair`,
   update node/client integration tests (handshakes, discovery, key request/response, callsign key
   publication, QSO submission validation/storage/sync, QSL signature verification/dedup, TOFU
@@ -957,14 +957,14 @@ datastore contents.
   mixed-algorithm compatibility tests are needed.
   Dependencies: T2, T3, T4, T5, T6, T7, T10, T14.
 
-- [ ] **T16: Remove `Ed25519KeyPair` and all Ed25519 identity remnants.** (gh #178)
+- [x] **T16: Remove `Ed25519KeyPair` and all Ed25519 identity remnants.** (gh #178)
   Delete `lib/include/crypto/Ed25519KeyPair.h` and `lib/src/crypto/Ed25519KeyPair.cpp`, remove
   `Ed25519KeyPair.cpp` from `lib/src/crypto/Makefile` (keeping `P384KeyPair.cpp` added in T2), and
   remove any remaining includes, references, cases, and tests for Ed25519 identity keys.  Keep RSA
   for LoTW.
   Dependencies: T5, T6, T7, T15.
 
-- [ ] **T17: Run full verification.** (gh #179)
+- [x] **T17: Run full verification.** (gh #179)
   `make clean && make -j16` then `make test`; run the targeted crypto, message, QSL, hash-tree,
   node, and client suites; check Windows/macOS compile paths as needed for the new dispatcher/EC
   code; ensure no trailing whitespace, CRLF, or em/en dash characters were introduced.
