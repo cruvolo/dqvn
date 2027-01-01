@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -995,8 +995,8 @@ advisory_from_canonical_json(const nlohmann::json& advisory)
     return result;
 }
 
-// Decode a wire base64 signature into `out` and require the 64-byte callsign
-// signature length.  Returns false for invalid base64 or a wrong length;
+// Decode a wire base64 signature into `out` and require the 96-byte P-384
+// P1363 signature length.  Returns false for invalid base64 or a wrong length;
 // callers treat that as a failed signature verification rather than an error.
 bool
 decode_signature_b64(const std::string& signature_b64, std::vector<uint8_t>& out)
@@ -1006,7 +1006,7 @@ decode_signature_b64(const std::string& signature_b64, std::vector<uint8_t>& out
     } catch (const std::exception&) {
         return false;
     }
-    return out.size() == 64;
+    return out.size() == 96;
 }
 
 // Build the exact advisory signature input:
@@ -1135,7 +1135,7 @@ verify_qsl_signature(const std::string& raw_qsl,
                      const crypto::KeyPair& node_public_key,
                      const std::vector<uint8_t>& signature)
 {
-    if (signature.size() != 64)
+    if (signature.size() != 96)
         return false;
     return node_public_key.verify(signature, Bytes::from_string(raw_qsl));
 }
@@ -1157,7 +1157,7 @@ verify_advisory_signature(const std::string& wire_qsl_id,
                           const crypto::KeyPair& node_public_key,
                           const std::vector<uint8_t>& signature)
 {
-    if (signature.size() != 64)
+    if (signature.size() != 96)
         return false;
     const std::string input = signature_input_for_advisory(
         wire_qsl_id, canonical_advisory_bytes(advisory));

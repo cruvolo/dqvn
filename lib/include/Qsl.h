@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -207,8 +207,10 @@ namespace dqvn
 
     // Verify a node signature over the exact bytes of the qsl sub-object as
     // transmitted in the wire message (no prefix, no re-canonicalization).
-    // The string signature overload decodes wire base64 and returns false for
-    // malformed base64 or a wrong-length signature.
+    // The vector overload requires exactly 96 bytes (the P-384 P1363 r || s
+    // form) and returns false for any other length.  The string signature
+    // overload decodes wire base64 and returns false for malformed base64 or a
+    // wrong-length signature.
     bool verify_qsl_signature(const std::string& raw_qsl,
                               const crypto::KeyPair& node_public_key,
                               const std::vector<uint8_t>& signature);
@@ -219,6 +221,9 @@ namespace dqvn
     // Verify a node advisory signature over
     // wire_qsl_id + "|" + canonical_advisory_bytes(advisory), with no domain
     // prefix.  `wire_qsl_id` is the top-level qsl_v1.id URL-safe base64 string.
+    // The vector overload requires exactly 96 bytes (P-384 P1363 r || s) and
+    // returns false for any other length; the string overload additionally
+    // returns false for malformed base64.
     bool verify_advisory_signature(const std::string& wire_qsl_id,
                                    const QslAdvisory& advisory,
                                    const crypto::KeyPair& node_public_key,
