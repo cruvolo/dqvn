@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -80,8 +80,10 @@ namespace dqvn
     // must equal the fingerprint it is being stored under.  A key that fails any
     // of those is not stored, in memory or on disk, and the failure is reported
     // to the caller.  The PEM written to disk is the key re-rendered by
-    // crypto::KeyPair::public_key_pem(), so the store holds one fixed rendering of
-    // a key rather than whatever spelling a peer happened to send, and the
+    // crypto::KeyPair::public_key_pem(), so the store holds libcrypto's rendering
+    // rather than an arbitrary spelling a peer sent; the rendering preserves the
+    // loaded point encoding (compressed or uncompressed), while the normalized
+    // fingerprint keys both forms of the same key to one entry and one file.  The
     // directories the file belongs in are created with it.
     //
     // A lookup that misses in memory reads the file, and loads it through the same

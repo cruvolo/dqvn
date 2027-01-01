@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -365,10 +365,11 @@ namespace dqvn
         if (find(fingerprint))
             return false;
 
-        // The key re-rendered by libcrypto, so the file holds one fixed
-        // rendering of a key rather than whatever spelling the peer sent (the
-        // wire PEM and this one are byte-identical for the keys the client
-        // publishes, and equal as keys in every other case).
+        // The key re-rendered by libcrypto, so the file holds libcrypto's
+        // rendering rather than an arbitrary spelling the peer sent.  The
+        // rendering preserves the loaded point encoding (compressed or
+        // uncompressed); the normalized fingerprint keys both forms of a key to
+        // this one entry and file.
         const std::string pem = key->public_key_pem();
         const std::string path = key_path(fingerprint);
         const std::string parent =

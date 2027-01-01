@@ -729,13 +729,17 @@ outright ("rejecting").  That is a hard failure, not a soft one, and it is cross
 OpenSSL's own tooling defaults to uncompressed, so a peer using `openssl ec -pubout` in the default
 configuration will send uncompressed.
 
-The decision normalizes the fingerprint only and leaves the PEM as the peer sent it; both forms
-hash to the same 49 bytes, so all 8 comparisons keep working.  Normalizing the PEM on
-receipt/creation is an optional extra hardening, not required by the fingerprint decision: it would
-mean the node rewrites a peer's identity PEM before pinning it, which needs care to avoid turning a
-normalization bug into a TOFU bypass.  Note that `CallsignPubKeyStore` already stores the
-re-rendered `public_key_pem()` rather than the received PEM, while `PeerCache`/`ClientCache` store
-the received string; unify or document that difference.
+**Decision (T12 audit):** normalize the fingerprint only and leave the PEM pin comparisons as
+exact text equality.  `PeerCache`/`ClientCache` keep the PEM string the peer sent and
+`OutboundConnectionManager`/`PeerConnection` compare that string byte-for-byte on each hello; this
+is deliberate and documented in `protocol.md`.  Both point encodings hash to the same 49 bytes for
+fingerprint lookup, but two PEM spellings of one key are distinct pinned text, so a peer must
+present a stable PEM spelling for its identity key and a changed spelling is a TOFU mismatch.
+Explicit PEM normalization on receipt/creation is deliberately not added: it would mean rewriting
+a peer's identity text before pinning it and must be designed carefully so a normalization bug
+cannot become a TOFU bypass.  `CallsignPubKeyStore` continues to store the re-rendered
+`public_key_pem()` rather than the received PEM, keyed by the normalized fingerprint; that
+difference from the TOFU caches is intentional.
 
 ### 9.6 Compressed as the on-the-wire PEM representation (optional)
 

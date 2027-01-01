@@ -70,6 +70,14 @@ fingerprint, which is SHA-256 over the 49-byte SEC1 compressed point.  DER is us
 for key storage and PEM serialization (SPKI public keys and PKCS#8 private keys), never
 for signatures on the wire or in storage.
 
+Trust on first use (TOFU) identity pinning stores the received `publicKey` PEM text as an
+opaque string and compares later presentations for exact text equality.  Fingerprint
+normalization is separate from the pin comparison: the same P-384 key encoded with a
+compressed versus uncompressed point has the same wire fingerprint and resolves through
+fingerprint lookup, but the PEM text differs, so a returning node or client must present a
+stable PEM spelling for its identity key.  A changed PEM spelling is a TOFU mismatch and
+is refused.
+
 ### Framing
 
 Each message is a single JSON object, serialized compactly (no whitespace

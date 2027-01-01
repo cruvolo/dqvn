@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -28,6 +28,7 @@
 
 #include "Log.h"
 #include "PeerCache.h"
+#include "p384_key_fixtures.h"
 #include "test_support.h"
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -108,6 +109,7 @@ class PeerCacheIdentitySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testReidentifyingOneAddressKeepsTheSharedId);
     CPPUNIT_TEST(testClearingPeerIdUnindexesIt);
     CPPUNIT_TEST(testRemoveIdentityClearsIndexedAddress);
+    CPPUNIT_TEST(testIdentityByFingerprintP384EncodingsAndTofuText);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -131,6 +133,7 @@ public:
     void testReidentifyingOneAddressKeepsTheSharedId();
     void testClearingPeerIdUnindexesIt();
     void testRemoveIdentityClearsIndexedAddress();
+    void testIdentityByFingerprintP384EncodingsAndTofuText();
 
 private:
     // A unique scratch directory per test, so two test runs on one host (or
@@ -625,4 +628,73 @@ PeerCacheIdentitySuite::testRemoveIdentityClearsIndexedAddress()
                            info.has_value());
     CPPUNIT_ASSERT(info->id.empty());
     CPPUNIT_ASSERT(info->pubkey.empty());
+}
+
+// identity_by_fingerprint() recomputes the normalized P-384 fingerprint from
+// either PEM spelling of a key.  A legacy Ed25519 key cannot be found that way,
+// and TOFU pinning compares the PEM text exactly (a different spelling of the
+// same key is a deliberate mismatch, not a replacement).
+void
+PeerCacheIdentitySuite::testIdentityByFingerprintP384EncodingsAndTofuText()
+{
+    const dqvn::crypto::P384KeyPair key =
+        dqvn::crypto::P384KeyPair::generate();
+    const std::string compressed = dqvn_test::p384_compressed_public_pem(key);
+    const std::string uncompressed = key.public_key_pem();
+    const std::string fingerprint = key.fingerprint_wire();
+    CPPUNIT_ASSERT(compressed != uncompressed);
+
+    {
+        dqvn::PeerCache cache(path());
+        CPPUNIT_ASSERT(cache.add_identity("test", "N_comp1", compressed));
+        const std::optional<dqvn::PeerInfo> found =
+            cache.identity_by_fingerprint("test", fingerprint);
+        CPPUNIT_ASSERT(found.has_value());
+        CPPUNIT_ASSERT_EQUAL(std::string("N_comp1"), found->id);
+        CPPUNIT_ASSERT_EQUAL(compressed, found->pubkey);
+
+        // A legacy Ed25519 PEM is stored opaquely but its old fingerprint is
+        // not computed by the generic loader, so it is never found.
+        const std::string legacy = dqvn_test::legacy_ed25519_public_pem();
+        const std::string legacy_fp =
+            dqvn_test::legacy_ed25519_public_fingerprint();
+        CPPUNIT_ASSERT(cache.add_identity("test", "N_legacy1", legacy));
+        CPPUNIT_ASSERT(!cache.identity_by_fingerprint("test", legacy_fp).has_value());
+
+        // TOFU exact-text comparison: reusing the identical PEM is a no-op,
+        // while the other spelling of the same key is a conflict and never
+        // replaces the pin.
+        const dqvn::Peer peer = make_peer("10.0.9.1", 16230);
+        dqvn::PeerCache tofu(path() + ".tofu");
+        CPPUNIT_ASSERT(tofu.add_with_identity("test", peer, "N_tofu1",
+                                              compressed, "", ""));
+        {
+            LogCapture log;
+            CPPUNIT_ASSERT(!tofu.add_with_identity("test", peer, "N_tofu1",
+                                                   compressed, "", ""));
+            CPPUNIT_ASSERT(log.text().find("already has a public key")
+                           == std::string::npos);
+        }
+        {
+            LogCapture log;
+            CPPUNIT_ASSERT(!tofu.add_with_identity("test", peer, "N_tofu1",
+                                                   uncompressed, "", ""));
+            CPPUNIT_ASSERT(log.text().find("already has a public key")
+                           != std::string::npos);
+        }
+        const std::optional<dqvn::PeerInfo> pinned =
+            tofu.identity_info("test", "N_tofu1");
+        CPPUNIT_ASSERT(pinned.has_value());
+        CPPUNIT_ASSERT_EQUAL(compressed, pinned->pubkey);
+    }
+
+    {
+        dqvn::PeerCache cache(path() + ".uncompressed");
+        CPPUNIT_ASSERT(cache.add_identity("test", "N_uncomp1", uncompressed));
+        const std::optional<dqvn::PeerInfo> found =
+            cache.identity_by_fingerprint("test", fingerprint);
+        CPPUNIT_ASSERT(found.has_value());
+        CPPUNIT_ASSERT_EQUAL(std::string("N_uncomp1"), found->id);
+        CPPUNIT_ASSERT_EQUAL(uncompressed, found->pubkey);
+    }
 }

@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -27,8 +27,9 @@
 #include "CallsignKeyStore.h"
 #include "Platform.h"
 #include "Qso.h"
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 #include "crypto/RsaKeyPair.h"
+#include "p384_key_fixtures.h"
 #include "test_support.h"
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -84,6 +85,7 @@ class CallsignKeyStoreSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testFileThatIsNotAPemThrows);
     CPPUNIT_TEST(testPublicKeyPemIsNotAccepted);
     CPPUNIT_TEST(testRsaPrivateKeyIsNotACallsignKey);
+    CPPUNIT_TEST(testFindPublicPemAndLegacyRefusal);
     CPPUNIT_TEST(testReadableKeyFileIsTightened);
     CPPUNIT_TEST(testUnreadableKeyFileThrows);
     CPPUNIT_TEST_SUITE_END();
@@ -103,6 +105,7 @@ public:
     void testFileThatIsNotAPemThrows();
     void testPublicKeyPemIsNotAccepted();
     void testRsaPrivateKeyIsNotACallsignKey();
+    void testFindPublicPemAndLegacyRefusal();
     void testReadableKeyFileIsTightened();
     void testUnreadableKeyFileThrows();
 };
@@ -386,7 +389,7 @@ CallsignKeyStoreSuite::testPublicKeyPemIsNotAccepted()
     // A public key cannot sign, and a submission signed with a key that is not
     // there is not what the operator asked for: the store holds private keys
     // only.
-    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair key = dqvn::crypto::P384KeyPair::generate();
     dqvn::Platform::instance().write_file_atomic(store.key_path("K1ABC"),
                                                  key.public_key_pem());
     CPPUNIT_ASSERT_THROW(store.find("K1ABC"), std::runtime_error);
@@ -423,6 +426,48 @@ CallsignKeyStoreSuite::testRsaPrivateKeyIsNotACallsignKey()
                                  + dqvn::crypto::kIdentityAlgorithm) != std::string::npos);
     }
     CPPUNIT_ASSERT_THROW(store.key_for_callsign("K1ABC"), std::runtime_error);
+}
+
+// find_public_pem_by_fingerprint() returns the public PEM of the matching
+// stored P-384 key, and an old Ed25519 key file is refused rather than loaded.
+void
+CallsignKeyStoreSuite::testFindPublicPemAndLegacyRefusal()
+{
+    dqvn_test::TempDir scratch("dqvn-keys-");
+    const dqvn::CallsignKeyStore store((scratch.path() / "keys").string());
+
+    const std::shared_ptr<const dqvn::crypto::KeyPair> first =
+        store.key_for_callsign("K1ABC");
+    CPPUNIT_ASSERT_EQUAL(std::string("p384"), first->algorithm());
+    const std::optional<std::string> public_pem =
+        store.find_public_pem_by_fingerprint(first->fingerprint_wire());
+    CPPUNIT_ASSERT(public_pem.has_value());
+    CPPUNIT_ASSERT_EQUAL(
+        first->fingerprint_wire(),
+        dqvn::crypto::KeyPair::load_public_key_pem(*public_pem)->fingerprint_wire());
+    CPPUNIT_ASSERT(!store.find_public_pem_by_fingerprint(
+                        dqvn::Base64::encode_urlsafe(
+                            std::vector<uint8_t>(32, 0x66)))
+                        .has_value());
+
+    // A legacy Ed25519 private key written into the store is reported by
+    // find() and skipped by the fingerprint scan, never silently loaded.
+    dqvn::Platform::instance().write_file_atomic(
+        store.key_path("K2LEGACY"), dqvn_test::legacy_ed25519_private_pem());
+    try {
+        (void)store.find("K2LEGACY");
+        CPPUNIT_FAIL("a legacy Ed25519 private key was accepted");
+    } catch (const std::runtime_error& e) {
+        CPPUNIT_ASSERT(std::string(e.what()).find("cannot load the callsign signing key")
+                       != std::string::npos);
+    }
+    CPPUNIT_ASSERT(!store.find_public_pem_by_fingerprint(
+                        dqvn::Base64::encode_urlsafe(
+                            std::vector<uint8_t>(32, 0x67)))
+                        .has_value());
+    // The valid P-384 key still answers by its fingerprint.
+    CPPUNIT_ASSERT(store.find_public_pem_by_fingerprint(first->fingerprint_wire())
+                       .has_value());
 }
 
 void

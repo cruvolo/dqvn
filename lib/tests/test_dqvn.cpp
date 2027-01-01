@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -28,6 +28,7 @@
 #include "Util.h"
 
 #include "crypto/Ed25519KeyPair.h"
+#include "crypto/P384KeyPair.h"
 #include "crypto/Sha256.h"
 
 #include <nlohmann/json.hpp>
@@ -1863,8 +1864,8 @@ MessageSuite::testCallsignSigningKeyPayload()
     CPPUNIT_ASSERT_EQUAL(p.publicKeyFingerprint, kp.publicKeyFingerprint);
     CPPUNIT_ASSERT(kp.validate().empty());
 
-    // validate() refuses an empty or malformed field: the key must parse as an
-    // Ed25519 PEM, and the fingerprint must be the base64 of a 32-byte digest.
+    // validate() refuses an empty or malformed field: the key must parse as a
+    // P-384 PEM, and the fingerprint must be the base64 of a 32-byte digest.
     CallsignSigningKeyPayload bad = p;
     bad.publicKey.clear();
     CPPUNIT_ASSERT(!bad.validate().empty());
@@ -1883,13 +1884,13 @@ MessageSuite::testCallsignSigningKeyPayload()
     // A well-formed fingerprint of a different key: the validator recomputes
     // the fingerprint from the key and requires the two to agree.
     bad = p;
-    bad.publicKeyFingerprint = crypto::Ed25519KeyPair::generate().fingerprint_wire();
+    bad.publicKeyFingerprint = crypto::P384KeyPair::generate().fingerprint_wire();
     const std::string mismatch = bad.validate();
     CPPUNIT_ASSERT(!mismatch.empty());
     CPPUNIT_ASSERT(mismatch.find("does not match the publicKey") != std::string::npos);
 
     // from_keypair() fills both fields from the keypair itself.
-    const crypto::Ed25519KeyPair key = crypto::Ed25519KeyPair::generate();
+    const crypto::P384KeyPair key = crypto::P384KeyPair::generate();
     const CallsignSigningKeyPayload built = CallsignSigningKeyPayload::from_keypair(key);
     CPPUNIT_ASSERT_EQUAL(key.public_key_pem(), built.publicKey);
     CPPUNIT_ASSERT_EQUAL(key.fingerprint_wire(), built.publicKeyFingerprint);

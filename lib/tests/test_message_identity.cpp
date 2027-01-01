@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 //
@@ -20,6 +20,7 @@
 #include "crypto/KeyPair.h"
 #include "crypto/RsaKeyPair.h"
 
+#include "p384_key_fixtures.h"
 #include "qsl_fixtures.h"
 #include "test_message_common.h"
 
@@ -79,6 +80,7 @@ class MessageIdentitySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testClientHelloRequiresClientId);
     CPPUNIT_TEST(testClientHelloPublicKeyMustBeP384);
     CPPUNIT_TEST(testDiscoveryRespRequiresNodeIds);
+    CPPUNIT_TEST(testCompressedAndUncompressedKeyPems);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -98,6 +100,7 @@ public:
     void testClientHelloRequiresClientId();
     void testClientHelloPublicKeyMustBeP384();
     void testDiscoveryRespRequiresNodeIds();
+    void testCompressedAndUncompressedKeyPems();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(MessageIdentitySuite);
@@ -419,8 +422,8 @@ MessageIdentitySuite::testHelloFingerprintMustMatchPublicKey()
     CPPUNIT_ASSERT(p.validate().empty());
 
     // A well-formed fingerprint that belongs to a different key.
-    const dqvn::crypto::Ed25519KeyPair other =
-        dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::crypto::P384KeyPair other =
+        dqvn::crypto::P384KeyPair::generate();
     p.publicKeyFingerprint = other.fingerprint_wire();
     const std::string mismatch = p.validate();
     CPPUNIT_ASSERT_MESSAGE("a hello naming another key's fingerprint was accepted",
@@ -732,4 +735,203 @@ MessageIdentitySuite::testDiscoveryRespRequiresNodeIds()
     // A malformed id is refused as well.
     p.nodes[0].id = "node-1";
     CPPUNIT_ASSERT(!p.validate().empty());
+}
+
+// A key's compressed and uncompressed PEM spellings both pass every
+// key-plus-fingerprint validator, and both are refused when the fingerprint
+// is not the key's normalized 49-byte compressed-point fingerprint.  A legacy
+// Ed25519 PEM and an RSA PEM are refused.
+void
+MessageIdentitySuite::testCompressedAndUncompressedKeyPems()
+{
+    const dqvn::crypto::P384KeyPair key =
+        dqvn::crypto::P384KeyPair::generate();
+    const std::string uncompressed_pem = key.public_key_pem();
+    const std::string compressed_pem =
+        dqvn_test::p384_compressed_public_pem(key);
+    const std::string fingerprint = key.fingerprint_wire();
+    CPPUNIT_ASSERT(uncompressed_pem != compressed_pem);
+    CPPUNIT_ASSERT_EQUAL(
+        fingerprint,
+        dqvn::crypto::P384KeyPair::load_public_key_pem(compressed_pem)
+            .fingerprint_wire());
+
+    const std::string other_fp =
+        dqvn::crypto::P384KeyPair::generate().fingerprint_wire();
+    const dqvn::crypto::RsaKeyPair rsa =
+        dqvn::crypto::RsaKeyPair::generate(2048);
+    const std::string rsa_pem = rsa.public_key_pem();
+    const std::string rsa_fp = rsa.fingerprint_wire();
+    const std::string legacy_pem = dqvn_test::legacy_ed25519_public_pem();
+    const std::string valid_fp = dqvn::Base64::encode_urlsafe(
+        std::vector<uint8_t>(32, 0x77));
+
+    for (const std::string& pem : {uncompressed_pem, compressed_pem}) {
+        // Node hello.
+        dqvn::NodeHelloPayload node_hello;
+        node_hello.id = "N_node1";
+        node_hello.userAgent = "dqvn/0.3.0";
+        node_hello.listeningOn = {"tcp://1.2.3.4:16230"};
+        node_hello.publicKey = pem;
+        node_hello.publicKeyFingerprint = fingerprint;
+        node_hello.networkParams = dqvn_test::test_network_params();
+        CPPUNIT_ASSERT(node_hello.validate().empty());
+        node_hello.publicKeyFingerprint = other_fp;
+        CPPUNIT_ASSERT(node_hello.validate().find("does not match the publicKey")
+                       != std::string::npos);
+
+        // Client hello.
+        dqvn::ClientHelloPayload client_hello;
+        client_hello.id = "C_client1";
+        client_hello.userAgent = "dqvn/0.3.0";
+        client_hello.publicKey = pem;
+        client_hello.publicKeyFingerprint = fingerprint;
+        CPPUNIT_ASSERT(client_hello.validate().empty());
+        client_hello.publicKeyFingerprint = other_fp;
+        CPPUNIT_ASSERT(client_hello.validate().find("does not match the publicKey")
+                       != std::string::npos);
+
+        // Discovery response entry.
+        dqvn::NodeDiscoveryRespPayload discovery;
+        dqvn::NodeInfo info;
+        info.id = "N_node1";
+        info.listeningOn = {"tcp://1.2.3.4:16230"};
+        info.publicKey = pem;
+        info.publicKeyFingerprint = fingerprint;
+        discovery.nodes.push_back(info);
+        CPPUNIT_ASSERT(discovery.validate().empty());
+        discovery.nodes[0].publicKeyFingerprint = other_fp;
+        CPPUNIT_ASSERT(discovery.validate().find("does not match the publicKey")
+                       != std::string::npos);
+
+        // Callsign signing key broadcast.
+        dqvn::CallsignSigningKeyPayload callsign;
+        callsign.publicKey = pem;
+        callsign.publicKeyFingerprint = fingerprint;
+        CPPUNIT_ASSERT(callsign.validate().empty());
+        callsign.publicKeyFingerprint = other_fp;
+        CPPUNIT_ASSERT(callsign.validate().find("does not match the publicKey")
+                       != std::string::npos);
+
+        // Key response.
+        dqvn::KeyRespPayload response;
+        response.inResponseTo = "req-1";
+        response.type = "node";
+        response.id = "N_node1";
+        response.fingerprint = fingerprint;
+        response.publicKey = pem;
+        CPPUNIT_ASSERT(response.validate().empty());
+        response.fingerprint = other_fp;
+        CPPUNIT_ASSERT(response.validate().find("does not match the publicKey")
+                       != std::string::npos);
+    }
+
+    // RSA is a valid PEM of another implemented algorithm, refused for its
+    // algorithm by every key-plus-fingerprint payload.
+    {
+        dqvn::NodeHelloPayload p;
+        p.id = "N_node1";
+        p.userAgent = "dqvn/0.3.0";
+        p.listeningOn = {"tcp://1.2.3.4:16230"};
+        p.networkParams = dqvn_test::test_network_params();
+        p.publicKey = rsa_pem;
+        p.publicKeyFingerprint = rsa_fp;
+        CPPUNIT_ASSERT(p.validate().find("RSA is for LoTW certificates only")
+                       != std::string::npos);
+    }
+    {
+        dqvn::ClientHelloPayload p;
+        p.id = "C_client1";
+        p.userAgent = "dqvn/0.3.0";
+        p.publicKey = rsa_pem;
+        p.publicKeyFingerprint = rsa_fp;
+        CPPUNIT_ASSERT(p.validate().find("RSA is for LoTW certificates only")
+                       != std::string::npos);
+    }
+    {
+        dqvn::NodeDiscoveryRespPayload p;
+        dqvn::NodeInfo info;
+        info.id = "N_node1";
+        info.listeningOn = {"tcp://1.2.3.4:16230"};
+        info.publicKey = rsa_pem;
+        info.publicKeyFingerprint = rsa_fp;
+        p.nodes.push_back(info);
+        CPPUNIT_ASSERT(p.validate().find("RSA is for LoTW certificates only")
+                       != std::string::npos);
+    }
+    {
+        dqvn::CallsignSigningKeyPayload p;
+        p.publicKey = rsa_pem;
+        p.publicKeyFingerprint = rsa_fp;
+        CPPUNIT_ASSERT(p.validate().find("RSA is for LoTW certificates only")
+                       != std::string::npos);
+    }
+    {
+        dqvn::KeyRespPayload p;
+        p.inResponseTo = "req-1";
+        p.type = "node";
+        p.fingerprint = rsa_fp;
+        p.publicKey = rsa_pem;
+        CPPUNIT_ASSERT(p.validate().find("RSA is for LoTW certificates only")
+                       != std::string::npos);
+    }
+
+    // An old Ed25519 PEM is refused by the generic loader dispatch and never
+    // reaches fingerprint comparison, in every key-plus-fingerprint payload.
+    {
+        dqvn::NodeHelloPayload p;
+        p.id = "N_node1";
+        p.userAgent = "dqvn/0.3.0";
+        p.listeningOn = {"tcp://1.2.3.4:16230"};
+        p.networkParams = dqvn_test::test_network_params();
+        p.publicKey = legacy_pem;
+        p.publicKeyFingerprint = valid_fp;
+        CPPUNIT_ASSERT(p.validate().find("not a valid P-384 public key PEM")
+                       != std::string::npos);
+    }
+    {
+        dqvn::ClientHelloPayload p;
+        p.id = "C_client1";
+        p.userAgent = "dqvn/0.3.0";
+        p.publicKey = legacy_pem;
+        p.publicKeyFingerprint = valid_fp;
+        CPPUNIT_ASSERT(p.validate().find("not a valid P-384 public key PEM")
+                       != std::string::npos);
+    }
+    {
+        dqvn::NodeDiscoveryRespPayload p;
+        dqvn::NodeInfo info;
+        info.id = "N_node1";
+        info.listeningOn = {"tcp://1.2.3.4:16230"};
+        info.publicKey = legacy_pem;
+        info.publicKeyFingerprint = valid_fp;
+        p.nodes.push_back(info);
+        CPPUNIT_ASSERT(p.validate().find("not a valid P-384 public key PEM")
+                       != std::string::npos);
+    }
+    {
+        dqvn::CallsignSigningKeyPayload p;
+        p.publicKey = legacy_pem;
+        p.publicKeyFingerprint = valid_fp;
+        CPPUNIT_ASSERT(p.validate().find("not a valid P-384 public key PEM")
+                       != std::string::npos);
+    }
+    {
+        dqvn::KeyRespPayload p;
+        p.inResponseTo = "req-1";
+        p.type = "node";
+        p.fingerprint = valid_fp;
+        p.publicKey = legacy_pem;
+        CPPUNIT_ASSERT(p.validate().find("not a valid P-384 public key PEM")
+                       != std::string::npos);
+    }
+
+    // keyReq_v1 accepts both canonical P-384 fingerprints and rejects a
+    // malformed or non-canonical shape.
+    dqvn::KeyReqPayload req;
+    req.type = "callsign";
+    req.reqFingerprint = fingerprint;
+    CPPUNIT_ASSERT(req.validate().empty());
+    req.reqFingerprint = std::string(43, '!');
+    CPPUNIT_ASSERT(!req.validate().empty());
 }

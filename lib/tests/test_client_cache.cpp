@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -20,6 +20,8 @@
 
 #include "ClientCache.h"
 #include "Platform.h"
+#include "crypto/P384KeyPair.h"
+#include "p384_key_fixtures.h"
 #include "test_support.h"
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -48,6 +50,7 @@ class ClientCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testCacheWriteIsAtomic);
     CPPUNIT_TEST(testUpdateUnknownClientAddsNothing);
     CPPUNIT_TEST(testSetPubkeyPinsOnlyWhenEmpty);
+    CPPUNIT_TEST(testClientByFingerprintP384Encodings);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -56,6 +59,7 @@ public:
     void testCacheWriteIsAtomic();
     void testUpdateUnknownClientAddsNothing();
     void testSetPubkeyPinsOnlyWhenEmpty();
+    void testClientByFingerprintP384Encodings();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ClientCacheSuite);
@@ -210,4 +214,49 @@ ClientCacheSuite::testSetPubkeyPinsOnlyWhenEmpty()
         reloaded.client_info("test", "c_unpinned");
     CPPUNIT_ASSERT(info.has_value());
     CPPUNIT_ASSERT_EQUAL(std::string("pem-first"), info->pubkey);
+}
+
+// client_by_fingerprint() computes the normalized P-384 fingerprint from
+// either PEM point encoding, and skips an old Ed25519 key whose fingerprint
+// the generic loader does not compute.
+void
+ClientCacheSuite::testClientByFingerprintP384Encodings()
+{
+    const dqvn::crypto::P384KeyPair key =
+        dqvn::crypto::P384KeyPair::generate();
+    const std::string compressed = dqvn_test::p384_compressed_public_pem(key);
+    const std::string uncompressed = key.public_key_pem();
+    const std::string fingerprint = key.fingerprint_wire();
+    CPPUNIT_ASSERT(compressed != uncompressed);
+
+    dqvn_test::TempDir scratch("dqvn-clientcache-p384-");
+    dqvn::ClientCache cache((scratch.path() / "client-info.json").string());
+    dqvn::ClientInfo compressed_client;
+    compressed_client.id = "C_comp1";
+    compressed_client.pubkey = compressed;
+    CPPUNIT_ASSERT(cache.add("test", compressed_client));
+    const std::optional<dqvn::ClientInfo> found_compressed =
+        cache.client_by_fingerprint("test", fingerprint);
+    CPPUNIT_ASSERT(found_compressed.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("C_comp1"), found_compressed->id);
+
+    dqvn::ClientCache uncompressed_cache(
+        (scratch.path() / "client-info2.json").string());
+    dqvn::ClientInfo uncompressed_client;
+    uncompressed_client.id = "C_uncomp1";
+    uncompressed_client.pubkey = uncompressed;
+    CPPUNIT_ASSERT(uncompressed_cache.add("test", uncompressed_client));
+    const std::optional<dqvn::ClientInfo> found_uncompressed =
+        uncompressed_cache.client_by_fingerprint("test", fingerprint);
+    CPPUNIT_ASSERT(found_uncompressed.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("C_uncomp1"), found_uncompressed->id);
+
+    dqvn::ClientInfo legacy_client;
+    legacy_client.id = "C_legacy1";
+    legacy_client.pubkey = dqvn_test::legacy_ed25519_public_pem();
+    CPPUNIT_ASSERT(cache.add("test", legacy_client));
+    CPPUNIT_ASSERT(!cache.client_by_fingerprint(
+                        "test",
+                        dqvn_test::legacy_ed25519_public_fingerprint())
+                        .has_value());
 }
