@@ -610,14 +610,15 @@ namespace dqvn
                             with_openssl_detail(
                                 "HTTPS: cannot set TLS SNI host name"));
                     }
-                    if (SSL_set1_host(ssl, url_.host.c_str()) != 1) {
+                    X509_VERIFY_PARAM_set_hostflags(
+                        param, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+                    if (X509_VERIFY_PARAM_set1_host(
+                            param, url_.host.c_str(), 0) != 1) {
                         throw HttpError(
                             HttpErrorKind::internal_error,
                             with_openssl_detail(
                                 "HTTPS: cannot configure TLS host name verification"));
                     }
-                    X509_VERIFY_PARAM_set_hostflags(
-                        param, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
                 }
             }
 
