@@ -439,7 +439,7 @@ namespace dqvn
         // loopback, multicast, and other addresses that are by definition
         // non-routable are excluded; see PublicIpAddress.h for the exact
         // ranges.  If the host has no public IPv4 address on any interface,
-        // the address reported by the external service http://api.ipify.org/
+        // the address reported by the external service https://api.ipify.org/
         // is appended, so on success the result always contains a public IPv4
         // address.
         //

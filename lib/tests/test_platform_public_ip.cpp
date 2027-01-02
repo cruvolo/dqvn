@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -350,7 +350,7 @@ PlatformSuite::testPublicIpAddresses()
 {
     // The full enumeration + fallback path.  On a host with a public IPv4
     // interface no network is used; otherwise the ipify fallback runs, which
-    // needs outbound access to http://api.ipify.org/.  In an environment with
+    // needs outbound access to https://api.ipify.org/.  In an environment with
     // neither (an offline sandbox), the method throws; that is an environment
     // limitation, not a code failure, so report it and pass.  The filtering
     // logic itself is covered deterministically by PublicIpAddressSuite.

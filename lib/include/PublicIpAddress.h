@@ -1,4 +1,4 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
@@ -19,7 +19,7 @@
 namespace dqvn
 {
     // The function used when a host has no public IPv4 address on any
-    // interface: query the external service http://api.ipify.org/ for the
+    // interface: query the external service https://api.ipify.org/ for the
     // address the outside world sees and return it as a string.  Declared as
     // a type so public_addresses_from() can be tested with a stub, keeping
     // the network-dependent lookup out of the unit tests.
@@ -44,18 +44,18 @@ namespace dqvn
                           const std::string& cidr);
 
     // Determine the host's public IPv4 address by querying the external
-    // service http://api.ipify.org/ over IPv4, and return it as a string.
+    // service https://api.ipify.org/ over HTTPS, and return it as a string.
     // Throws std::runtime_error if the query fails or returns something
     // that is not a public IPv4 address.
     std::string fetch_public_ipv4();
 
-    // Deadline applied to the ipify lookup.  The lookup is a synchronous DNS
-    // resolve followed by an HTTP GET, and it runs on the caller's thread --
-    // the node's only thread -- so a host whose DNS is slow or unreachable
-    // would otherwise hold startup up for as long as the resolver takes, and a
-    // signal could not interrupt a thread blocked there.  Past the deadline
-    // the lookup is abandoned and reported as a failure, exactly as a lookup
-    // error is.
+    // Deadline applied to the ipify lookup.  The lookup is a DNS resolution
+    // followed by a TLS handshake and an HTTPS GET, and it runs on the
+    // caller's thread -- the node's only thread -- so a host whose DNS is slow
+    // or unreachable would otherwise hold startup up for as long as the
+    // resolver takes, and a signal could not interrupt a thread blocked there.
+    // Past the deadline the lookup is abandoned and reported as a failure,
+    // exactly as a lookup error is.
     inline constexpr std::chrono::milliseconds kIpifyFetchDeadline{3000};
 
     // Select the publicly routable addresses from `interface_addresses` (the

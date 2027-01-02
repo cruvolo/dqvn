@@ -1,10 +1,11 @@
-// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// (c)2027 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
 #include "PublicIpAddress.h"
 
 #include "Base64.h"
+#include "HttpClient.h"
 #include "Log.h"
 
 #include <algorithm>
@@ -19,16 +20,7 @@
 #include <string>
 #include <vector>
 
-#include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/address.hpp>
-#include <boost/asio/ip/tcp.hpp>
-#include <boost/beast/core.hpp>
-#include <boost/beast/http.hpp>
-#include <boost/beast/version.hpp>
-
-// Boost.Beast shorthand, conventional for all beast code.
-namespace beast = boost::beast;
-namespace http = beast::http;
 
 namespace dqvn
 {
@@ -202,8 +194,8 @@ namespace dqvn
     parse_ipify_response(const std::string& body)
     {
         // The response body is a bare IPv4 address (plus a trailing newline);
-        // trim surrounding whitespace.  Boost.Beast has already stripped the
-        // HTTP header block before this sees the response.
+        // trim surrounding whitespace.  The HTTPS client has already stripped
+        // the HTTP header block before this sees the response.
         const std::string::size_type first = body.find_first_not_of(" \t\r\n");
         if (first == std::string::npos)
             throw std::invalid_argument("empty response body");
@@ -222,60 +214,30 @@ namespace dqvn
     fetch_public_ipv4()
     {
         static constexpr char kIpifyHost[] = "api.ipify.org";
-        static constexpr char kIpifyService[] = "80";
+        static constexpr char kIpifyUrl[] = "https://api.ipify.org/";
 
-        using boost::asio::io_context;
-        using boost::asio::ip::tcp;
+        // The lookup is bounded by the same deadline as the worker wrapper
+        // below, so an overrun cannot leave the detached worker running for
+        // the default request timeout.
+        HttpRequestOptions options;
+        options.connect_timeout = kIpifyFetchDeadline;
+        options.read_timeout = kIpifyFetchDeadline;
+        options.total_timeout = kIpifyFetchDeadline;
 
-        // The HTTP exchange is driven by Boost.Beast.  HTTP/1.0 is used
-        // deliberately: the service closes the connection after the response,
-        // which needs no Content-Length or Transfer-Encoding handling and no
-        // persistent-connection bookkeeping.
-        http::request<http::string_body> request{http::verb::get, "/", 10};
-        request.set(http::field::host, kIpifyHost);
-        request.set(http::field::user_agent, BOOST_BEAST_VERSION_STRING);
-
-        io_context io;
-        tcp::resolver resolver(io);
-        beast::tcp_stream stream(io);
-        stream.expires_after(std::chrono::seconds(10));
-
-        // ipify publishes no AAAA records; its entire purpose is to report the
-        // external IPv4 address, so resolving over IPv4 is both sufficient and
-        // correct (a v6 path would report a v6 address).
-        boost::system::error_code ec;
-        const tcp::resolver::results_type endpoints =
-            resolver.resolve(tcp::v4(), kIpifyHost, kIpifyService, ec);
-        if (ec) {
-            throw std::runtime_error("PublicIpAddress: cannot resolve " +
-                                     std::string(kIpifyHost) + ": " + ec.message());
-        }
-        stream.connect(endpoints, ec);
-        if (ec) {
-            throw std::runtime_error("PublicIpAddress: cannot connect to " +
-                                     std::string(kIpifyHost) + ": " + ec.message());
-        }
-
-        http::write(stream, request, ec);
-        if (ec) {
-            throw std::runtime_error("PublicIpAddress: cannot send request to " +
-                                     std::string(kIpifyHost) + ": " + ec.message());
-        }
-
-        // The HTTP/1.0 response body is delimited by the server closing the
-        // connection; Beast treats that clean close as the end of the message,
-        // so a well-formed response completes with no error.
-        http::response<http::string_body> response;
-        beast::flat_buffer buffer;
-        http::read(stream, buffer, response, ec);
-        if (ec) {
-            throw std::runtime_error("PublicIpAddress: cannot read response from " +
-                                     std::string(kIpifyHost) + ": " + ec.message());
+        HttpResponse response;
+        try {
+            response = https_get(kIpifyUrl, options);
+        } catch (const HttpError& e) {
+            throw std::runtime_error("PublicIpAddress: cannot query " +
+                                     std::string(kIpifyHost) + ": " + e.what());
+        } catch (const std::invalid_argument& e) {
+            throw std::runtime_error("PublicIpAddress: invalid ipify URL: " +
+                                     std::string(e.what()));
         }
 
         std::string ip_text;
         try {
-            ip_text = parse_ipify_response(response.body());
+            ip_text = parse_ipify_response(response.body);
         } catch (const std::invalid_argument& e) {
             throw std::runtime_error("PublicIpAddress: malformed response from " +
                                      std::string(kIpifyHost) + ": " + e.what());
