@@ -139,6 +139,7 @@ jobs:
 #            New-ItemProperty -Path $key -Name PageHeapFlags -PropertyType String -Value '0x3' -Force | Out-Null
 #          }
       - name: make test
+        timeout-minutes: 15
         run: make test
 #      - name: libdqvn upload
 #        id: libdqvn-upload-step
