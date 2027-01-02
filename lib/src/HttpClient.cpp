@@ -510,7 +510,97 @@ namespace dqvn
         }
 
         // -----------------------------------------------------------------
-        // One HTTPS GET performed asynchronously on a private io_context and
+        // Process-lifetime Asio contexts for the synchronous HTTPS transport.
+        //
+        // Each HttpsGetOperation needs an io_context that carries timers (the
+        // DNS/connect deadline and the beast read/write deadlines).  On
+        // Windows an IOCP io_context starts a background timer thread when its
+        // first timer is constructed, and destroying such a context can leave
+        // that thread running against the freed context (upstream asio issue
+        // #1477; see docs/windows-tests-porting.md, "Destroying a
+        // timer-bearing io_context on Windows").  The transport therefore
+        // leases its contexts from a pool that is never destroyed, the same
+        // way the node keeps one long-lived context for the life of the
+        // process.  A context is leased to one request at a time, so restart()
+        // and run() are never used concurrently on one context.  The pool
+        // grows to the peak number of concurrent requests and then reuses
+        // those contexts.
+        // -----------------------------------------------------------------
+
+        class HttpIoContextPool
+        {
+        public:
+            static net::io_context& acquire()
+            {
+                HttpIoContextPool& pool = instance();
+                {
+                    std::lock_guard<std::mutex> lock(pool.mutex_);
+                    if (!pool.idle_.empty()) {
+                        net::io_context* const context = pool.idle_.back();
+                        pool.idle_.pop_back();
+                        // The previous request's run() returned after the
+                        // work count reached zero, which stops the context;
+                        // restart() makes it runnable again.
+                        context->restart();
+                        return *context;
+                    }
+                }
+                // Allocated on first use by a concurrent request and kept for
+                // the life of the process; the pool holds the pointer so the
+                // context stays reachable (never reported as a leak).
+                net::io_context* const context = new net::io_context();
+                std::lock_guard<std::mutex> lock(pool.mutex_);
+                pool.contexts_.push_back(context);
+                return *context;
+            }
+
+            static void release(net::io_context& context)
+            {
+                HttpIoContextPool& pool = instance();
+                std::lock_guard<std::mutex> lock(pool.mutex_);
+                pool.idle_.push_back(&context);
+            }
+
+        private:
+            static HttpIoContextPool& instance()
+            {
+                // Deliberately leaked: the contexts it holds must outlive
+                // static destruction, and the pool stays a global root so
+                // the pooled contexts stay reachable.
+                static HttpIoContextPool* const pool = new HttpIoContextPool();
+                return *pool;
+            }
+
+            std::mutex mutex_;
+            std::vector<net::io_context*> contexts_;
+            std::vector<net::io_context*> idle_;
+        };
+
+        // Holds a leased context for the duration of one request.
+        class HttpIoContextLease
+        {
+        public:
+            HttpIoContextLease()
+                : context_(&HttpIoContextPool::acquire())
+            {
+            }
+
+            ~HttpIoContextLease()
+            {
+                HttpIoContextPool::release(*context_);
+            }
+
+            HttpIoContextLease(const HttpIoContextLease&) = delete;
+            HttpIoContextLease& operator=(const HttpIoContextLease&) = delete;
+
+            net::io_context& get() const { return *context_; }
+
+        private:
+            net::io_context* context_;
+        };
+
+        // -----------------------------------------------------------------
+        // One HTTPS GET performed asynchronously on a leased io_context and
         // driven to completion by run().
         // -----------------------------------------------------------------
 
@@ -1231,13 +1321,17 @@ namespace dqvn
             options.user_agent.empty() ? default_http_user_agent()
                                        : options.user_agent;
         try {
-            net::io_context io;
+            HttpIoContextLease io_lease;
+            net::io_context& io = io_lease.get();
             ssl::context context(ssl::context::tls_client);
             configure_tls_context(context, options);
-            std::shared_ptr<HttpsGetOperation> operation =
-                std::make_shared<HttpsGetOperation>(
-                    io, context, url, options, user_agent);
-            HttpResponse response = operation->run();
+            HttpResponse response;
+            {
+                std::shared_ptr<HttpsGetOperation> operation =
+                    std::make_shared<HttpsGetOperation>(
+                        io, context, url, options, user_agent);
+                response = operation->run();
+            }
             Log::debug() << "https: GET " << url.host_header() << " -> "
                          << response.status << " ("
                          << response.body.size() << " body bytes)";

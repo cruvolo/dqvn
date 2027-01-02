@@ -231,7 +231,8 @@ class TestHttpsServer
 {
 public:
     explicit TestHttpsServer(const dqvn_test::TestCert& cert)
-        : context_(ssl::context::tls_server)
+        : io_(dqvn_test::io_context_for_test())
+        , context_(ssl::context::tls_server)
         , acceptor_(io_)
         , timer_(io_)
     {
@@ -391,7 +392,10 @@ private:
             [](const error_code&, std::size_t) {});
     }
 
-    boost::asio::io_context io_;
+    // The timer below makes this a timer-bearing context; destroying one on
+    // Windows is the asio IOCP timer-thread teardown defect, so the context
+    // is allocated by the test support layer and deliberately never freed.
+    boost::asio::io_context& io_;
     ssl::context context_;
     tcp::acceptor acceptor_;
     boost::asio::steady_timer timer_;
